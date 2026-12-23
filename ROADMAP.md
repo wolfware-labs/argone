@@ -1,7 +1,8 @@
 # Roadmap
 
 The [design](docs/design/2026-12-22-argone-ide-design.md) says what Argone is. This file orders the work.
-Each capability has an ID used by issues and commits.
+Each capability has an ID used by issues and commits. A milestone after M0 is done only when the
+design's performance budgets it touches still pass.
 
 | Release line | Milestones | Meaning |
 |---|---|---|
@@ -25,18 +26,29 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 
 ## M1: Core and module system
 
-Done when: A sample plugin written with the SDK installs from disk and works.
+Done when: A sample plugin written with the SDK installs from disk and works after you approve what it
+asks for, one of Argone's signed modules updates from a file, an untrusted project starts no process, the IDE builds and
+passes with each WASM module left out, a sample module fills the main area without the editor, and the Linux
+package installs.
 
-- [ ] **C1.1 Window and shell layout:** toolbar, tool window stripes, editor area and status bar, with named slots that modules fill.
+- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
 - [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
-- [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access.
-- [ ] **C1.9 Shared views:** list, tree and table views that modules fill and the core draws.
-- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again.
+- [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK, which builds a plugin as one WASM file with its manifest inside and an optional publisher signature.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers.
+- [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
+- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
+- [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project. Trust belongs to a folder's path and filesystem identity, and a replaced folder asks again.
+- [ ] **C1.12 Module signing:** signatures on Argone's modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
+- [ ] **C1.13 Module packaging:** each of Argone's native and WASM modules builds into its own signed package.
+- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's modules; a version that is not newer is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
+- [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
+- [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
+- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
+- [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 
 ## M2: Editor
 
@@ -51,18 +63,20 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
 - [ ] **C2.8 Find and replace:** in the file and across the project.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
+- [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text; a project file needs the file grants.
+- [ ] **C2.11 Editor slots:** tabs, gutter, inlay, diagnostics and popups that modules fill; document text needs the file grants.
 
 ## M3: Workbenches
 
 Done when: You can pick, customize, export and import a workbench.
 
-- [ ] **C3.1 Workbench file format:** the `.argone-workbench` file is specified and validated.
+- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals.
 - [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
-- [ ] **C3.3 Welcome and new project screens:** recent projects, and a workbench choice before creating one.
+- [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
 - [ ] **C3.4 Workbench switcher and settings page:** switch workbenches and turn modules and plugins on or off.
-- [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks.
+- [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks; tests use hostile archives.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
-- [ ] **C3.7 Project trust:** an untrusted project starts no process, git included, and a test proves it with a hostile Git config.
+- [ ] **C3.7 Project trust prompt:** trust a project or keep it untrusted.
 
 ## M4: Rust intelligence
 
@@ -76,6 +90,7 @@ Done when: Writing Rust gives completion, errors, navigation and refactoring thr
 - [ ] **C4.6 Inlay hints:** types, parameter names and mutability.
 - [ ] **C4.7 Check and clippy on save:** their results appear beside rust-analyzer's.
 - [ ] **C4.8 Search Everywhere:** double Shift searches files, symbols, actions and settings.
+- [ ] **C4.9 Rust project templates:** create a binary or library project from the new project screen.
 
 ## M5: Run, test, terminal
 
@@ -85,7 +100,7 @@ Done when: You can run, test and use a shell without leaving the IDE.
 - [ ] **C5.2 Gutter run icons and Run tool window:** run a main function or a test from the editor and read its output.
 - [ ] **C5.3 Test tree:** test results with rerun of failed tests.
 - [ ] **C5.4 Character grid view:** the core draws a terminal grid that a module fills.
-- [ ] **C5.5 Terminal module:** a shell in a tool window, within the budgets M0 set.
+- [ ] **C5.5 Terminal module:** a shell in a tool window, within the terminal budgets of the design.
 
 ## M6: Debugger
 
@@ -99,12 +114,13 @@ Done when: You can stop at a breakpoint in a Rust program and inspect it.
 
 Done when: Daily Git work happens inside the IDE.
 
-- [ ] **C7.1 Change markers:** changed lines in the gutter and changed files in the tree.
+- [ ] **C7.1 Change markers:** changed lines in the gutter and changed files in the tree. In an untrusted project they come from a library that runs no configured program, and a test with a hostile Git config proves it.
 - [ ] **C7.2 Commit window:** choose files, write a message, commit, amend and push.
-- [ ] **C7.3 Diff viewer:** side by side and unified.
+- [ ] **C7.3 Diff viewer:** Git diffs, side by side and unified, on the shared diff view.
 - [ ] **C7.4 Branches, pull and push:** create, switch and sync branches.
 - [ ] **C7.5 Log and blame:** history of the repository and authors per line.
 - [ ] **C7.6 Merge conflict tool:** three panes to resolve conflicts.
+- [ ] **C7.7 Create a repository and clone:** from the new project and welcome screens; a clone starts untrusted.
 
 ## M8: Sign-in and settings sync
 

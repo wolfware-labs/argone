@@ -12,6 +12,10 @@ plugins will later be shared through a marketplace and follow the user between d
 The first release is for one thing: working on a Rust project through the Rust workbench, at a level close
 to RustRover, and writing plugins for the IDE.
 
+The core works as a shell. What the IDE is comes from the workbench: its modules fill the main area, menus,
+toolbar and tool windows, so a workbench with other modules (a spreadsheet one, say) makes a different
+application on the same core. The first release ships only the code IDE described here.
+
 ## Goals (first release, "MVP")
 
 1. **Editor:** tabs, splits, project tree, find and replace, multiple cursors and column selection, local
@@ -47,8 +51,7 @@ The release has failed, even if every feature works, when:
 ## Constraints
 
 - UI is [artic](https://github.com/wolfware-labs/artic). No web view, no Tauri.
-- Rust. License MIT OR Apache-2.0 for Argone's own code. Public repository `wolfware-labs/argone`.
-  Code copied from OpenIDEA stays Apache-2.0 only, so it lives in its own crates, whose `Cargo.toml` says so.
+- Rust. License Apache-2.0. Public repository `wolfware-labs/argone`.
 - Linux means X11 and Wayland, with IME input and HiDPI, as artic provides them.
 - One process per project window in the MVP: each has its own workbench, and the budgets are per window.
   (artic has no multiple windows yet.)
@@ -68,36 +71,53 @@ processes, and is reported as PSS and RSS.
 | Window ready to type, warm start | < 200 ms |
 | Keypress to frame submitted | < 8 ms |
 | Memory with a medium Rust project open (about 50,000 lines) | < 150 MB |
+| Terminal: keypress to echoed frame | < 8 ms |
+| Terminal: output rendered without the window freezing | at least 100 MB/s |
 
 The targets are unmeasured. If M0 shows one is impossible (GPU driver memory is the likely case), the
 evidence goes to the owner and the budget is changed by decision, not quietly.
 
 Rules that follow: nothing blocks the UI thread; no WASM call sits on the path from keypress to frame **in the
-editor**; large files are never copied whole to a module. The terminal runs in WASM, so its echo does pass
+editor**; large files (over 10 MB) are never copied whole to a module; a smaller document is copied once when opened and
+then updated by changes. Every milestone after M0 checks the budgets it touches. The terminal runs in WASM, so its echo does pass
 through a module; M0 measures that path and its throughput.
 
 ## Architecture: a small native core, features in WASM
+
+A **module** is anything the core loads, native or WASM. **Argone's modules** are written and signed by
+Argone. A **plugin** is a WASM module from anyone else. A rule about modules covers plugins too, unless it
+says "Argone's modules".
 
 One process. The native side is as small as it can be: the **core** (with the WASM host) and the **editor**.
 Every other feature is a WASM module.
 
 ```
 argone (binary)          starts the core and loads the native modules
-argone-core              window, shell layout, tool windows, shared views (list, tree, table, diff, character
-                         grid), registry, commands, keymap, settings layers, WASM host, host services
+argone-core              window, shell layout, tool windows, shared views (list, tree, table, form, popup,
+                         character grid), registry, commands, keymap, settings layers, a default theme,
+                         WASM host, host services
 argone-abi               the stable binary interface between the core and native modules
-native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors
+native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors, the
+                         embedded editor and diff views
 features/<name>          WASM modules: project, lang-rust, run, terminal, git, debug, history, themes
-sdk/argone-plugin        Rust SDK for WASM modules and plugins
-wit/                     the interface every WASM module and plugin uses
+sdk/argone-plugin        Rust SDK for WASM modules, plugins included
+wit/                     the interface every WASM module uses, plugins included
 ```
 
 With no WASM module enabled, Argone is a basic notepad.
 
-| | Native module | WASM module or plugin |
+The core knows nothing about text or code. The editor is one module that fills the main area; a workbench can
+leave it out or put another module's view there. Menus, toolbar buttons and tool windows come only from
+modules and from the core's own commands (open a project, switch workbench, settings). Views richer than the
+shared ones, such as an editable spreadsheet grid, are added to the core after the MVP. The embedded editor and
+diff views come from the editor module and the core only places them: without the editor they are unavailable,
+and a module that needs them says so. A workbench switch that adds or drops a native module takes effect when
+the window restarts.
+
+| | Native module | WASM module (Argone's or a plugin) |
 |---|---|---|
 | Who writes it | Argone only, signed | Argone or anyone |
-| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user |
+| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
 | Update | On its own, applied at the next start | On its own, any time |
 | Draws | With artic | Fills the core's shared views; the core draws |
 
@@ -105,8 +125,14 @@ Rules, each checked in CI:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
 - Modules talk only through declared services and events. A consumer works when no provider exists: without
   Git, the editor shows no change markers and nothing else differs.
-- Modules fill named UI slots (tool window, editor gutter, editor inlay, status bar, menu, toolbar, settings
-  page, Search Everywhere provider), the idea borrowed from microfrontends.
+- A module receives a project document's text only with the file read grant, and edits an open document only
+  with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
+  reaches a plugin only when another of its grants covers that file.
+  Project search returns a plugin only what its file read grant covers.
+- Modules fill named UI slots (main area view, tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
+  status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
+  microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
+  editor.
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is active only when the workbench enables it; an inactive module is not loaded.
@@ -124,12 +150,25 @@ core. Every WASM call runs off the UI thread with time and memory limits; a modu
 stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
-terminals (PTY), network. The core provides them so that heavy or platform-specific work stays native.
+terminals (PTY), network, private storage for each module, and read-only access to toolchain and
+dependency sources (a separate read grant over roots the core chooses: registry sources, Git checkouts and
+the toolchain's library source; never the whole Cargo or rustup home, never a root named by project files
+without your approval). A module's storage belongs to the same identity as its grants, is not handed to a
+new publisher, and can be deleted at uninstall. The core provides them so that heavy or platform-specific
+work stays native.
+
+A plugin is one WASM file that carries its manifest (id, name, version, interface version and the
+capabilities it asks for) in a custom section, so the file alone is enough to install it. A file with no
+manifest section, more than one, or one that does not parse is refused. A publisher
+signature is optional. It is one custom section, the last in the file, and covers the exact bytes of everything
+before it; a second one, or one that is not last, or one that does not verify, refuses the install. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
+the same WASM file from disk; installing from and publishing to a registry comes in M9.
 
 ## Workbenches
 
-A workbench is one text file (`<name>.argone-workbench`, TOML) with: id, name, version, enabled modules,
-plugins with versions, settings, keymap changes, theme, run configuration templates.
+A workbench is described by one TOML document with: id, name, version, enabled modules, plugins with
+versions, settings, keymap changes, theme, run configuration templates. A plugin installed from disk is
+listed with the content hash of its WASM file.
 
 Settings resolve in this order, later wins:
 
@@ -138,16 +177,38 @@ Settings resolve in this order, later wins:
 3. **your layer** for that workbench (every change you make in the IDE lands here)
 4. project settings (`.argone/` in the project)
 
-The project records which workbench it uses; you can switch. A workbench update replaces layer 2 and keeps
-layer 3. "Export as new workbench" merges 2 and 3 into a file. Sync and the marketplace later move these same
-files, so the format carries an id and version from the start.
+You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
+new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
+format carries an id and version from the start.
 
-An exported workbench bundles the WASM files of plugins installed from disk, since there is no
-marketplace to fetch them from.
+An exported workbench is one `<name>.argone-workbench` file: a zip with the TOML document and the WASM files
+of plugins installed from disk, since there is no marketplace to fetch them from. Its only allowed entries are
+`workbench.toml` and `plugins/<sha256>.wasm` for the hashes that document lists, compared byte for byte; any
+other name, a duplicate or a link refuses the whole file. Limits: 100 entries, 64 MiB for one file and 256 MiB
+in all, counted while reading. Import reads the archive without extracting it. A plugin's id, version,
+interface version, capabilities and publisher come from the manifest and signature inside its WASM file, and
+an id or version that differs from the TOML document refuses the file. The core names the files it stores.
+
+**Per-project state** that is yours (the chosen workbench, trust, grants, run configurations) is kept by the
+core outside the project. A trusted project's `.argone/` can suggest a workbench by its id, which you accept
+or not; one you do not have goes through the normal import. To change your layer a core locks the file,
+rereads it, merges by key and replaces it atomically, so two windows do not overwrite each other.
 
 ## Trust and safety
 
-**Project trust.** A project is opened untrusted until the user says otherwise. Until then nothing starts a
+**Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
+module view, and no module can cover or restyle them. Permission and program approval prompts name the asking module and its publisher, or say the publisher is
+unknown; trust and import prompts name the project or the workbench. Only direct user
+input answers a prompt. No module can invoke a command that changes trust, grants or installed
+modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
+
+**Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
+the folder's path and its filesystem identity (device, file number and creation time; where the system gives no creation time, Argone asks again each time
+it opens the project), so a folder deleted and recreated, or swapped for another,
+asks again. A project you create in
+Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
+untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
+path. Until a project is trusted nothing starts a
 process on the project's behalf: no language server, build, run configuration, terminal or git, since each
 can run a program the project names (a Git config can name one too). Git information shown in an untrusted
 project is read with a library that never runs configured programs. The core enforces this in its host
@@ -158,8 +219,9 @@ such as indentation. It can never set trust, grant a capability, install a modul
 path, trusted or not.
 
 **Module identity.** Argone's own modules are signed, native and WASM alike, and their ids are reserved.
-Only a valid signature skips the permission prompt, never an id. A third-party grant belongs to the plugin's
-id together with its publisher key or content hash, and is asked again when an update wants more or the
+Only a valid signature skips the permission prompt, never an id. It does not skip the approval of each
+program a module runs. A plugin's grants belong to its id together with its publisher key or content hash, and the user is
+asked again when an update wants more or the
 publisher changes.
 
 **Capabilities** are declared in the manifest and enforced by the host:
@@ -175,6 +237,26 @@ publisher changes.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.
+
+## Updates
+
+Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
+installed from a file. The signature covers the module's id, version, interface version, manifest and code.
+A WASM module carries it as a plugin does. A native module update is one `.argone-module` zip holding
+exactly `manifest.toml`, `manifest.sig` and the library. A workbench file's limits and its refusal of other
+names, duplicates and links apply: the
+manifest names the platform and the library's SHA-256, and the signature covers the manifest's exact bytes.
+A version that is not newer is refused unless you confirm a downgrade, for Argone's modules and plugins
+alike. A native module takes effect at the
+next start. Fetching updates from a server comes with the marketplace. The MVP ships as a Linux package with
+its modules inside, built in CI from a
+tagged commit and published with a checksum and a signature or build attestation that the install
+instructions tell you to verify.
+
+**Signing keys.** The core holds a fixed list of trusted public keys, one in use and an offline spare, and
+no module or setting can add to it. A signature from any other key never counts as Argone's; a plugin's publisher key only identifies its plugin and skips no prompt. To replace or revoke a key,
+a new Argone release ships a new list; Argone's modules signed by a removed key no longer load, and the copy shipped
+with that release loads in their place.
 
 ## External programs
 
@@ -201,7 +283,8 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
 
 ## Screens
 
-Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not pixels.
+Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not
+pixels. Controls for Rust project templates arrive in M4, and Git repository creation and cloning in M7.
 
 | Screen | File |
 |---|---|
@@ -219,13 +302,13 @@ Mockups that follow JetBrains' layout habits with Argone's own icons. They set l
 | # | Milestone | Done when | Waits on artic |
 |---|---|---|---|
 | M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, the native loader, and compiling reused crates to WASM | little |
-| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK; a sample plugin written with the SDK installs from disk and works; commands, keymap, settings layers | little |
-| M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history | interaction, lists, tabs, tree |
-| M3 | Workbenches | pick, customize, export, import; themes; permissions and project trust | controls |
-| M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere | popups, text box |
+| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK, signing and updates from a file, permission prompts, project trust enforced, a Linux package; a sample plugin installs from disk and works | interaction, controls, lists, tree, menus, popups, text box |
+| M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history with a diff view | interaction, lists, tabs, tree, split panes |
+| M3 | Workbenches | pick, customize, export, import; themes; project trust prompt | controls |
+| M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere, Rust project templates | popups, text box |
 | M5 | Run, test, terminal | goals 4 and 5 | lists |
 | M6 | Debugger | goal 6 | lists, popups |
-| M7 | Git | goal 7 | lists, popups |
+| M7 | Git | goal 7, repository creation and cloning | lists, popups |
 
 MVP = M0 to M7. Debugger and Git are last, so the editor is usable daily from about M5.
 After the MVP, on the IDE side: M8 signing in and syncing settings, M9 browsing, installing and publishing
