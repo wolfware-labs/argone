@@ -10,5 +10,9 @@ publish.workspace = true
 argone-abi.workspace = true
 artic.workspace = true
 
+[[bench]]
+name = "module_registry"
+harness = false
+
 [lints]
 workspace = true
