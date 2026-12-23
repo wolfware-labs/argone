@@ -16,7 +16,7 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 
 - [x] **C0.1 Workspace and repository layout:** the crates of the design exist and build.
 - [ ] **C0.2 CI on three platforms:** format, lint, tests and build run on every pull request.
-- [ ] **C0.3 Module boundary check:** CI fails when a module depends on another module.
+- [x] **C0.3 Module boundary check:** CI fails when a module depends on another module.
 - [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds against the design's budgets.
 - [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
 - [ ] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.

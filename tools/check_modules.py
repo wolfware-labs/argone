@@ -1,0 +1,112 @@
+"""Check declared local dependencies. Patches in Cargo config files are outside this check."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+
+ALLOWED = {
+    "native": {"crates/argone-abi"},
+    "features": {"sdk/argone-plugin"},
+    "crates/argone-abi": set(),
+    "sdk/argone-plugin": set(),
+}
+MODULE_ROOTS = ("native", "features")
+
+
+def check_members(root, metadata, rules):
+    if metadata["version"] != 1 or Path(metadata["workspace_root"]) != root:
+        raise ValueError("unexpected Cargo workspace or metadata version")
+    packages = metadata["packages"]
+    ids = {package["id"] for package in packages}
+    members = metadata["workspace_members"]
+    if ids != set(members) or len(ids) != len(packages) or len(ids) != len(members):
+        raise ValueError("inconsistent workspace membership")
+    for destinations in rules.values():
+        for directory in destinations:
+            if directory not in rules or directory in MODULE_ROOTS:
+                raise ValueError(f"missing rule for {directory}")
+
+    checked = {}
+    matched = set()
+    for package in packages:
+        manifest = Path(package["manifest_path"])
+        name = manifest.parent.relative_to(root).as_posix()
+        if name in MODULE_ROOTS:
+            raise ValueError(f"expected a module subdirectory under {name}")
+        prefix = name.partition("/")[0]
+        row = prefix if prefix in MODULE_ROOTS else name
+        if row not in rules:
+            continue
+        if manifest.resolve(strict=True) != manifest or name in checked:
+            raise ValueError(f"linked or duplicate member {name}")
+        checked[name] = (row, package)
+        matched.add(row)
+    if missing := rules.keys() - matched:
+        raise ValueError(f"no member for {sorted(missing)}")
+
+    def unreadable(error):
+        raise error
+
+    for folder in MODULE_ROOTS:
+        for base, dirs, files in os.walk(root / folder, onerror=unreadable):
+            directory = Path(base)
+            if directory.is_symlink() or any((directory / d).is_symlink() for d in dirs):
+                raise ValueError(f"linked module directory at {directory.relative_to(root)}")
+            name = directory.relative_to(root).as_posix()
+            if "Cargo.toml" in files and name not in checked:
+                raise ValueError(f"unregistered module {name}")
+    return checked
+
+
+def check_paths(root, checked, rules):
+    for source, (row, package) in checked.items():
+        for dependency in package["dependencies"]:
+            if "path" in dependency:
+                target = Path(dependency["path"]).resolve(strict=True)
+                destination = Path(os.path.relpath(target, root)).as_posix()
+                if destination not in rules[row]:
+                    kind = dependency["kind"] or "normal"
+                    return f"{source} -> {destination} ({kind})"
+
+
+def check_overrides(root, manifest):
+    for kind, tables in [
+        ("patch", manifest.get("patch", {}).values()),
+        ("replace", [manifest.get("replace", {})]),
+    ]:
+        for table in tables:
+            for spec in table.values():
+                if isinstance(spec, dict) and "path" in spec:
+                    target = (root / spec["path"]).resolve(strict=True)
+                    if target.is_relative_to(root):
+                        return f"Cargo.toml -> {target.relative_to(root)} ({kind})"
+
+
+def main():
+    root = Path.cwd()
+    try:
+        result = subprocess.run(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+            capture_output=True, check=True,
+        )
+        checked = check_members(root, json.loads(result.stdout), ALLOWED)
+        with (root / "Cargo.toml").open("rb") as file:
+            manifest = tomllib.load(file)
+        violation = check_paths(root, checked, ALLOWED) or check_overrides(root, manifest)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        print(f"Module check incomplete: {str(error)[:240]!a}", file=sys.stderr)
+        return 2
+    if violation:
+        print(f"Forbidden dependency: {violation!a}", file=sys.stderr)
+        return 1
+    count = sum(row in MODULE_ROOTS for row, _ in checked.values())
+    print(f"Checked {count} modules.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

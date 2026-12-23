@@ -35,6 +35,12 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Test the module boundary checker
+        if: matrix.platform == 'Linux'
+        run: python3 -I -B tools/test_check_modules.py
+      - name: Check module dependencies
+        if: matrix.platform == 'Linux'
+        run: python3 -I -B tools/check_modules.py
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run Clippy

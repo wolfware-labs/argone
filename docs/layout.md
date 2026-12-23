@@ -34,6 +34,32 @@ another module.
 switch the build check to the first real WebAssembly module in the same change
 that adds that module.
 
+## Check module dependencies
+
+Run the same checks as Linux CI from the repository root with Python 3.11 or newer.
+
+```sh
+python3 -I -B tools/test_check_modules.py
+python3 -I -B tools/check_modules.py
+```
+
+The [checker](../tools/check_modules.py) reads Cargo's declared dependencies,
+including optional, target-specific, build and development dependencies.
+Third-party dependencies without a local path are allowed.
+
+| Package directory | Allowed path dependencies |
+|---|---|
+| Modules under `native/` | `crates/argone-abi` |
+| Modules under `features/` | `sdk/argone-plugin` |
+| `crates/argone-abi` | None |
+| `sdk/argone-plugin` | None |
+
+Register each module as a workspace member. A shared helper would need an
+entry in each caller's allowed list and its own row in `ALLOWED` so the
+checker also checks the helper's dependencies. Root `Cargo.toml` patches
+and replacements cannot point into the workspace. The check does not cover
+patches in Cargo configuration files.
+
 ## Spikes
 
 Put each experiment under `spikes/`, with its own Cargo workspace and lockfile.
