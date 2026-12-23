@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use argone_core::registry::{Registry, Start};
+use argone_policy::registry::{Registry, Start};
 
 #[test]
 fn loads_only_enabled_modules() {

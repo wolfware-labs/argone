@@ -8,11 +8,8 @@ publish.workspace = true
 
 [dependencies]
 argone-abi.workspace = true
+argone-policy.workspace = true
 artic.workspace = true
-
-[[bench]]
-name = "module_registry"
-harness = false
 
 [lints]
 workspace = true
