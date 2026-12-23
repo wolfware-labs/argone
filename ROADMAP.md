@@ -28,36 +28,37 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 ## M1: Core and module system
 
 Done when: A sample plugin written with the SDK installs from disk and works after you approve what it
-asks for, one of Argone's signed WASM modules updates from a file, an untrusted project starts no process,
+asks for, a signed WASM module of Argone's updates from a file, an untrusted project starts no process,
 the IDE builds and passes with each WASM module left out, a sample module fills the main area without the
-editor, and the Linux package installs.
+editor, and the Linux package installs. Argone's first real WASM modules come in M2, so until then the minimal
+module (`features/minimal`) takes their place in these checks.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
-- [x] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
+- [x] **C1.2 Module registry and activation:** a workbench decides which modules are enabled; a module that is not enabled is never loaded.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
-- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings. Every store that windows share follows the design's one rule for changing it.
+- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings. Every store that windows share follows the design's one rule for changing it.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
-- [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities and what it adds.
+- [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities, what it adds and the events it subscribes to.
 - [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project. Trust belongs to a folder's path and filesystem identity, and a replaced folder asks again.
-- [ ] **C1.12 Module signing:** signatures on Argone's modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
-- [ ] **C1.13 Module packaging:** each of Argone's WASM modules builds into its own signed file.
-- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's WASM modules; a version that is not newer is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
+- [ ] **C1.12 Module signing:** signatures on Argone's WASM modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
+- [ ] **C1.13 Module packaging:** each of Argone's WASM modules builds into its own signed file, starting with the minimal module.
+- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's WASM modules; a version that is not newer is refused unless confirmed; a damaged one, one signed by an unlisted key, or one with an interface version the core does not support falls back to the shipped copy.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 - [ ] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
-- [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers, and work a module starts itself begins a new chain. A prototype covers a direct call, a deferred call and a timer. It comes before C1.3, C1.7 and C1.8.
+- [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 
 ## M2: Editor
 
 Done when: You can open a folder and edit its files comfortably.
 
 - [ ] **C2.1 Text buffer:** a rope with byte offsets, undo and redo, and a limit on the undo history that settings can change.
-- [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps.
+- [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps. The program links the editor in through `argone-abi`, and still runs when a workbench leaves it out.
 - [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
 - [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up.
@@ -66,7 +67,7 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.8 Find and replace:** in the file, by the editor, and across the project, by the `search` module.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
 - [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text; a project file needs the file grants.
-- [ ] **C2.11 Editor slots:** tabs, gutter, inlay, diagnostics and popups that modules fill; document text needs the file grants.
+- [ ] **C2.11 Editor slots:** tabs, gutter, inlay and diagnostics that modules fill, and popups placed at a position in the text; document text needs the file grants.
 
 ## M3: Workbenches
 

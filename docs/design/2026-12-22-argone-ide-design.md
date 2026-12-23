@@ -89,9 +89,9 @@ pass through a module; M0 measures that path and its throughput.
 
 ## Architecture: a small native core, features in WASM
 
-A **module** is anything the core loads, native or WASM. **Argone's modules** are written and signed by
-Argone. A **plugin** is a WASM module from anyone else. A rule about modules covers plugins too, unless it
-says "Argone's modules".
+A **module** is a part the core runs: native, built into the program, or WASM, loaded from a file.
+**Argone's modules** are written by Argone, and its WASM ones are signed. A **plugin** is a WASM module
+from anyone else. A rule about modules covers plugins too, unless it says "Argone's modules".
 
 One process. The native side is as small as it can be: the **core** (with the WASM host) and the **editor**,
 linked into one program. Every other feature is a WASM module.
@@ -139,17 +139,25 @@ Rules, each checked in CI:
 - The types of a contract between modules live in a `wit/` package of their own, owned by the module that
   provides the contract. The editor's is the first. The `wit/` core package holds what the core provides:
   window slots, commands, settings and host services. The core passes contract calls on and checks their
-  grants without knowing the contract's types; #29 proves this with a prototype. In version 0.x a plugin can
-  use these contracts but cannot declare a new one.
+  grants without knowing the contract's types; #29 proves this with a prototype. In version 0.x a plugin
+  cannot define a new contract: the services it provides and the events it publishes are ones an existing
+  contract defines. Its commands are its own and need no contract, because the core package defines what a
+  command is.
+- A contract says which of its requests, answers and events carry or change the content of a file. Each of
+  those names the file in a part the core defines and reads, whatever the contract's own types are. The core
+  checks that file against the grants of every module in the chain before it passes the message on, and refuses
+  a message that does not name one. A buffer that belongs to a module names that module instead of a file.
 - Every service call, command and event subscription, as well as every event publication, carries
   the verified identity of the original caller and every module it passes through, even when work
   is deferred, and has only the authority they all share. The module that declares an event owns it, and only
   that module may publish it.
-- The core issues a handle with each request it delivers. Work a module does for a caller, now or later, passes
-  that handle and keeps the caller's chain. The core refuses a handle it did not issue to that module. Work a
-  module starts itself, for a timer, a file change or output from a language server, passes no handle and
-  begins a new chain with that module as the original caller. The core cannot tell when a module presents a
-  caller's work as its own, so a module you trust with a grant could use it for a caller that lacks it.
+- Every request carries a handle that the core issued to the module making it, and the core refuses a request
+  without one. The core issues a handle with each request it delivers. Work a module does for that caller, now
+  or later, passes the handle on and keeps the caller's chain; the SDK does this by default. For work a module
+  starts itself, such as a timer, a file change or output from a language server, the module asks the core for a
+  handle of its own, which begins a new chain with that module as the original caller. The core cannot tell when a
+  module presents a caller's work as its own, so a module you trust with a grant could use it for a caller that
+  lacks it.
 - A test uses a plugin with no grants. The core refuses all four requests when they require file
   read access. It also refuses another module's command requiring that grant when the user clicks
   a menu item the plugin contributed for it. When a module with file read access calls the plugin,
@@ -160,12 +168,20 @@ Rules, each checked in CI:
   Project search returns a plugin only what its file read grant covers.
 - Modules fill named UI slots, an idea borrowed from microfrontends. The core provides the main area view, tool
   window, popup, status bar, menu, toolbar, settings page and Search Everywhere provider. The editor's contract
-  provides the editor tab, gutter, inlay and diagnostics. A module that needs editable text (a commit message,
-  merge panes) asks for an embedded editor.
+  provides the editor tab, gutter, inlay and diagnostics. The core draws every popup; the editor's
+  contract lets a module place one at a position in the text. A module that needs editable text (a commit
+  message, merge panes) asks for an embedded editor.
 - The IDE builds and its tests pass with each WASM module absent.
 
-A module is active only when the workbench enables it; an inactive module is not loaded. An active WASM module
-starts on first use: the core draws its menus, toolbar buttons and tool window buttons from its manifest.
+A module is **enabled** when the workbench turns it on; a module that is not enabled is never loaded. An enabled
+WASM module starts on first use, and from then on it is **running**. Until then the core draws its menus, toolbar
+buttons and tool window buttons from its manifest. First use is opening one of its views, running one of its
+commands, calling one of its services, or an event it subscribes to. A module receives only the events its
+manifest lists, so local history starts at the first save without being opened.
+
+A service has a provider when an enabled module's manifest declares it, whether or not that module is running. The
+first call starts the module and waits for it. A module that fails to start, or that the core stops, provides
+nothing until it is started again; #28 settles when that happens.
 
 **Native modules** are part of the program. The editor is the only one. It stays in its own crate, meets the
 core only through `argone-abi`, and is linked into the binary; a workbench can still leave it out. Loading
@@ -188,8 +204,13 @@ work stays native.
 A plugin is one WASM file that carries its manifest in a custom section, so the file alone is enough to
 install it. The manifest holds the id, name, version, interface version and the capabilities the plugin
 asks for. It also declares what the plugin adds: its services, commands and events, each with the
-capabilities it needs and the data it reveals, the slots it fills, and its themes. A theme is data, so
-using one starts no module. #29 settles the details, with the start costs measured in M0. A file with no
+capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, and its
+themes. A theme is data, so using one starts no module. Every text the core draws from a manifest
+follows the rules of a workbench's name or description: a name or label is one line of at most 60
+characters, a description is plain text of at most 200, and neither has a control, line-break or
+text-direction character. A manifest also has a maximum size and number of items. A file outside these
+limits is refused. #29 sets those two maximums and the remaining details, with the start costs
+measured in M0. A file with no
 manifest section, more than one, or one that does not parse is refused. A publisher signature is optional.
 It is one custom section, the last in the file, and covers the exact bytes of everything before it; a
 second one, or one that is not last, or one that does not verify, refuses the install. A plugin is
@@ -216,8 +237,11 @@ Settings resolve in this order, later wins:
 3. **your layer** for that workbench (every change you make in the IDE lands here)
 4. project settings (`.argone/` in the project)
 
-A workbench can set any setting its work needs. For example, the editor keeps up to 16 MiB of undo history for
-each open document, and a workbench or your layer can change that limit. A project's settings cannot.
+A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it
+is inert, and its maximum when it is a limit. For example, the editor keeps up to 16 MiB of undo history
+for each open document. A workbench, your layer and a project can each change that, up to the maximum. A
+setting that names a program, its arguments, its environment or a network host takes effect from a
+workbench only after you approve it ("Trust and safety").
 
 You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
 new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
@@ -236,12 +260,17 @@ core outside the project. A trusted project's `.argone/` can suggest a workbench
 or not; one you do not have goes through the normal import.
 
 **Stores that windows share.** Each window is its own process, so every store kept outside the project follows
-one rule: your layers, trust, grants, run configurations, module storage, installed plugins, module updates and
-local history. To change settings or an index, the core locks the file, rereads it, merges by key and replaces
-it atomically. Larger content, such as a plugin's WASM file or an earlier version of a file, is written once
-under a new name and never changed, so an install does not alter a file another window is using. When one window
-withdraws trust or a grant, or removes a plugin, every other window applies that before the module's next
-checked call.
+one rule: your layers, imported workbenches, the workbench chosen for each project, trust, grants, run
+configurations, module storage, installed plugins, module updates and local history. To change settings or an
+index, the core locks a separate lock file that is never replaced, rereads the store, changes only the keys that
+this change is about, and replaces the store atomically. Removing a key is such a change, so an older copy in
+another window never brings the key back. Larger content, such as a plugin's WASM file or an earlier version of a
+file, is written once under a new name and never changed, so an install does not alter a file another
+window is using.
+
+**Withdrawing access.** When you withdraw trust or a grant, or remove a plugin, every window applies it. The core
+refuses the next call that needs it, and ends what already relies on it: event subscriptions, streams, file
+watches, terminals and processes. It does not wait for the module to make another call.
 
 ## Trust and safety
 
@@ -298,15 +327,19 @@ of any request its handler makes. Project trust and program approval still apply
 The caller chain (C1.20), the plugin interface (#29) and the host services (#30) will define how the core
 enforces these rules.
 
-Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
-plugin capability by itself.
+Importing a workbench shows what it would install and run, with every setting that names a program, its
+arguments, its environment or a network host, and asks first. An update to a workbench that adds or changes any
+of these shows the change and asks again; until you approve, the new value has no effect. A workbench never sets
+trust, grants a capability or adds a trusted key.
 
 ## Updates
 
 Each of Argone's own WASM modules is signed on its own, and a newer one can be installed from a file. The
 signature covers the module's id, version, interface version, manifest and code, and the file carries it as
 a plugin does. The editor updates with Argone itself. A version that is not newer is refused unless you
-confirm a downgrade, for Argone's modules and plugins alike. Fetching updates from a server comes with the
+confirm a downgrade, for Argone's modules and plugins alike. Before the core loads one of Argone's WASM
+modules, it checks the signature and the interface version. When either does not match, it does not load
+that file and uses the copy shipped with the running release. Fetching updates from a server comes with the
 marketplace. The MVP ships as a Linux package with its modules inside, built in CI from a tagged commit and
 published with a checksum and a signature or build attestation that the install instructions tell you to
 verify.
