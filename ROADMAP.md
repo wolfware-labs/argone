@@ -34,7 +34,7 @@ package installs.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
-- [ ] **C1.3 Commands and keymap:** every action is a command; the defaults follow common IDE shortcuts and each can be changed.
+- [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.

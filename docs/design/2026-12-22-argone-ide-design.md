@@ -30,7 +30,7 @@ application on the same core. The first release ships only the code IDE describe
    three-pane merge conflict tool.
 8. **Workbenches:** pick, customize, export and import. Two built in: Rust and Plain text.
 9. **Plugins:** write one in Rust, build to WASM, install from disk.
-10. **Keymap:** defaults that follow common IDE shortcuts, every shortcut configurable, shareable inside a workbench.
+10. **Keymap:** a default table of Argone's own (C1.3 delivers it), every shortcut configurable, shareable inside a workbench.
 11. **Themes:** user's choice (Default Dark, Default Light, Argone); plugins can add themes.
 
 ## Non-goals for the MVP
@@ -45,7 +45,7 @@ application on the same core. The first release ships only the code IDE describe
 The release has failed, even if every feature works, when:
 - typing lags or startup is noticeably slow;
 - a module cannot be removed without breaking others;
-- someone coming from another IDE has to relearn basic shortcuts and layout.
+- the default shortcuts or layout differ from that table and the mockups.
 
 ## Constraints
 
@@ -56,7 +56,8 @@ The release has failed, even if every feature works, when:
   (artic has no multiple windows yet.)
 - Linux first. CI builds and tests macOS and Windows from the start.
 - Code taken from OpenIDEA (Apache-2.0) keeps its license header and notices, and changed files say so.
-  A `NOTICE` file lists the source. Third-party product names and icons are not used.
+  A `NOTICE` file lists the source. Argone uses its own name, logo and icons,
+  never those of another IDE.
 - Argone brand (logo, wordmark) on brand surfaces: app icon, welcome screen, site. The editor's colors come
   from the theme.
 
