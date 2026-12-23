@@ -21,11 +21,7 @@ Design stage. There is nothing to run yet.
 
 ## License
 
-Licensed under either of
+Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). Unless you explicitly state otherwise, a
+contribution you submit is licensed the same way.
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
-
-at your option.
-
-The Argone name and logo are not covered by these licenses.
+The Argone name and logo are not covered by the license.

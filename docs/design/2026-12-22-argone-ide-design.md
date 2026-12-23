@@ -47,8 +47,7 @@ The release has failed, even if every feature works, when:
 ## Constraints
 
 - UI is [artic](https://github.com/wolfware-labs/artic). No web view, no Tauri.
-- Rust. License MIT OR Apache-2.0 for Argone's own code. Public repository `wolfware-labs/argone`.
-  Code copied from OpenIDEA stays Apache-2.0 only, so it lives in its own crates, whose `Cargo.toml` says so.
+- Rust. License Apache-2.0. Public repository `wolfware-labs/argone`.
 - Linux means X11 and Wayland, with IME input and HiDPI, as artic provides them.
 - One process per project window in the MVP: each has its own workbench, and the budgets are per window.
   (artic has no multiple windows yet.)
@@ -68,12 +67,15 @@ processes, and is reported as PSS and RSS.
 | Window ready to type, warm start | < 200 ms |
 | Keypress to frame submitted | < 8 ms |
 | Memory with a medium Rust project open (about 50,000 lines) | < 150 MB |
+| Terminal: keypress to echoed frame | < 8 ms |
+| Terminal: output rendered without the window freezing | at least 100 MB/s |
 
 The targets are unmeasured. If M0 shows one is impossible (GPU driver memory is the likely case), the
 evidence goes to the owner and the budget is changed by decision, not quietly.
 
 Rules that follow: nothing blocks the UI thread; no WASM call sits on the path from keypress to frame **in the
-editor**; large files are never copied whole to a module. The terminal runs in WASM, so its echo does pass
+editor**; large files (over 10 MB) are never copied whole to a module; a smaller document is copied once when opened and
+then updated by changes. Every milestone after M0 checks the budgets it touches. The terminal runs in WASM, so its echo does pass
 through a module; M0 measures that path and its throughput.
 
 ## Architecture: a small native core, features in WASM
@@ -83,8 +85,9 @@ Every other feature is a WASM module.
 
 ```
 argone (binary)          starts the core and loads the native modules
-argone-core              window, shell layout, tool windows, shared views (list, tree, table, diff, character
-                         grid), registry, commands, keymap, settings layers, WASM host, host services
+argone-core              window, shell layout, tool windows, shared views (list, tree, table, form, popup,
+                         diff, embedded editor, character grid), registry, commands, keymap, settings
+                         layers, a default theme, WASM host, host services
 argone-abi               the stable binary interface between the core and native modules
 native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors
 features/<name>          WASM modules: project, lang-rust, run, terminal, git, debug, history, themes
@@ -105,8 +108,10 @@ Rules, each checked in CI:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
 - Modules talk only through declared services and events. A consumer works when no provider exists: without
   Git, the editor shows no change markers and nothing else differs.
-- Modules fill named UI slots (tool window, editor gutter, editor inlay, status bar, menu, toolbar, settings
-  page, Search Everywhere provider), the idea borrowed from microfrontends.
+- Modules fill named UI slots (tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
+  status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
+  microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
+  editor.
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is active only when the workbench enables it; an inactive module is not loaded.
@@ -124,12 +129,13 @@ core. Every WASM call runs off the UI thread with time and memory limits; a modu
 stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
-terminals (PTY), network. The core provides them so that heavy or platform-specific work stays native.
+terminals (PTY), network, private storage for each module, and read-only access to toolchain and
+dependency sources. The core provides them so that heavy or platform-specific work stays native.
 
 ## Workbenches
 
-A workbench is one text file (`<name>.argone-workbench`, TOML) with: id, name, version, enabled modules,
-plugins with versions, settings, keymap changes, theme, run configuration templates.
+A workbench is described by one TOML document with: id, name, version, enabled modules, plugins with
+versions, settings, keymap changes, theme, run configuration templates.
 
 Settings resolve in this order, later wins:
 
@@ -138,16 +144,21 @@ Settings resolve in this order, later wins:
 3. **your layer** for that workbench (every change you make in the IDE lands here)
 4. project settings (`.argone/` in the project)
 
-The project records which workbench it uses; you can switch. A workbench update replaces layer 2 and keeps
-layer 3. "Export as new workbench" merges 2 and 3 into a file. Sync and the marketplace later move these same
-files, so the format carries an id and version from the start.
+You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
+new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
+format carries an id and version from the start.
 
-An exported workbench bundles the WASM files of plugins installed from disk, since there is no
-marketplace to fetch them from.
+An exported workbench is one `<name>.argone-workbench` file: a zip with the TOML document and the WASM files
+of plugins installed from disk, since there is no marketplace to fetch them from.
+
+**Per-project state** that is yours (the chosen workbench, trust, grants, run configurations) is kept by the
+core outside the project. A project's `.argone/` can suggest a workbench, which you accept or not. The core
+is the only writer of your layer and merges changes by key, so two windows do not overwrite each other.
 
 ## Trust and safety
 
-**Project trust.** A project is opened untrusted until the user says otherwise. Until then nothing starts a
+**Project trust.** A project is opened untrusted until the user says otherwise; a project you create in
+Argone starts trusted, a cloned one does not. Until then nothing starts a
 process on the project's behalf: no language server, build, run configuration, terminal or git, since each
 can run a program the project names (a Git config can name one too). Git information shown in an untrusted
 project is read with a library that never runs configured programs. The core enforces this in its host
@@ -158,7 +169,8 @@ such as indentation. It can never set trust, grant a capability, install a modul
 path, trusted or not.
 
 **Module identity.** Argone's own modules are signed, native and WASM alike, and their ids are reserved.
-Only a valid signature skips the permission prompt, never an id. A third-party grant belongs to the plugin's
+Only a valid signature skips the permission prompt, never an id. It does not skip the approval of each
+program a module runs. A third-party grant belongs to the plugin's
 id together with its publisher key or content hash, and is asked again when an update wants more or the
 publisher changes.
 
@@ -175,6 +187,12 @@ publisher changes.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.
+
+## Updates
+
+Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
+installed from a file. A native module takes effect at the next start. Fetching updates from a server comes
+with the marketplace.
 
 ## External programs
 
@@ -201,7 +219,8 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
 
 ## Screens
 
-Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not pixels.
+Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not
+pixels. Controls for Rust project templates arrive in M4, and Git repository creation and cloning in M7.
 
 | Screen | File |
 |---|---|
@@ -219,13 +238,13 @@ Mockups that follow JetBrains' layout habits with Argone's own icons. They set l
 | # | Milestone | Done when | Waits on artic |
 |---|---|---|---|
 | M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, the native loader, and compiling reused crates to WASM | little |
-| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK; a sample plugin written with the SDK installs from disk and works; commands, keymap, settings layers | little |
-| M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history | interaction, lists, tabs, tree |
-| M3 | Workbenches | pick, customize, export, import; themes; permissions and project trust | controls |
-| M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere | popups, text box |
+| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK, signing and updates from a file, project trust enforced; a sample plugin installs from disk and works | interaction, lists, tree, menus |
+| M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history with a diff view | interaction, lists, tabs, tree, split panes |
+| M3 | Workbenches | pick, customize, export, import; themes; permission and trust prompts | controls |
+| M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere, Rust project templates | popups, text box |
 | M5 | Run, test, terminal | goals 4 and 5 | lists |
 | M6 | Debugger | goal 6 | lists, popups |
-| M7 | Git | goal 7 | lists, popups |
+| M7 | Git | goal 7, repository creation and cloning | lists, popups |
 
 MVP = M0 to M7. Debugger and Git are last, so the editor is usable daily from about M5.
 After the MVP, on the IDE side: M8 signing in and syncing settings, M9 browsing, installing and publishing
