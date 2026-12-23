@@ -143,14 +143,20 @@ Rules, each checked in CI:
   cannot define a new contract: the services it provides and the events it publishes are ones an existing
   contract defines. Its commands are its own and need no contract, because the core package defines what a
   command is.
-- A contract says which of its requests, answers and events carry or change the content of a file. Each of
-  those names the file in a part the core defines and reads, whatever the contract's own types are. The core
-  checks that file against the grants of every module in the chain before it passes the message on, and refuses
-  a message that does not name one. A buffer that belongs to a module names that module instead of a file.
+- Content is what a file or a document holds, whole or in part, and every piece of content in a message has an
+  owner that the core records: a file, or the module that created the document. A document that was never saved
+  belongs to the editor, and content written to a file belongs to that file from then on. Each contract and host
+  service says which parts of its messages are content, and each of those names its file or document in a part
+  the core defines and reads. The core checks every module involved, the sender, the receiver and each module in
+  the chain, against the owner. For a file, each needs a grant that covers it: the read grant to receive content
+  or pass it on, the write grant to change it. For a module, each must be that module. The editor is part of
+  the program and passes this check. The core refuses the message when any module fails it, or when content
+  names no owner.
 - Every service call, command and event subscription, as well as every event publication, carries
   the verified identity of the original caller and every module it passes through, even when work
-  is deferred, and has only the authority they all share. The module that declares an event owns it, and only
-  that module may publish it.
+  is deferred, and has only the authority they all share. A module publishes only the events its own manifest
+  declares. The core marks each one with the id of the module that published it, so a subscriber always sees
+  whose event it received.
 - Every request carries a handle that the core issued to the module making it, and the core refuses a request
   without one. The core issues a handle with each request it delivers. Work a module does for that caller, now
   or later, passes the handle on and keeps the caller's chain; the SDK does this by default. For work a module
@@ -162,10 +168,9 @@ Rules, each checked in CI:
   read access. It also refuses another module's command requiring that grant when the user clicks
   a menu item the plugin contributed for it. When a module with file read access calls the plugin,
   the core refuses the plugin's subsequent call to a service that requires that grant.
-- A module receives a project document's text only with the file read grant, and edits an open document only
-  with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
-  reaches a plugin only when another of its grants covers that file.
-  Project search returns a plugin only what its file read grant covers.
+- The project's file grants do not cover a file outside the project: its content reaches a plugin only when
+  another of the plugin's grants covers that file. Project search returns a plugin only what its file read
+  grant covers.
 - Modules fill named UI slots, an idea borrowed from microfrontends. The core provides the main area view, tool
   window, popup, status bar, menu, toolbar, settings page and Search Everywhere provider. The editor's contract
   provides the editor tab, gutter, inlay and diagnostics. The core draws every popup; the editor's
@@ -339,7 +344,9 @@ signature covers the module's id, version, interface version, manifest and code,
 a plugin does. The editor updates with Argone itself. A version that is not newer is refused unless you
 confirm a downgrade, for Argone's modules and plugins alike. Before the core loads one of Argone's WASM
 modules, it checks the signature and the interface version. When either does not match, it does not load
-that file and uses the copy shipped with the running release. Fetching updates from a server comes with the
+that file and uses the copy shipped with the running release. An installed module that passes both checks
+loads only when it is newer than the shipped copy, or when you confirmed keeping it instead of that shipped
+version. Otherwise the shipped copy loads. Fetching updates from a server comes with the
 marketplace. The MVP ships as a Linux package with its modules inside, built in CI from a tagged commit and
 published with a checksum and a signature or build attestation that the install instructions tell you to
 verify.
