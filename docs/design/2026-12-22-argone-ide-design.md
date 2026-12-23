@@ -139,6 +139,9 @@ without your approval). A module's storage belongs to the same identity as its g
 new publisher, and can be deleted at uninstall. The core provides them so that heavy or platform-specific
 work stays native.
 
+A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
+the same WASM file from disk; installing from and publishing to a registry comes in M9.
+
 ## Workbenches
 
 A workbench is described by one TOML document with: id, name, version, enabled modules, plugins with
@@ -212,7 +215,8 @@ tagged commit and published with a checksum and a signature or build attestation
 instructions tell you to verify.
 
 **Signing keys.** The core holds a fixed list of trusted public keys, one in use and an offline spare, and
-no module or setting can add to it. A signature from any other key is not valid. To replace or revoke a key,
+no module or setting can add to it. A signature from any other key never counts as Argone's; a third-party publisher key only identifies its
+plugin and skips no prompt. To replace or revoke a key,
 a new Argone release ships a new list; modules signed by a removed key no longer load, and the copy shipped
 with that release loads in their place.
 
