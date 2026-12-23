@@ -100,7 +100,7 @@ With no WASM module enabled, Argone is a basic notepad.
 | | Native module | WASM module or plugin |
 |---|---|---|
 | Who writes it | Argone only, signed | Argone or anyone |
-| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user |
+| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
 | Update | On its own, applied at the next start | On its own, any time |
 | Draws | With artic | Fills the core's shared views; the core draws |
 
@@ -108,6 +108,8 @@ Rules, each checked in CI:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
 - Modules talk only through declared services and events. A consumer works when no provider exists: without
   Git, the editor shows no change markers and nothing else differs.
+- A module receives a project document's text only with the file read grant, and edits an open document only
+  with the write grant; the core checks each call. An editor over a buffer the module owns needs neither.
 - Modules fill named UI slots (tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
   status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
   microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
@@ -130,7 +132,11 @@ stopped and reported, and the IDE carries on. The interface is version 0.x in th
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
 terminals (PTY), network, private storage for each module, and read-only access to toolchain and
-dependency sources. The core provides them so that heavy or platform-specific work stays native.
+dependency sources (a separate read grant over roots the core chooses: registry sources, Git checkouts and
+the toolchain's library source; never the whole Cargo or rustup home, never a root named by project files
+without your approval). A module's storage belongs to the same identity as its grants, is not handed to a
+new publisher, and can be deleted at uninstall. The core provides them so that heavy or platform-specific
+work stays native.
 
 ## Workbenches
 
@@ -149,16 +155,22 @@ new workbench" merges 2 and 3 into a new one. Sync and the marketplace later mov
 format carries an id and version from the start.
 
 An exported workbench is one `<name>.argone-workbench` file: a zip with the TOML document and the WASM files
-of plugins installed from disk, since there is no marketplace to fetch them from.
+of plugins installed from disk, since there is no marketplace to fetch them from. Import reads the archive
+without extracting it, accepts only the TOML document and the WASM files it lists by content hash, refuses
+the whole file on any other, duplicate, absolute, parent-relative or link entry, and limits the number of
+entries and the size before and after expansion. The core names the files it stores.
 
 **Per-project state** that is yours (the chosen workbench, trust, grants, run configurations) is kept by the
-core outside the project. A project's `.argone/` can suggest a workbench, which you accept or not. The core
-is the only writer of your layer and merges changes by key, so two windows do not overwrite each other.
+core outside the project. A trusted project's `.argone/` can suggest a workbench by its id, which you accept
+or not; one you do not have goes through the normal import. To change your layer a core locks the file,
+rereads it, merges by key and replaces it atomically, so two windows do not overwrite each other.
 
 ## Trust and safety
 
-**Project trust.** A project is opened untrusted until the user says otherwise; a project you create in
-Argone starts trusted, a cloned one does not. Until then nothing starts a
+**Project trust.** A project is opened untrusted until the user says otherwise. A project you create in
+Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
+untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
+path. Until a project is trusted nothing starts a
 process on the project's behalf: no language server, build, run configuration, terminal or git, since each
 can run a program the project names (a Git config can name one too). Git information shown in an untrusted
 project is read with a library that never runs configured programs. The core enforces this in its host
@@ -191,8 +203,10 @@ plugin capability by itself.
 ## Updates
 
 Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
-installed from a file. A native module takes effect at the next start. Fetching updates from a server comes
-with the marketplace.
+installed from a file. The signature covers the module's id, version, interface version, manifest and code.
+A version that is not newer is refused unless you confirm a downgrade. A native module takes effect at the
+next start. Fetching updates from a server comes with the marketplace. The MVP ships as a Linux package with
+its modules inside.
 
 ## External programs
 
@@ -238,9 +252,9 @@ pixels. Controls for Rust project templates arrive in M4, and Git repository cre
 | # | Milestone | Done when | Waits on artic |
 |---|---|---|---|
 | M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, the native loader, and compiling reused crates to WASM | little |
-| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK, signing and updates from a file, project trust enforced; a sample plugin installs from disk and works | interaction, lists, tree, menus |
+| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK, signing and updates from a file, permission prompts, project trust enforced, a Linux package; a sample plugin installs from disk and works | interaction, controls, lists, tree, menus, popups, text box |
 | M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history with a diff view | interaction, lists, tabs, tree, split panes |
-| M3 | Workbenches | pick, customize, export, import; themes; permission and trust prompts | controls |
+| M3 | Workbenches | pick, customize, export, import; themes; project trust prompt | controls |
 | M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere, Rust project templates | popups, text box |
 | M5 | Run, test, terminal | goals 4 and 5 | lists |
 | M6 | Debugger | goal 6 | lists, popups |

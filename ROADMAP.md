@@ -39,11 +39,13 @@ Done when: A sample plugin written with the SDK installs from disk and works.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project.
-- [ ] **C1.12 Module signing:** Argone's modules are signed and verified, and where the key lives is decided.
+- [ ] **C1.12 Module signing:** signatures cover id, version, interface version, manifest and code; where the key lives and how it is replaced or revoked are decided.
 - [ ] **C1.13 Module packaging:** each native and WASM module builds into its own signed package.
-- [ ] **C1.14 Module updates from a file:** install a newer signed module; a bad one falls back to the shipped copy.
-- [ ] **C1.15 Module storage and toolchain sources:** private storage per module, and read-only access to toolchain and dependency sources.
+- [ ] **C1.14 Module updates from a file:** install a newer signed module; an older one is refused unless confirmed, and a bad one falls back to the shipped copy.
+- [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
+- [ ] **C1.17 Permission prompts:** grant capabilities and approve each program, pinned by hash, for plugins and Argone's modules.
+- [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside.
 
 ## M2: Editor
 
@@ -58,20 +60,20 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
 - [ ] **C2.8 Find and replace:** in the file and across the project.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
-- [ ] **C2.10 Diff view and embedded editor:** shared views a module can use to compare and to edit text.
-- [ ] **C2.11 Editor slots:** gutter, inlay, diagnostics and popups that modules fill.
+- [ ] **C2.10 Diff view and embedded editor:** shared views a module can use to compare and to edit text; a project file needs the file grants.
+- [ ] **C2.11 Editor slots:** tabs, gutter, inlay, diagnostics and popups that modules fill; document text needs the file grants.
 
 ## M3: Workbenches
 
 Done when: You can pick, customize, export and import a workbench.
 
-- [ ] **C3.1 Workbench file format:** the `.argone-workbench` file is specified and validated.
+- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with limits and the entries it refuses.
 - [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
-- [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench.
+- [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
 - [ ] **C3.4 Workbench switcher and settings page:** switch workbenches and turn modules and plugins on or off.
-- [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks.
+- [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks; tests use hostile archives.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
-- [ ] **C3.7 Trust and permission prompts:** trust a project, and grant or refuse what a plugin asks for.
+- [ ] **C3.7 Project trust prompt:** trust a project or keep it untrusted.
 
 ## M4: Rust intelligence
 
@@ -115,7 +117,7 @@ Done when: Daily Git work happens inside the IDE.
 - [ ] **C7.4 Branches, pull and push:** create, switch and sync branches.
 - [ ] **C7.5 Log and blame:** history of the repository and authors per line.
 - [ ] **C7.6 Merge conflict tool:** three panes to resolve conflicts.
-- [ ] **C7.7 Create a repository and clone:** from the new project and welcome screens.
+- [ ] **C7.7 Create a repository and clone:** from the new project and welcome screens; a clone starts untrusted.
 
 ## M8: Sign-in and settings sync
 
