@@ -90,10 +90,11 @@ Every other feature is a WASM module.
 ```
 argone (binary)          starts the core and loads the native modules
 argone-core              window, shell layout, tool windows, shared views (list, tree, table, form, popup,
-                         diff, embedded editor, character grid), registry, commands, keymap, settings
-                         layers, a default theme, WASM host, host services
+                         character grid), registry, commands, keymap, settings layers, a default theme,
+                         WASM host, host services
 argone-abi               the stable binary interface between the core and native modules
-native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors
+native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors, the
+                         embedded editor and diff views
 features/<name>          WASM modules: project, lang-rust, run, terminal, git, debug, history, themes
 sdk/argone-plugin        Rust SDK for WASM modules and plugins
 wit/                     the interface every WASM module and plugin uses
@@ -104,7 +105,10 @@ With no WASM module enabled, Argone is a basic notepad.
 The core knows nothing about text or code. The editor is one module that fills the main area; a workbench can
 leave it out or put another module's view there. Menus, toolbar buttons and tool windows come only from
 modules and from the core's own commands (open a project, switch workbench, settings). Views richer than the
-shared ones, such as an editable spreadsheet grid, are added to the core after the MVP.
+shared ones, such as an editable spreadsheet grid, are added to the core after the MVP. The embedded editor and
+diff views come from the editor module and the core only places them: without the editor they are unavailable,
+and a module that needs them says so. A workbench switch that adds or drops a native module takes effect when
+the window restarts.
 
 | | Native module | WASM module or plugin |
 |---|---|---|
@@ -179,6 +183,11 @@ or not; one you do not have goes through the normal import. To change your layer
 rereads it, merges by key and replaces it atomically, so two windows do not overwrite each other.
 
 ## Trust and safety
+
+**Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
+module view, and no module can cover or restyle them. Each prompt names the asking plugin and its publisher,
+and only direct user input answers it. No module can invoke a command that changes trust, grants or installed
+modules. A third-party view in the main area shows its plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an

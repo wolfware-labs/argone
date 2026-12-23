@@ -31,7 +31,7 @@ asks for, a signed module updates from a file, an untrusted project starts no pr
 passes with each WASM module left out, a sample module fills the main area without the editor, and the Linux
 package installs.
 
-- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them.
+- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A third-party view shows its plugin's name in a frame the core draws.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
 - [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.
@@ -47,7 +47,7 @@ package installs.
 - [ ] **C1.14 Module updates from a file:** install a newer signed module; an older one is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
-- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules.
+- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 
 ## M2: Editor
@@ -63,7 +63,7 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
 - [ ] **C2.8 Find and replace:** in the file and across the project.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
-- [ ] **C2.10 Diff view and embedded editor:** shared views a module can use to compare and to edit text; a project file needs the file grants.
+- [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text; a project file needs the file grants.
 - [ ] **C2.11 Editor slots:** tabs, gutter, inlay, diagnostics and popups that modules fill; document text needs the file grants.
 
 ## M3: Workbenches
