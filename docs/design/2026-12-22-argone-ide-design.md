@@ -243,7 +243,8 @@ plugin capability by itself.
 Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
 installed from a file. The signature covers the module's id, version, interface version, manifest and code.
 A WASM module carries it as a plugin does. A native module update is one `.argone-module` zip holding
-exactly `manifest.toml`, `manifest.sig` and the library, read under the workbench archive rules: the
+exactly `manifest.toml`, `manifest.sig` and the library. A workbench file's limits and its refusal of other
+names, duplicates and links apply: the
 manifest names the platform and the library's SHA-256, and the signature covers the manifest's exact bytes.
 A version that is not newer is refused unless you confirm a downgrade, for Argone's modules and plugins
 alike. A native module takes effect at the
