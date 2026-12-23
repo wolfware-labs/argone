@@ -128,6 +128,7 @@ Rules, each checked in CI:
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
   reaches a plugin only when another of its grants covers that file.
+  Project search returns a plugin only what its file read grant covers.
 - Modules fill named UI slots (main area view, tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
   status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
   microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
@@ -165,7 +166,8 @@ the same WASM file from disk; installing from and publishing to a registry comes
 ## Workbenches
 
 A workbench is described by one TOML document with: id, name, version, enabled modules, plugins with
-versions, settings, keymap changes, theme, run configuration templates.
+versions, settings, keymap changes, theme, run configuration templates. A plugin installed from disk is
+listed with the content hash of its WASM file.
 
 Settings resolve in this order, later wins:
 
@@ -197,7 +199,9 @@ unknown; trust and import prompts name the project or the workbench. Only direct
 input answers a prompt. No module can invoke a command that changes trust, grants or installed
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
-**Project trust.** A project is opened untrusted until the user says otherwise. A project you create in
+**Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
+the folder's path and its filesystem identity, so a folder deleted and recreated, or swapped for another,
+asks again. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
 untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
 path. Until a project is trusted nothing starts a

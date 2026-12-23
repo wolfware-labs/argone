@@ -38,10 +38,10 @@ package installs.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK, which builds a plugin as one WASM file with its manifest inside and an optional publisher signature.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
-- [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project.
+- [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project. Trust belongs to a folder's path and filesystem identity, and a replaced folder asks again.
 - [ ] **C1.12 Module signing:** signatures on Argone's modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
 - [ ] **C1.13 Module packaging:** each of Argone's native and WASM modules builds into its own signed package.
 - [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's modules; a version that is not newer is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
