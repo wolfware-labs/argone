@@ -14,7 +14,7 @@ design's performance budgets it touches still pass.
 
 Done when: CI on Linux, macOS and Windows, the module boundary check and benchmarks exist, and each spike has a written result with numbers.
 
-- [ ] **C0.1 Workspace and repository layout:** the crates of the design exist and build.
+- [x] **C0.1 Workspace and repository layout:** the crates of the design exist and build.
 - [ ] **C0.2 CI on three platforms:** format, lint, tests and build run on every pull request.
 - [ ] **C0.3 Module boundary check:** CI fails when a module depends on another module.
 - [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds against the design's budgets.

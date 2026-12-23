@@ -13,8 +13,8 @@ The first command builds all six crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module as a WASI Preview 2 component.
 Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
-The WASM call spike (#18) and plugin interface (#29) will settle the target for
-WASI 0.3.
+The plugin interface work (#29) will choose the target for WASI 0.3, using
+the results of the WASM call spike (#18).
 
 | Path | Package | Role |
 |---|---|---|
@@ -35,7 +35,7 @@ that adds that module.
 
 ## Spikes
 
-Each experiment under `spikes/` has its own Cargo workspace and lockfile.
-The product workspace excludes that directory. Product CI skips the experiments,
-and shipped crates cannot depend on them. Record results in
+Put each experiment under `spikes/`, with its own Cargo workspace and lockfile.
+The product workspace excludes that directory. Keep experiments out of product
+CI. Shipped crates must not depend on them. Record results in
 `docs/spikes/<capability id>.md`, for example `docs/spikes/C0.5.md`.
