@@ -10,7 +10,7 @@ other modules (a spreadsheet, say) makes a different application on the same cor
 code IDE only, with two workbenches: Rust and
 Plain text.
 
-The native side is a small core, which knows nothing about text or code, and the editor.
+The native side is one program: a small core, which knows nothing about text or code, and the editor.
 Everything else (Rust language support, run and test, the
 terminal, Git, the debugger) is a WebAssembly module that installs and updates on its own.
 
