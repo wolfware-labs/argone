@@ -28,9 +28,10 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 
 Done when: A sample plugin written with the SDK installs from disk and works after you approve what it
 asks for, a signed module updates from a file, an untrusted project starts no process, the IDE builds and
-passes with each WASM module left out, and the Linux package installs.
+passes with each WASM module left out, a sample module fills the main area without the editor, and the Linux
+package installs.
 
-- [ ] **C1.1 Window and shell layout:** toolbar, tool window stripes, editor area and status bar, with named slots that modules fill.
+- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
 - [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.

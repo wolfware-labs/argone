@@ -12,6 +12,10 @@ plugins will later be shared through a marketplace and follow the user between d
 The first release is for one thing: working on a Rust project through the Rust workbench, at a level close
 to RustRover, and writing plugins for the IDE.
 
+The core works as a shell. What the IDE is comes from the workbench: its modules fill the main area, menus,
+toolbar and tool windows, so a workbench with other modules (a spreadsheet one, say) makes a different
+application on the same core. The first release ships only the code IDE described here.
+
 ## Goals (first release, "MVP")
 
 1. **Editor:** tabs, splits, project tree, find and replace, multiple cursors and column selection, local
@@ -97,6 +101,11 @@ wit/                     the interface every WASM module and plugin uses
 
 With no WASM module enabled, Argone is a basic notepad.
 
+The core knows nothing about text or code. The editor is one module that fills the main area; a workbench can
+leave it out or put another module's view there. Menus, toolbar buttons and tool windows come only from
+modules and from the core's own commands (open a project, switch workbench, settings). Views richer than the
+shared ones, such as an editable spreadsheet grid, are added to the core after the MVP.
+
 | | Native module | WASM module or plugin |
 |---|---|---|
 | Who writes it | Argone only, signed | Argone or anyone |
@@ -111,7 +120,7 @@ Rules, each checked in CI:
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
   reaches a third-party module only when another of its grants covers that file.
-- Modules fill named UI slots (tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
+- Modules fill named UI slots (main area view, tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
   status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
   microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
   editor.
