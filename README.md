@@ -7,9 +7,11 @@ to a JetBrains user.
 A workbench is a preset of modules, plugins, settings, shortcuts and theme for one kind of work, picked before
 you open a project. It can change the application completely: the editor is one module, and a workbench with
 other modules (a spreadsheet, say) makes a different application on the same core. The first release ships the
-code IDE only, with a Rust workbench.
+code IDE only, with two workbenches: Rust and
+Plain text.
 
-The native side is a small core, which knows nothing about text or code, and the editor. Everything else (Rust language support, run and test, the
+The native side is a small core, which knows nothing about text or code, and the editor.
+Everything else (Rust language support, run and test, the
 terminal, Git, the debugger) is a WebAssembly module that installs and updates on its own.
 
 ## Status
