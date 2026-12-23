@@ -17,6 +17,9 @@ rust-version = "1.100"
 license = "Apache-2.0"
 publish = false
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 argone-abi = { path = "crates/argone-abi" }
 argone-core = { path = "crates/argone-core" }

@@ -8,3 +8,6 @@ publish.workspace = true
 
 [dependencies]
 argone-core.workspace = true
+
+[lints]
+workspace = true

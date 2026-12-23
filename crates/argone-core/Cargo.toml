@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 argone-abi.workspace = true
 artic.workspace = true
+
+[lints]
+workspace = true
