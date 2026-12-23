@@ -1,0 +1,23 @@
+name: Capability
+description: A unit of work from ROADMAP.md
+labels: [kind/feature]
+body:
+  - type: input
+    id: id
+    attributes:
+      label: Roadmap ID
+      placeholder: C2.3
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What it does
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+    validations:
+      required: true

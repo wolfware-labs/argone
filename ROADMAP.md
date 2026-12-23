@@ -1,0 +1,117 @@
+# Roadmap
+
+The [design](docs/design/2026-12-22-argone-ide-design.md) says what Argone is. This file orders the work.
+Each capability has an ID used by issues and commits.
+
+| Release line | Milestones | Meaning |
+|---|---|---|
+| MVP | M0 to M7 | Daily Rust work through the Rust workbench, and plugins you can write |
+| After the MVP | M8, M9 | Settings that follow you, and shared workbenches and plugins |
+
+## M0: Groundwork and proof
+
+Done when: CI on Linux, macOS and Windows, the module boundary check and benchmarks exist, and each spike has a written result with numbers.
+
+- [ ] **C0.1 Workspace and repository layout:** the crates of the design exist and build.
+- [ ] **C0.2 CI on three platforms:** format, lint, tests and build run on every pull request.
+- [ ] **C0.3 Module boundary check:** CI fails when a module depends on another module.
+- [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds against the design's budgets.
+- [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
+- [ ] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
+- [ ] **C0.7 Spike: terminal output through WASM:** throughput and echo latency of a terminal running as a module are reported.
+- [ ] **C0.8 Spike: separately built editor library:** an editor built on its own draws into the core's window through a stable interface, or the report says why it cannot.
+- [ ] **C0.9 Spike: reused crates on WASM:** we know which OpenIDEA crates compile to WASM and what each needs from the host.
+- [ ] **C0.10 Decision: contribution terms:** whether outside contributions need a contributor agreement, decided before the first one is accepted.
+
+## M1: Core and module system
+
+Done when: A sample plugin written with the SDK installs from disk and works.
+
+- [ ] **C1.1 Window and shell layout:** toolbar, tool window stripes, editor area and status bar, with named slots that modules fill.
+- [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
+- [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
+- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order.
+- [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
+- [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
+- [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability.
+- [ ] **C1.9 Shared views:** list, tree and table views that modules fill and the core draws.
+- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls.
+
+## M2: Editor
+
+Done when: You can open a folder and edit its files comfortably.
+
+- [ ] **C2.1 Text buffer:** a rope with byte offsets, undo and redo.
+- [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling.
+- [ ] **C2.3 Multiple cursors and column selection:** Alt+J and column mode behave as in JetBrains IDEs.
+- [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
+- [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up.
+- [ ] **C2.6 Tabs and splits:** open files in tabs and split the editor area.
+- [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
+- [ ] **C2.8 Find and replace:** in the file and across the project.
+- [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
+
+## M3: Workbenches
+
+Done when: You can pick, customize, export and import a workbench.
+
+- [ ] **C3.1 Workbench file format:** the `.argone-workbench` file is specified and validated.
+- [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
+- [ ] **C3.3 Welcome and new project screens:** recent projects, and a workbench choice before creating one.
+- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches and turn modules and plugins on or off.
+- [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks.
+- [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
+- [ ] **C3.7 Project trust:** an untrusted project runs no language server, build, run configuration or hook.
+
+## M4: Rust intelligence
+
+Done when: Writing Rust gives completion, errors, navigation and refactoring through rust-analyzer.
+
+- [ ] **C4.1 Language server client:** the Rust module runs rust-analyzer and keeps it in sync.
+- [ ] **C4.2 Diagnostics:** errors and warnings in the editor, the inspection widget and a problems list.
+- [ ] **C4.3 Completion:** a popup with types and documentation.
+- [ ] **C4.4 Navigation:** go to definition and find usages.
+- [ ] **C4.5 Rename, format and quick fixes:** with a preview for rename.
+- [ ] **C4.6 Inlay hints:** types, parameter names and mutability.
+- [ ] **C4.7 Check and clippy on save:** their results appear beside rust-analyzer's.
+- [ ] **C4.8 Search Everywhere:** double Shift searches files, symbols, actions and settings.
+
+## M5: Run, test, terminal
+
+Done when: You can run, test and use a shell without leaving the IDE.
+
+- [ ] **C5.1 Run configurations:** create, edit and pick them from the toolbar.
+- [ ] **C5.2 Gutter run icons and Run tool window:** run a main function or a test from the editor and read its output.
+- [ ] **C5.3 Test tree:** test results with rerun of failed tests.
+- [ ] **C5.4 Character grid view:** the core draws a terminal grid that a module fills.
+- [ ] **C5.5 Terminal module:** a shell in a tool window, within the budgets M0 set.
+
+## M6: Debugger
+
+Done when: You can stop at a breakpoint in a Rust program and inspect it.
+
+- [ ] **C6.1 Debug adapter client:** the debug module runs CodeLLDB.
+- [ ] **C6.2 Breakpoints and stepping:** set breakpoints in the gutter and step through code.
+- [ ] **C6.3 Frames, variables and watches:** inspect the stopped program and evaluate expressions.
+
+## M7: Git
+
+Done when: Daily Git work happens inside the IDE.
+
+- [ ] **C7.1 Change markers:** changed lines in the gutter and changed files in the tree.
+- [ ] **C7.2 Commit window:** choose files, write a message, commit, amend and push.
+- [ ] **C7.3 Diff viewer:** side by side and unified.
+- [ ] **C7.4 Branches, pull and push:** create, switch and sync branches.
+- [ ] **C7.5 Log and blame:** history of the repository and authors per line.
+- [ ] **C7.6 Merge conflict tool:** three panes to resolve conflicts.
+
+## M8: Sign-in and settings sync
+
+Sign in from the IDE and have settings, keymap and workbench changes follow you between devices.
+Capabilities are written when the MVP is close.
+
+## M9: Sharing workbenches and plugins
+
+Browse, install and publish workbenches and plugins from the IDE, through a public, documented interface.
+Capabilities are written when the MVP is close.

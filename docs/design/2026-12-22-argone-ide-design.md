@@ -1,0 +1,235 @@
+# Argone IDE: design
+
+Date: 2026-12-22. Status: approved.
+
+## Intent
+
+A desktop IDE that is very fast, small and familiar to a JetBrains user. Instead of one IDE per stack
+(JetBrains) or one IDE with every feature (OpenIDEA), the user picks a **workbench** before opening a
+project: a preset of modules, plugins, settings, shortcuts and theme for that kind of work. Workbenches and
+plugins will later be shared through a marketplace and follow the user between devices through an account.
+
+The first release is for one thing: working on a Rust project through the Rust workbench, at a level close
+to RustRover, and writing plugins for the IDE.
+
+## Goals (first release, "MVP")
+
+1. **Editor:** tabs, splits, project tree, find and replace, multiple cursors and column selection, local
+   history, Search Everywhere (double Shift).
+2. **Rust:** completion, diagnostics as you type, go to definition, find usages, rename, format, quick fixes,
+   inlay hints (types, parameter names, mutability), through rust-analyzer.
+3. **Fast feedback:** autosave after a typing pause; `cargo check` or clippy on save; both sources of
+   diagnostics shown in the same places.
+4. **Run and test:** run configurations, gutter run icons, output, test tree.
+5. **Terminal** tool window.
+6. **Debugger:** breakpoints, stepping, frames, variables, watches, through a debug adapter (CodeLLDB).
+7. **Git:** changed-line markers, diff viewer, commit window, branches, pull and push, log, blame, and a
+   three-pane merge conflict tool.
+8. **Workbenches:** pick, customize, export and import. Two built in: Rust and Plain text.
+9. **Plugins:** write one in Rust, build to WASM, install from disk.
+10. **Keymap:** JetBrains defaults, every shortcut configurable, shareable inside a workbench.
+11. **Themes:** user's choice (Default Dark, Default Light, Argone); plugins can add themes.
+
+## Non-goals for the MVP
+
+- Accounts, settings sync, the marketplace.
+- Languages other than Rust beyond syntax highlighting of common project files (TOML, Markdown, JSON).
+- Database, HTTP client, remote development, collaboration, AI features.
+- Mobile and web builds of the IDE.
+
+## Anti-goals
+
+The release has failed, even if every feature works, when:
+- typing lags or startup is noticeably slow;
+- a module cannot be removed without breaking others;
+- a JetBrains user has to relearn basic shortcuts and layout.
+
+## Constraints
+
+- UI is [artic](https://github.com/wolfware-labs/artic). No web view, no Tauri.
+- Rust. License MIT OR Apache-2.0 for Argone's own code. Public repository `wolfware-labs/argone`.
+  Code copied from OpenIDEA stays Apache-2.0 only, so it lives in its own crates, whose `Cargo.toml` says so.
+- Linux means X11 and Wayland, with IME input and HiDPI, as artic provides them.
+- One process per project window in the MVP: each has its own workbench, and the budgets are per window.
+  (artic has no multiple windows yet.)
+- Linux first. CI builds and tests macOS and Windows from the start.
+- Code taken from OpenIDEA (Apache-2.0) keeps its license header and notices, and changed files say so.
+  A `NOTICE` file lists the source. JetBrains names and icons are not used.
+- Argone brand (logo, wordmark) on brand surfaces: app icon, welcome screen, site. The editor's colors come
+  from the theme.
+
+## Performance budgets
+
+Release build, Linux, measured by benchmarks from M0. Memory excludes rust-analyzer and other child
+processes, and is reported as PSS and RSS.
+
+| Measure | Budget |
+|---|---|
+| Window ready to type, warm start | < 200 ms |
+| Keypress to frame submitted | < 8 ms |
+| Memory with a medium Rust project open (about 50,000 lines) | < 150 MB |
+
+The targets are unmeasured. If M0 shows one is impossible (GPU driver memory is the likely case), the
+evidence goes to the owner and the budget is changed by decision, not quietly.
+
+Rules that follow: nothing blocks the UI thread; no WASM call sits on the path from keypress to frame **in the
+editor**; large files are never copied whole to a module. The terminal runs in WASM, so its echo does pass
+through a module; M0 measures that path and its throughput.
+
+## Architecture: a small native core, features in WASM
+
+One process. The native side is as small as it can be: the **core** (with the WASM host) and the **editor**.
+Every other feature is a WASM module.
+
+```
+argone (binary)          starts the core and loads the native modules
+argone-core              window, shell layout, tool windows, shared views (list, tree, table, diff, character
+                         grid), registry, commands, keymap, settings layers, WASM host, host services
+argone-abi               the stable binary interface between the core and native modules
+native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors
+features/<name>          WASM modules: project, lang-rust, run, terminal, git, debug, history, themes
+sdk/argone-plugin        Rust SDK for WASM modules and plugins
+wit/                     the interface every WASM module and plugin uses
+```
+
+With no WASM module enabled, Argone is a basic notepad.
+
+| | Native module | WASM module or plugin |
+|---|---|---|
+| Who writes it | Argone only, signed | Argone or anyone |
+| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user |
+| Update | On its own, applied at the next start | On its own, any time |
+| Draws | With artic | Fills the core's shared views; the core draws |
+
+Rules, each checked in CI:
+- A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
+- Modules talk only through declared services and events. A consumer works when no provider exists: without
+  Git, the editor shows no change markers and nothing else differs.
+- Modules fill named UI slots (tool window, editor gutter, editor inlay, status bar, menu, toolbar, settings
+  page, Search Everywhere provider), the idea borrowed from microfrontends.
+- The IDE builds and its tests pass with each WASM module absent.
+
+A module is active only when the workbench enables it; an inactive module is not loaded.
+
+**Native modules** are loaded at start and never unloaded. The core checks the interface version and the
+signature, refuses a module that does not match, and falls back to the copy shipped with the IDE.
+
+A separately built editor has to draw into the core's window through a stable interface, and artic's types
+are not one. M0 proves this can be done within budget; if it cannot, the editor ships inside the binary and
+the decision comes back to the maintainer.
+
+**WASM** uses the component model with native async (WASI 0.3) on wasmtime. Preview features are allowed when
+they earn their place. Shared-memory threads are not available, so a module cannot share memory with the
+core. Every WASM call runs off the UI thread with time and memory limits; a module that fails or overruns is
+stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
+
+**Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
+terminals (PTY), network. The core provides them so that heavy or platform-specific work stays native.
+
+## Workbenches
+
+A workbench is one text file (`<name>.argone-workbench`, TOML) with: id, name, version, enabled modules,
+plugins with versions, settings, keymap changes, theme, run configuration templates.
+
+Settings resolve in this order, later wins:
+
+1. built-in defaults
+2. the workbench, as published
+3. **your layer** for that workbench (every change you make in the IDE lands here)
+4. project settings (`.argone/` in the project)
+
+The project records which workbench it uses; you can switch. A workbench update replaces layer 2 and keeps
+layer 3. "Export as new workbench" merges 2 and 3 into a file. Sync and the marketplace later move these same
+files, so the format carries an id and version from the start.
+
+An exported workbench bundles the WASM files of plugins installed from disk, since there is no
+marketplace to fetch them from.
+
+## Trust and safety
+
+- A project is opened **untrusted** until the user says otherwise: no rust-analyzer, build, run
+  configuration or Git hook runs, because each can execute code from the project.
+- Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
+  plugin capability by itself.
+- A WASM module gets files, processes or network only with a capability it declares and the user grants.
+  A third-party plugin asks on install; Argone's own modules list theirs in Settings.
+
+## External programs
+
+rust-analyzer, cargo, git and CodeLLDB are found on the user's machine; Argone does not bundle them in the
+MVP and says what is missing and how to install it.
+
+## Reuse from OpenIDEA
+
+We define our module boundaries first, then bring in only what a milestone needs, trimmed and cleaned:
+text buffer (moved to UTF-8 byte offsets; UTF-16 only at the LSP boundary), terminal, Git, search, file
+watching, the LSP and DAP clients (without their Java and Unity parts), and the plugin host and WIT. Code
+that moves into a WASM module has to compile to WASM, which is unchecked. Its UI is TypeScript and
+CodeMirror, so the Argone editor and every screen are new.
+
+## artic
+
+artic is built in its own repository, on its own plan; Argone pins a git revision of it. Argone issues are
+blocked by the artic issues they need, using GitHub's blocked-by links, and unblocked work continues meanwhile.
+
+- **Generic controls go in artic:** tree view, split panes with drag, menu and context menu. artic has no
+  open issue for them today; they are filed there.
+- **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
+  on artic's element trait and text layout.
+
+## Screens
+
+Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not pixels.
+
+| Screen | File |
+|---|---|
+| Editor with completion and the Run tool window | [Main](screens/Main.png) |
+| Welcome | [Welcome](screens/Welcome.png) |
+| New project | [NewProject](screens/NewProject.png) |
+| Workbench switcher | [Switcher](screens/Switcher.png) |
+| Search Everywhere | [Search](screens/Search.png) |
+| Settings: modules and plugins | [Settings](screens/Settings.png) |
+| Debugger | [Debug](screens/Debug.png) |
+| Commit and diff | [Commit](screens/Commit.png) |
+
+## Milestones
+
+| # | Milestone | Done when | Waits on artic |
+|---|---|---|---|
+| M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, the native loader, and compiling reused crates to WASM | little |
+| M1 | Core and module system | native loader, WASM host, interface 0.x, SDK; a sample plugin written with the SDK installs from disk and works; commands, keymap, settings layers | little |
+| M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history | interaction, lists, tabs, tree |
+| M3 | Workbenches | pick, customize, export, import; themes; permissions and project trust | controls |
+| M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere | popups, text box |
+| M5 | Run, test, terminal | goals 4 and 5 | lists |
+| M6 | Debugger | goal 6 | lists, popups |
+| M7 | Git | goal 7 | lists, popups |
+
+MVP = M0 to M7. Debugger and Git are last, so the editor is usable daily from about M5.
+After the MVP, on the IDE side: M8 signing in and syncing settings, M9 browsing, installing and publishing
+workbenches and plugins. The IDE talks to both services through public, documented interfaces that anyone can
+implement.
+
+If an M0 spike shows a WASM feature cannot meet its budget, the numbers go to the maintainer before anything is
+made native.
+
+## Approaches considered
+
+**Sequencing with artic.** (a) Build together, Argone orders artic's controls: **picked**. (b) Finish artic
+first: stable, but nothing usable for long and controls designed without a user. (c) Argone core without UI
+first: safe, but nothing to type in.
+
+**Extensions.** (a) Everything a WASM plugin, editor included: drawing and typing would cross the sandbox.
+(b) Features compiled into one program, WASM only for third parties: simplest, but a feature could not be
+installed or updated alone. (c) Small native core and editor as loadable modules, every other feature in
+WASM: **picked**, so features install and update on their own. Its costs: a stable binary interface to
+maintain between core and editor, and a plugin interface that must be good enough for Git and the debugger
+from the start.
+
+**Reuse.** (a) Copy and clean crate by crate: **picked**. (b) Depend on OpenIDEA's crates: easy upgrades,
+but their coupling and design come with them. (c) Fork and strip: fast start, not plugin-first.
+
+## Left to the builder
+
+Crate-internal design; which crates to use for rope, terminal emulation, Git and file watching; the native
+interface crate (`stabby` is one candidate); the exact WIT shapes; benchmark tooling; how "keypress to frame" is instrumented.
