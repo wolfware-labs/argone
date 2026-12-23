@@ -200,7 +200,8 @@ input answers a prompt. No module can invoke a command that changes trust, grant
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
-the folder's path and its filesystem identity, so a folder deleted and recreated, or swapped for another,
+the folder's path and its filesystem identity (creation time included, so a reused file number does not
+match), so a folder deleted and recreated, or swapped for another,
 asks again. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
 untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
