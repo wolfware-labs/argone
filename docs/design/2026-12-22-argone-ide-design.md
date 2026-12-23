@@ -129,7 +129,7 @@ Rules, each checked in CI:
   the verified identity of the original caller and every module it passes through, even when work
   is deferred, and has only the authority they all share. The core refuses requests that lose their origin.
   The module that declares an event owns it, and only that module may publish it.
-- A test uses a plugin with no grants. The core refuses all three requests when they require file
+- A test uses a plugin with no grants. The core refuses all four requests when they require file
   read access. It also refuses another module's command requiring that grant when the user clicks
   a menu item the plugin contributed for it. When a module with file read access calls the plugin,
   the core refuses the plugin's subsequent call to a service that requires that grant.
