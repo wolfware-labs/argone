@@ -21,6 +21,8 @@ Design stage. There is nothing to run yet.
 
 ## License
 
+See [Contributing](CONTRIBUTING.md) for how to sign the [Contributor License Agreement](CLA.md).
+
 Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). Unless you explicitly state otherwise, a
 contribution you submit is licensed the same way.
 

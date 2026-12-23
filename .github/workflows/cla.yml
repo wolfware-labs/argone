@@ -1,0 +1,46 @@
+name: CLA
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+permissions: {}
+
+# One group per pull request; the merged-close run has its own group so a
+# comment run cannot replace it.
+concurrency:
+  group: cla-${{ github.event.action == 'closed' && 'close-' || '' }}${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+      statuses: write
+    timeout-minutes: 30
+    # Comments only count on pull requests. The sentence must match
+    # custom-pr-sign-comment below (expression comparison ignores case).
+    # A closed pull request is only locked once it's merged.
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+        (github.event.action != 'closed' || github.event.pull_request.merged)) ||
+      (github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
+         github.event.comment.body == 'I have read the CLA document and I hereby sign the CLA'))
+    steps:
+      - name: Check CLA signatures
+        uses: wolfware-labs/cla-action@b6d76d6d4df2567b9369a675f63b4d8bc6f50c7c # reads every commit and comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-document: https://github.com/wolfware-labs/argone/blob/main/CLA.md
+          path-to-signatures: signatures/cla.json
+          branch: cla-signatures
+          custom-pr-sign-comment: I have read the CLA document and I hereby sign the CLA
+          allowlist: santoro-mariano,dependabot[bot],renovate[bot]
