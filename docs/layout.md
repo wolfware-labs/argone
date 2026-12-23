@@ -21,7 +21,7 @@ the results of the WASM call spike (#18).
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and module host |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
-| `native/editor` | `argone-editor` | Separately built native library |
+| `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
 | `tools/bench` | No package | Benchmarks and tests include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
