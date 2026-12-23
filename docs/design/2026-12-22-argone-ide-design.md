@@ -175,9 +175,16 @@ the same WASM file from disk; installing from and publishing to a registry comes
 
 ## Workbenches
 
-A workbench is described by one TOML document with: id, name, version, enabled modules, plugins with
-versions, settings, keymap changes, theme, run configuration templates. A plugin installed from disk is
-listed with the content hash of its WASM file.
+A workbench is described by one TOML document with: id, name, version, description, icon, color, enabled
+modules, plugins with versions, settings, keymap changes, theme, run configuration templates. A plugin
+installed from disk is listed with the content hash of its WASM file.
+
+The description, icon and color draw the workbench's card, which the import prompt shows too, so they are
+limited, as are the name and version in its title: the name is one line of at most 60 characters, the version
+is three numbers such as `1.0.0`, the description is plain text of at most 200 characters, the icon is a name
+from a set the core draws, and the color is one of a fixed palette. A name or description with a control,
+line-break or text-direction character, or any other value outside these limits, refuses the file. The core decides whether a
+workbench is shown as built in, yours or imported, and never reads that from the file.
 
 Settings resolve in this order, later wins:
 
@@ -297,26 +304,39 @@ CodeMirror, so the Argone editor and every screen are new.
 artic is built in its own repository, on its own plan; Argone pins a git revision of it. Argone issues are
 blocked by the artic issues they need, using GitHub's blocked-by links, and unblocked work continues meanwhile.
 
-- **Generic controls go in artic:** tree view, split panes with drag, menu and context menu. artic has no
-  open issue for them today; they are filed there.
+- **Generic controls go in artic:** tree view, split panes with drag, menu and context menu. They are
+  artic [#558](https://github.com/wolfware-labs/artic/issues/558),
+  [#559](https://github.com/wolfware-labs/artic/issues/559) and
+  [#560](https://github.com/wolfware-labs/artic/issues/560).
 - **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
   on artic's element trait and text layout.
 
 ## Screens
 
-Mockups that follow a familiar IDE layout with Argone's own icons. They set layout and behavior, not
-pixels. Controls for Rust project templates arrive in M4, and Git repository creation and cloning in M7.
+Mockups that follow a familiar IDE layout. They set layout and behavior, not pixels. Controls for Rust
+project templates arrive in M4, and Git repository creation and cloning in M7. The Sheets workbench is a
+concept for after the MVP wherever it appears, the switcher, welcome, workbench list and import screens
+included. The mockup icons are placeholders from the [Lucide](https://lucide.dev) set
+([license](screens/ICONS-LICENSE.txt)). Each screen names the capabilities in the [roadmap](../../ROADMAP.md)
+that build what it adds; the window parts every screen shares are listed under the editor.
 
-| Screen | File |
-|---|---|
-| Editor with completion and the Run tool window | [Main](screens/Main.png) |
-| Welcome | [Welcome](screens/Welcome.png) |
-| New project | [NewProject](screens/NewProject.png) |
-| Workbench switcher | [Switcher](screens/Switcher.png) |
-| Search Everywhere | [Search](screens/Search.png) |
-| Settings: modules and plugins | [Settings](screens/Settings.png) |
-| Debugger | [Debug](screens/Debug.png) |
-| Commit and diff | [Commit](screens/Commit.png) |
+| Screen | File | Built by |
+|---|---|---|
+| Editor with completion and the Run tool window | [Main](screens/Main.png) | C1.1, C2.6, C2.7, C4.2, C4.3, C4.6, C5.1 to C5.3, C7.1, C7.4 |
+| Welcome | [Welcome](screens/Welcome.png) | C3.3, C3.4, C7.7 |
+| New project | [NewProject](screens/NewProject.png) | C3.3, C3.5, C4.9, C7.7 |
+| Workbench switcher | [Switcher](screens/Switcher.png) | C3.4, C3.5 |
+| Workbench list | [Workbenches](screens/Workbenches.png) | C3.4, C3.5 |
+| Workbench import prompt | [Import](screens/Import.png) | C1.17, C3.5 |
+| The same window with a spreadsheet workbench | [Sheets](screens/Sheets.png) | concept, after the MVP |
+| Project trust prompt | [Trust](screens/Trust.png) | C1.11, C3.7 |
+| Program approval prompt | [Permission](screens/Permission.png) | C1.17 |
+| Search Everywhere | [Search](screens/Search.png) | C4.8 |
+| Settings: modules and plugins | [Settings](screens/Settings.png) | C1.10, C3.4, C3.5 |
+| Debugger | [Debug](screens/Debug.png) | C6.1 to C6.3 |
+| Commit and diff | [Commit](screens/Commit.png) | C7.2, C7.3 |
+| Terminal | [Terminal](screens/Terminal.png) | C5.4, C5.5 |
+| Merge conflicts | [Merge](screens/Merge.png) | C7.6 |
 
 ## Milestones
 
