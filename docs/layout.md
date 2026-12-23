@@ -1,0 +1,41 @@
+# Workspace layout
+
+Run both builds from the repository root. [rust-toolchain.toml](../rust-toolchain.toml)
+pins Rust and the WebAssembly target. [Cargo.toml](../Cargo.toml) pins the artic
+revision used by the core.
+
+```sh
+cargo build --locked --workspace
+cargo build --locked -p argone-minimal --target wasm32-wasip2
+```
+
+The first command builds all six crates for the host, including the desktop
+launcher and the editor library. The launcher exits without opening a window.
+The second command builds the minimal module as a WASI Preview 2 component.
+Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
+The WASM call spike (#18) and plugin interface (#29) will settle the target for
+WASI 0.3.
+
+| Path | Package | Role |
+|---|---|---|
+| `crates/argone` | `argone` | Desktop launcher |
+| `crates/argone-core` | `argone-core` | Shell and module host |
+| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
+| `native/editor` | `argone-editor` | Separately built native library |
+| `features/minimal` | `argone-minimal` | WebAssembly build check |
+| `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
+
+Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
+modules use the SDK for the [WIT interfaces](../wit/). No module depends on
+another module.
+
+`features/minimal` exists only to check the component build. Remove it and
+switch the build check to the first real WebAssembly module in the same change
+that adds that module.
+
+## Spikes
+
+Each experiment under `spikes/` has its own Cargo workspace and lockfile.
+The product workspace excludes that directory. Product CI skips the experiments,
+and shipped crates cannot depend on them. Record results in
+`docs/spikes/<capability id>.md`, for example `docs/spikes/C0.5.md`.
