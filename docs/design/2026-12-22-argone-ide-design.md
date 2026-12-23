@@ -84,6 +84,10 @@ through a module; M0 measures that path and its throughput.
 
 ## Architecture: a small native core, features in WASM
 
+A **module** is anything the core loads, native or WASM. **Argone's modules** are written and signed by
+Argone. A **plugin** is a WASM module from anyone else. A rule about modules covers plugins too, unless it
+says "Argone's modules".
+
 One process. The native side is as small as it can be: the **core** (with the WASM host) and the **editor**.
 Every other feature is a WASM module.
 
@@ -96,8 +100,8 @@ argone-abi               the stable binary interface between the core and native
 native/editor            loadable library: text buffer, editing view, multiple cursors, syntax colors, the
                          embedded editor and diff views
 features/<name>          WASM modules: project, lang-rust, run, terminal, git, debug, history, themes
-sdk/argone-plugin        Rust SDK for WASM modules and plugins
-wit/                     the interface every WASM module and plugin uses
+sdk/argone-plugin        Rust SDK for WASM modules, plugins included
+wit/                     the interface every WASM module uses, plugins included
 ```
 
 With no WASM module enabled, Argone is a basic notepad.
@@ -110,7 +114,7 @@ diff views come from the editor module and the core only places them: without th
 and a module that needs them says so. A workbench switch that adds or drops a native module takes effect when
 the window restarts.
 
-| | Native module | WASM module or plugin |
+| | Native module | WASM module (Argone's or a plugin) |
 |---|---|---|
 | Who writes it | Argone only, signed | Argone or anyone |
 | Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
@@ -123,7 +127,7 @@ Rules, each checked in CI:
   Git, the editor shows no change markers and nothing else differs.
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
-  reaches a third-party module only when another of its grants covers that file.
+  reaches a plugin only when another of its grants covers that file.
 - Modules fill named UI slots (main area view, tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
   status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
   microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
@@ -154,7 +158,8 @@ work stays native.
 
 A plugin is one WASM file that carries its manifest (id, name, version, interface version and the
 capabilities it asks for) in a custom section, so the file alone is enough to install it. A publisher
-signature is optional and travels in the same file. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
+signature is optional, covers the whole file except the signature itself and travels in the same file; an
+invalid one refuses the install. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
 the same WASM file from disk; installing from and publishing to a registry comes in M9.
 
 ## Workbenches
@@ -187,9 +192,10 @@ rereads it, merges by key and replaces it atomically, so two windows do not over
 ## Trust and safety
 
 **Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
-module view, and no module can cover or restyle them. Each prompt names the asking plugin and its publisher,
+module view, and no module can cover or restyle them. Permission and program approval prompts name the asking module and its publisher, or say the publisher is
+unknown; trust and import prompts name the project or the workbench,
 and only direct user input answers it. No module can invoke a command that changes trust, grants or installed
-modules. A third-party view in the main area shows its plugin's name in a frame the core draws.
+modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
@@ -206,8 +212,7 @@ path, trusted or not.
 
 **Module identity.** Argone's own modules are signed, native and WASM alike, and their ids are reserved.
 Only a valid signature skips the permission prompt, never an id. It does not skip the approval of each
-program a module runs. A third-party grant belongs to the plugin's
-id together with its publisher key or content hash, and is asked again when an update wants more or the
+program a module runs. A plugin's grants belong to its id together with its publisher key or content hash, and is asked again when an update wants more or the
 publisher changes.
 
 **Capabilities** are declared in the manifest and enforced by the host:
@@ -228,16 +233,16 @@ plugin capability by itself.
 
 Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
 installed from a file. The signature covers the module's id, version, interface version, manifest and code.
-A version that is not newer is refused unless you confirm a downgrade. A native module takes effect at the
+A version that is not newer is refused unless you confirm a downgrade, for Argone's modules and plugins
+alike. A native module takes effect at the
 next start. Fetching updates from a server comes with the marketplace. The MVP ships as a Linux package with
 its modules inside, built in CI from a
 tagged commit and published with a checksum and a signature or build attestation that the install
 instructions tell you to verify.
 
 **Signing keys.** The core holds a fixed list of trusted public keys, one in use and an offline spare, and
-no module or setting can add to it. A signature from any other key never counts as Argone's; a third-party publisher key only identifies its
-plugin and skips no prompt. To replace or revoke a key,
-a new Argone release ships a new list; modules signed by a removed key no longer load, and the copy shipped
+no module or setting can add to it. A signature from any other key never counts as Argone's; a plugin's publisher key only identifies its plugin and skips no prompt. To replace or revoke a key,
+a new Argone release ships a new list; Argone's modules signed by a removed key no longer load, and the copy shipped
 with that release loads in their place.
 
 ## External programs
