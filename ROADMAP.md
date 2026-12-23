@@ -71,10 +71,10 @@ Done when: You can open a folder and edit its files comfortably.
 
 Done when: You can pick, customize, export and import a workbench.
 
-- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals.
+- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals, and the card's description, icon and color.
 - [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
 - [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
-- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, and reset your changes to a workbench after confirming.
+- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, reset your changes to a workbench after confirming, and list your workbenches on one page.
 - [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks; tests use hostile archives.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
 - [ ] **C3.7 Project trust prompt:** trust a project or keep it untrusted.
@@ -101,7 +101,7 @@ Done when: You can run, test and use a shell without leaving the IDE.
 - [ ] **C5.2 Gutter run icons and Run tool window:** run a main function or a test from the editor and read its output.
 - [ ] **C5.3 Test tree:** test results with rerun of failed tests.
 - [ ] **C5.4 Character grid view:** the core draws a terminal grid that a module fills.
-- [ ] **C5.5 Terminal module:** a shell in a tool window, within the terminal budgets of the design.
+- [ ] **C5.5 Terminal module:** shells in a tool window, one per tab, within the terminal budgets of the design.
 
 ## M6: Debugger
 
