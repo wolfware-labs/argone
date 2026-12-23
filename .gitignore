@@ -1,0 +1,14 @@
+target/
+mutants.out*/
+*.profraw
+
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+*.actual.png
+*.diff.png
+*.pending-snap
+*.snap.new
