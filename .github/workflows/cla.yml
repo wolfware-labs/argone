@@ -8,10 +8,19 @@ on:
 
 permissions: {}
 
-# One group per pull request; the merged-close run has its own group so a
-# comment run cannot replace it.
+# Checks share a group per pull request. Close events and skipped comments
+# use separate groups so they cannot replace a pending check.
 concurrency:
-  group: cla-${{ github.event.action == 'closed' && 'close-' || '' }}${{ github.event.pull_request.number || github.event.issue.number }}
+  group: >-
+    cla-${{
+      github.event.action == 'closed' && format('close-{0}', github.event.pull_request.number) ||
+      github.event.pull_request.number ||
+      (github.event.issue.pull_request &&
+        (github.event.comment.body == 'recheck' ||
+         github.event.comment.body == 'I have read the CLA document and I hereby sign the CLA') &&
+        github.event.issue.number) ||
+      format('comment-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 
 jobs:
@@ -22,9 +31,8 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      statuses: write
     timeout-minutes: 30
-    # Comments only count on pull requests. The sentence must match
+    # Keep the comment checks in sync with the group above and
     # custom-pr-sign-comment below (expression comparison ignores case).
     # A closed pull request is only locked once it's merged.
     if: >-
