@@ -297,8 +297,10 @@ CodeMirror, so the Argone editor and every screen are new.
 artic is built in its own repository, on its own plan; Argone pins a git revision of it. Argone issues are
 blocked by the artic issues they need, using GitHub's blocked-by links, and unblocked work continues meanwhile.
 
-- **Generic controls go in artic:** tree view, split panes with drag, menu and context menu. artic has no
-  open issue for them today; they are filed there.
+- **Generic controls go in artic:** tree view, split panes with drag, menu and context menu. They are
+  artic [#558](https://github.com/wolfware-labs/artic/issues/558),
+  [#559](https://github.com/wolfware-labs/artic/issues/559) and
+  [#560](https://github.com/wolfware-labs/artic/issues/560).
 - **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
   on artic's element trait and text layout.
 

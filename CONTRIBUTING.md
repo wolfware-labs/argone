@@ -16,4 +16,5 @@ When you open your first pull request, a bot comments with a link to the agreeme
 
 ## License
 
-By contributing, you agree to license your contributions under the [Apache License 2.0](LICENSE).
+Argone is distributed under the [Apache License 2.0](LICENSE). The terms of your contribution are those of the
+[Contributor License Agreement](CLA.md), which also lets Wolfware distribute it under other licenses.
