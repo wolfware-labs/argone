@@ -41,6 +41,15 @@ jobs:
       - name: Check module dependencies
         if: matrix.platform == 'Linux'
         run: python3 -I -B tools/check_modules.py
+      - name: Check that the policy crate uses neither artic nor wasmtime
+        if: matrix.platform == 'Linux'
+        run: |
+          cargo tree --locked -p argone-policy -e all --target all --all-features --prefix none --format '{p}' > "$RUNNER_TEMP/policy.txt"
+          grep -q '^argone-policy ' "$RUNNER_TEMP/policy.txt"
+          if grep -E '^(artic|wasmtime)(-[a-z0-9-]+)? ' "$RUNNER_TEMP/policy.txt"; then
+            echo "argone-policy must not use artic or wasmtime."
+            exit 1
+          fi
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run Clippy
