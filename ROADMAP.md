@@ -45,7 +45,7 @@ Done when: A sample plugin written with the SDK installs from disk and works.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant capabilities and approve each program, pinned by hash, for plugins and Argone's modules.
-- [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside.
+- [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 
 ## M2: Editor
 

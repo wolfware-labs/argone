@@ -109,7 +109,8 @@ Rules, each checked in CI:
 - Modules talk only through declared services and events. A consumer works when no provider exists: without
   Git, the editor shows no change markers and nothing else differs.
 - A module receives a project document's text only with the file read grant, and edits an open document only
-  with the write grant; the core checks each call. An editor over a buffer the module owns needs neither.
+  with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
+  reaches a third-party module only when another of its grants covers that file.
 - Modules fill named UI slots (tool window, editor tab, editor gutter, editor inlay, diagnostics, popup,
   status bar, menu, toolbar, settings page, Search Everywhere provider), the idea borrowed from
   microfrontends. A module that needs editable text (a commit message, merge panes) asks for an embedded
@@ -206,7 +207,9 @@ Each of Argone's own modules, native or WASM, is packaged and signed on its own,
 installed from a file. The signature covers the module's id, version, interface version, manifest and code.
 A version that is not newer is refused unless you confirm a downgrade. A native module takes effect at the
 next start. Fetching updates from a server comes with the marketplace. The MVP ships as a Linux package with
-its modules inside.
+its modules inside, built in CI from a
+tagged commit and published with a checksum and a signature or build attestation that the install
+instructions tell you to verify.
 
 ## External programs
 
