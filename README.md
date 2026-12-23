@@ -1,12 +1,17 @@
 # Argone
 
-A fast, small desktop IDE that feels familiar to a JetBrains user, built on the
-[artic](https://github.com/wolfware-labs/artic) UI framework.
+A fast, small desktop shell for tools, built on the [artic](https://github.com/wolfware-labs/artic) UI
+framework. What it is comes from the **workbench** you pick. The first one makes it an IDE with a familiar layout and
+keymap.
 
-You pick a **workbench** before you open a project: a preset of modules, plugins, settings, shortcuts and
-theme for one kind of work. The first one is for Rust.
+A workbench is a preset of modules, plugins, settings, shortcuts and theme for one kind of work, picked before
+you open a project. It can change the application completely: the editor is one module, and a workbench with
+other modules (a spreadsheet, say) makes a different application on the same core. The first release ships the
+code IDE only, with two workbenches: Rust and
+Plain text.
 
-The native side is a small core and the editor. Everything else (Rust language support, run and test, the
+The native side is a small core, which knows nothing about text or code, and the editor.
+Everything else (Rust language support, run and test, the
 terminal, Git, the debugger) is a WebAssembly module that installs and updates on its own.
 
 ## Status
