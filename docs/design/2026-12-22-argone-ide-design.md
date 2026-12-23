@@ -314,11 +314,18 @@ pixels. Controls for Rust project templates arrive in M4, and Git repository cre
 | Editor with completion and the Run tool window | [Main](screens/Main.png) |
 | Welcome | [Welcome](screens/Welcome.png) |
 | New project | [NewProject](screens/NewProject.png) |
-| Workbench switcher | [Switcher](screens/Switcher.png) |
+| Workbench picker | [Switcher](screens/Switcher.png) |
+| Workbench list | [Workbenches](screens/Workbenches.png) |
+| Workbench import prompt | [Import](screens/Import.png) |
+| The same window with a spreadsheet workbench (concept, after the MVP) | [Sheets](screens/Sheets.png) |
+| Project trust prompt | [Trust](screens/Trust.png) |
+| Program approval prompt | [Permission](screens/Permission.png) |
 | Search Everywhere | [Search](screens/Search.png) |
 | Settings: modules and plugins | [Settings](screens/Settings.png) |
 | Debugger | [Debug](screens/Debug.png) |
 | Commit and diff | [Commit](screens/Commit.png) |
+| Terminal | [Terminal](screens/Terminal.png) |
+| Merge conflicts | [Merge](screens/Merge.png) |
 
 ## Milestones
 
