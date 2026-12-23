@@ -70,7 +70,7 @@ Done when: You can open a folder and edit its files comfortably.
 
 Done when: You can pick, customize, export and import a workbench.
 
-- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with limits and the entries it refuses.
+- [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals.
 - [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
 - [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
 - [ ] **C3.4 Workbench switcher and settings page:** switch workbenches and turn modules and plugins on or off.

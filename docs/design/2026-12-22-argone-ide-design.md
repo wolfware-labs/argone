@@ -159,8 +159,8 @@ work stays native.
 
 A plugin is one WASM file that carries its manifest (id, name, version, interface version and the
 capabilities it asks for) in a custom section, so the file alone is enough to install it. A publisher
-signature is optional, covers the whole file except the signature itself and travels in the same file; an
-invalid one refuses the install. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
+signature is optional. It is one custom section, the last in the file, and covers the exact bytes of everything
+before it; a second one, or one that is not last, or one that does not verify, refuses the install. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
 the same WASM file from disk; installing from and publishing to a registry comes in M9.
 
 ## Workbenches
@@ -181,10 +181,12 @@ new workbench" merges 2 and 3 into a new one. Sync and the marketplace later mov
 format carries an id and version from the start.
 
 An exported workbench is one `<name>.argone-workbench` file: a zip with the TOML document and the WASM files
-of plugins installed from disk, since there is no marketplace to fetch them from. Import reads the archive
-without extracting it, accepts only the TOML document and the WASM files it lists by content hash, refuses
-the whole file on any other, duplicate, absolute, parent-relative or link entry, and limits the number of
-entries and the size before and after expansion. The core names the files it stores.
+of plugins installed from disk, since there is no marketplace to fetch them from. Its only allowed entries are
+`workbench.toml` and `plugins/<sha256>.wasm` for the hashes that document lists, compared byte for byte; any
+other name, a duplicate or a link refuses the whole file. Limits: 100 entries, 64 MiB for one file and 256 MiB
+in all, counted while reading. Import reads the archive without extracting it. A plugin's id, version,
+interface version, capabilities and publisher come from the manifest and signature inside its WASM file, and
+an id or version that differs from the TOML document refuses the file. The core names the files it stores.
 
 **Per-project state** that is yours (the chosen workbench, trust, grants, run configurations) is kept by the
 core outside the project. A trusted project's `.argone/` can suggest a workbench by its id, which you accept
@@ -200,8 +202,8 @@ input answers a prompt. No module can invoke a command that changes trust, grant
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
-the folder's path and its filesystem identity (creation time included, so a reused file number does not
-match), so a folder deleted and recreated, or swapped for another,
+the folder's path and its filesystem identity (device, file number and creation time; where the system gives no creation time, Argone asks again each time
+it opens the project), so a folder deleted and recreated, or swapped for another,
 asks again. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
 untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
