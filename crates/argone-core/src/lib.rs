@@ -2,3 +2,5 @@
 
 use argone_abi as _;
 use artic as _;
+
+pub mod registry;
