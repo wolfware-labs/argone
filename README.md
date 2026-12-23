@@ -20,6 +20,7 @@ Design stage. There is nothing to run yet.
 
 - [Design](docs/design/2026-12-22-argone-ide-design.md)
 - [Roadmap](ROADMAP.md)
+- [Workspace layout and build commands](docs/layout.md)
 - [Screen mockups](docs/design/screens/)
 
 ![Editor mockup with a completion popup and test results](docs/design/screens/Main.png)
