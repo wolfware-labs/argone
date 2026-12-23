@@ -125,10 +125,12 @@ Rules, each checked in CI:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
 - Modules talk only through declared services, commands and events. A consumer works when no provider
   exists. Without Git, the editor shows no change markers and nothing else differs.
-- The core passes the verified identity of the calling or subscribing module with every service call,
-  command and event subscription. A test uses a plugin with no grants and checks that the core refuses
-  all three when they require the file read grant. The same plugin contributes a menu item for another
-  module's command that requires that grant. When the user clicks the item, the core refuses the command.
+- Every service call, command and event subscription retains the original caller's verified identity
+  and authority through any chain of modules or deferred work. The core refuses requests that lose
+  their origin. Only an event's owner may publish it.
+- A test uses a plugin with no grants. The core refuses all three requests when they require file
+  read access. It also refuses another module's command requiring that grant when the user clicks
+  a menu item the plugin contributed for it.
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
   reaches a plugin only when another of its grants covers that file.
@@ -239,19 +241,15 @@ publisher changes.
   that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
 
-Each service, command and event declares the capabilities it uses and those needed to see the data it
-reveals. An empty declaration must be explicit. The core refuses the call, command or subscription if
-the declaration is missing or the caller or subscriber lacks any required grant.
+Each service, command and event declares the capabilities needed for its work and the data it reveals.
+An empty declaration must be explicit. The core refuses requests missing a declaration or any required
+grant. Each host operation's actual scope must fit both the declaration and the original caller's grants.
 
-While serving a call, the core refuses any use of a host service outside the declaration. It checks the
-actual scope of each operation against the caller's grants, including the network host, writes to
-`.git` or `.argone` and the source root for toolchain or dependency reads.
+The module contributing an item is the caller. Only the core's dispatch of a command from direct user
+input is exempt from the caller check, and only if the core or the command's module owns the item and
+no other module supplies arguments. Project trust and program approval still apply.
 
-Only the core can dispatch a command directly from user input without checking a calling module's
-grants. The core or the module that owns the command must own the item, and no other module may
-supply arguments. The exemption ends at dispatch. If a module contributes an item for another
-module's command, the core checks the contributing module's grants for that command and every call
-its handler makes. Project trust and program approval still apply.
+The plugin interface and host services (#29 and #30) will define how the core enforces these rules.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.
