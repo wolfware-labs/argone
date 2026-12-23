@@ -24,6 +24,7 @@ the results of the WASM call spike (#18).
 | `native/editor` | `argone-editor` | Separately built native library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
+| `tools/bench` | No package | Benchmarks and tests include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
