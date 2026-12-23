@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Actions are pinned by commit SHA. Dependabot moves the SHA and its version comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Wait 14 days so a bad release has time to be found and pulled.
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: ci
