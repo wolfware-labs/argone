@@ -35,7 +35,7 @@ fn document(max_bytes: usize) -> impl Strategy<Value = String> {
         })
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Action {
     Edit(Vec<(usize, usize, String)>),
     Undo,
@@ -47,8 +47,8 @@ fn action() -> impl Strategy<Value = Action> {
     let changes = prop::collection::vec((0..65536usize, 0..65536usize, replacement), 0..=4);
     prop_oneof![
         3 => changes.prop_map(Action::Edit),
-        2 => Just(()).prop_map(|()| Action::Undo),
-        1 => Just(()).prop_map(|()| Action::Redo),
+        2 => Just(Action::Undo),
+        1 => Just(Action::Redo),
     ]
 }
 
@@ -240,6 +240,11 @@ fn rejects_bad_ranges_before_changing_any_text() {
         );
         assert_eq!(buffer.undo(), None);
     }
+}
+
+#[test]
+fn defaults_to_16_mib_of_undo() {
+    assert_eq!(DEFAULT_UNDO_LIMIT, 16_777_216);
 }
 
 #[test]

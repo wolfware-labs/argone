@@ -196,6 +196,8 @@ mod tests {
             },
         ];
         let first = size_of::<Vec<Edit>>() + size_of::<Edit>() + 1 + 2 * ALLOCATION;
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(cost(&step[..1]), 129);
         assert_eq!(cost(&step[..1]), first);
         assert_eq!(cost(&step), first + size_of::<Edit>() + 2 + ALLOCATION);
     }
