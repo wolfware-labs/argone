@@ -152,7 +152,9 @@ without your approval). A module's storage belongs to the same identity as its g
 new publisher, and can be deleted at uninstall. The core provides them so that heavy or platform-specific
 work stays native.
 
-A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
+A plugin is one WASM file that carries its manifest (id, name, version, interface version and the
+capabilities it asks for) in a custom section, so the file alone is enough to install it. A publisher
+signature is optional and travels in the same file. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
 the same WASM file from disk; installing from and publishing to a registry comes in M9.
 
 ## Workbenches
