@@ -9,6 +9,8 @@ use ropey::Rope;
 /// The default undo budget per document, in bytes.
 pub const DEFAULT_UNDO_LIMIT: usize = 16 * 1024 * 1024;
 
+/// Estimated bytes the allocator adds to each heap allocation.
+/// Charge each step once for its list and once for each edit's text.
 const ALLOCATION: usize = 32;
 
 /// A replacement in the document as it stood before the call to [`Buffer::edit`].
