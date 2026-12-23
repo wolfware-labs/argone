@@ -58,5 +58,16 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build the workspace
         run: cargo build --locked --workspace
+      - name: Check that a release build refuses a test key
+        if: matrix.platform == 'Linux'
+        env:
+          ARGONE_TEST_PUBLIC_KEY: "0707070707070707070707070707070707070707070707070707070707070707"
+        run: |
+          if cargo check --locked -p argone-policy --release 2> "$RUNNER_TEMP/refusal.txt"; then
+            echo "A release build accepted a test key."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/refusal.txt" >&2
+          grep -F 'evaluation panicked: ARGONE_TEST_PUBLIC_KEY is for debug builds only' "$RUNNER_TEMP/refusal.txt"
       - name: Build the WASI component
         run: cargo build --locked -p argone-minimal --target wasm32-wasip2

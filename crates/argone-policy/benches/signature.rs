@@ -4,6 +4,7 @@ use std::hint::black_box;
 use std::io;
 
 use argone_policy::signature::{PublicKey, attach, signed_message, verify};
+use argone_policy::signer::TrustedKeys;
 use ed25519_dalek::{Signer, SigningKey};
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -32,6 +33,7 @@ fn component(mib: usize, fill: u8) -> Vec<u8> {
 }
 
 fn main() -> io::Result<()> {
+    let trusted = TrustedKeys::built_in();
     for (name, mib, count) in [
         ("signature.verify.1mib", 1, 1),
         ("signature.verify.3mib", 3, 1),
@@ -41,11 +43,7 @@ fn main() -> io::Result<()> {
         let files: Vec<_> = (0..count).map(|i| component(mib, i)).collect();
         bench::measure(name, 10, || {
             for file in &files {
-                black_box(
-                    verify(black_box(file))
-                        .expect("valid signature")
-                        .expect("signed"),
-                );
+                black_box(trusted.signer(black_box(file)).expect("valid signature"));
             }
         })?;
     }
