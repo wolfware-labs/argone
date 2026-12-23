@@ -158,7 +158,8 @@ new publisher, and can be deleted at uninstall. The core provides them so that h
 work stays native.
 
 A plugin is one WASM file that carries its manifest (id, name, version, interface version and the
-capabilities it asks for) in a custom section, so the file alone is enough to install it. A publisher
+capabilities it asks for) in a custom section, so the file alone is enough to install it. A file with no
+manifest section, more than one, or one that does not parse is refused. A publisher
 signature is optional. It is one custom section, the last in the file, and covers the exact bytes of everything
 before it; a second one, or one that is not last, or one that does not verify, refuses the install. A plugin is distributed as an OCI artifact and referenced by name and version or digest. The MVP installs
 the same WASM file from disk; installing from and publishing to a registry comes in M9.
@@ -241,6 +242,9 @@ plugin capability by itself.
 
 Each of Argone's own modules, native or WASM, is packaged and signed on its own, and a newer one can be
 installed from a file. The signature covers the module's id, version, interface version, manifest and code.
+A WASM module carries it as a plugin does. A native module update is one `.argone-module` zip holding
+exactly `manifest.toml`, `manifest.sig` and the library, read under the workbench archive rules: the
+manifest names the platform and the library's SHA-256, and the signature covers the manifest's exact bytes.
 A version that is not newer is refused unless you confirm a downgrade, for Argone's modules and plugins
 alike. A native module takes effect at the
 next start. Fetching updates from a server comes with the marketplace. The MVP ships as a Linux package with
