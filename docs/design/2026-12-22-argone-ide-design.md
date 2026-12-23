@@ -193,8 +193,8 @@ rereads it, merges by key and replaces it atomically, so two windows do not over
 
 **Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
 module view, and no module can cover or restyle them. Permission and program approval prompts name the asking module and its publisher, or say the publisher is
-unknown; trust and import prompts name the project or the workbench,
-and only direct user input answers it. No module can invoke a command that changes trust, grants or installed
+unknown; trust and import prompts name the project or the workbench. Only direct user
+input answers a prompt. No module can invoke a command that changes trust, grants or installed
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. A project you create in
@@ -212,7 +212,8 @@ path, trusted or not.
 
 **Module identity.** Argone's own modules are signed, native and WASM alike, and their ids are reserved.
 Only a valid signature skips the permission prompt, never an id. It does not skip the approval of each
-program a module runs. A plugin's grants belong to its id together with its publisher key or content hash, and is asked again when an update wants more or the
+program a module runs. A plugin's grants belong to its id together with its publisher key or content hash, and the user is
+asked again when an update wants more or the
 publisher changes.
 
 **Capabilities** are declared in the manifest and enforced by the host:

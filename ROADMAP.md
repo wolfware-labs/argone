@@ -40,11 +40,11 @@ package installs.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK, which builds a plugin as one WASM file with its manifest inside and an optional publisher signature.
 - [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
-- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and an older version is refused unless confirmed.
+- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project.
 - [ ] **C1.12 Module signing:** signatures on Argone's modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
 - [ ] **C1.13 Module packaging:** each of Argone's native and WASM modules builds into its own signed package.
-- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's modules; an older one is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
+- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's modules; a version that is not newer is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
