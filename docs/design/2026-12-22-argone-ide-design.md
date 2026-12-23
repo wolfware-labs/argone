@@ -127,7 +127,8 @@ Rules, each checked in CI:
   exists. Without Git, the editor shows no change markers and nothing else differs.
 - The core passes the verified identity of the calling or subscribing module with every service call,
   command and event subscription. A test uses a plugin with no grants and checks that the core refuses
-  all three when they require the file read grant.
+  all three when they require the file read grant. The same plugin contributes a menu item for another
+  module's command that requires that grant. When the user clicks the item, the core refuses the command.
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
   reaches a plugin only when another of its grants covers that file.
@@ -239,9 +240,18 @@ publisher changes.
 - **Network** grants name their hosts.
 
 Each service, command and event declares the capabilities it uses and those needed to see the data it
-reveals. The core refuses the call, command or subscription if nothing is declared or if the caller or
-subscriber lacks any required grant. Only a command triggered by direct user input is exempt from
-this check. Project trust and program approval still apply.
+reveals. An empty declaration must be explicit. The core refuses the call, command or subscription if
+the declaration is missing or the caller or subscriber lacks any required grant.
+
+While serving a call, the core refuses any use of a host service outside the declaration. It checks the
+actual scope of each operation against the caller's grants, including the network host, writes to
+`.git` or `.argone` and the source root for toolchain or dependency reads.
+
+Only the core can dispatch a command directly from user input without checking a calling module's
+grants. The core or the module that owns the command must own the item, and no other module may
+supply arguments. The exemption ends at dispatch. If a module contributes an item for another
+module's command, the core checks the contributing module's grants for that command and every call
+its handler makes. Project trust and program approval still apply.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.
