@@ -12,7 +12,7 @@ Link the issue in your pull request. We squash merge pull requests, so write the
 
 Every contributor signs the [Contributor License Agreement](CLA.md) once. You keep the copyright to your contribution.
 
-When you open your first pull request, a bot comments with a link to the agreement. Reply with the sentence it asks for, and the check passes. Pull requests cannot be merged until every author has signed.
+When you open your first pull request, a bot comments with a link to the agreement. Reply with the sentence it asks for, and the check passes. Every author must sign before a pull request is merged.
 
 ## License
 
