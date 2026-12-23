@@ -3,13 +3,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Tracks which enabled modules have loaded successfully.
+#[derive(Debug)]
 pub struct Registry {
     modules: BTreeMap<String, Module>,
 }
 
+#[derive(Debug)]
 struct Module {
     services: BTreeSet<String>,
-    active: bool,
+    state: State,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum State {
+    Inactive,
+    Loading,
+    Active,
+}
+
+/// Tells the caller how to handle a request to load a module.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Load the module and report the result to [`Registry::finish_load`].
+    Load,
+    /// Leave the load in progress to its original caller.
+    Loading,
+    /// Use the already loaded module.
+    Active,
+    /// Skip the module because it is unknown or disabled.
+    NotEnabled,
 }
 
 impl Registry {
@@ -26,7 +49,7 @@ impl Registry {
                     id,
                     Module {
                         services,
-                        active: false,
+                        state: State::Inactive,
                     },
                 )
             })
@@ -34,25 +57,44 @@ impl Registry {
         Self { modules }
     }
 
-    /// Returns true only when this call activates the module.
+    /// Reserves an enabled module for loading if it is inactive.
     ///
-    /// Unknown, disabled and already active modules skip the loader. A failed
-    /// load can be retried. The loader runs on the caller's thread, so keep
-    /// blocking work off the UI thread.
-    pub fn activate(&mut self, id: &str, load: impl FnOnce() -> bool) -> bool {
+    /// Load only on [`Start::Load`], outside any lock on the registry.
+    /// Call [`Self::finish_load`] for every such load, even on failure.
+    /// Otherwise later requests keep returning [`Start::Loading`].
+    pub fn begin_load(&mut self, id: &str) -> Start {
         let Some(module) = self.modules.get_mut(id) else {
-            return false;
+            return Start::NotEnabled;
         };
-        if module.active || !load() {
-            return false;
+        match module.state {
+            State::Inactive => {
+                module.state = State::Loading;
+                Start::Load
+            }
+            State::Loading => Start::Loading,
+            State::Active => Start::Active,
         }
-        module.active = true;
-        true
+    }
+
+    /// Records a load result. A failed load can be retried with [`Self::begin_load`].
+    /// Ignores the result if there is no load in progress.
+    pub fn finish_load(&mut self, id: &str, loaded: bool) {
+        if let Some(module) = self.modules.get_mut(id)
+            && module.state == State::Loading
+        {
+            module.state = if loaded {
+                State::Active
+            } else {
+                State::Inactive
+            };
+        }
     }
 
     /// Returns whether the module has loaded successfully.
     pub fn is_active(&self, id: &str) -> bool {
-        self.modules.get(id).is_some_and(|module| module.active)
+        self.modules
+            .get(id)
+            .is_some_and(|module| module.state == State::Active)
     }
 
     /// Returns whether any active module declares this service.
@@ -60,6 +102,6 @@ impl Registry {
     pub fn has_provider(&self, service: &str) -> bool {
         self.modules
             .values()
-            .any(|module| module.active && module.services.contains(service))
+            .any(|module| module.state == State::Active && module.services.contains(service))
     }
 }
