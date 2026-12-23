@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use futures_executor::block_on;
-use wasmtime::component::{Component, Linker, StreamReader, TypedFunc, bindgen};
+use wasmtime::component::{Component, StreamReader, TypedFunc, bindgen};
 use wasmtime::{Config, Engine, Result, Store, StoreLimits, StoreLimitsBuilder};
+
+pub mod start;
 
 bindgen!({
     path: "../wit",
@@ -18,23 +20,30 @@ pub struct Probe {
     inspect: TypedFunc<(Arc<str>,), (Receipt,)>,
 }
 
+pub fn engine() -> Result<Engine> {
+    let mut config = Config::new();
+    config
+        .wasm_component_model(true)
+        .wasm_component_model_async(true)
+        .concurrency_support(true)
+        .epoch_interruption(true);
+    Engine::new(&config)
+}
+
+pub(crate) fn store(engine: &Engine) -> Store<StoreLimits> {
+    let limits = StoreLimitsBuilder::new().memory_size(64 << 20).build();
+    let mut store = Store::new(engine, limits);
+    store.limiter(|limits| limits);
+    store.set_epoch_deadline(1_000_000);
+    store
+}
+
 impl Probe {
     pub fn new(bytes: &[u8]) -> Result<Self> {
-        let mut config = Config::new();
-        config
-            .wasm_component_model(true)
-            .wasm_component_model_async(true)
-            .concurrency_support(true)
-            .epoch_interruption(true);
-        let engine = Engine::new(&config)?;
+        let engine = engine()?;
         let component = Component::new(&engine, bytes)?;
-        let limits = StoreLimitsBuilder::new().memory_size(64 << 20).build();
-        let mut store = Store::new(&engine, limits);
-        store.limiter(|limits| limits);
-        store.set_epoch_deadline(1_000_000);
-
-        let mut linker = Linker::new(&engine);
-        linker.define_unknown_imports_as_traps(&component)?;
+        let mut store = store(&engine);
+        let linker = start::linker(&engine, &component)?;
         let instance = block_on(linker.instantiate_async(&mut store, &component))?;
         let bindings = Cost::new(&mut store, &instance)?;
         let inspect = instance.get_typed_func(&mut store, "inspect")?;

@@ -881,6 +881,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-cost-module"
+version = "0.1.0"
+dependencies = [
+ "prettyplease",
+ "syn",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "wasm-encoder"
 version = "0.262.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
