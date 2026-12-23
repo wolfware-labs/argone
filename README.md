@@ -1,8 +1,8 @@
 # Argone
 
 A fast, small desktop shell for tools, built on the [artic](https://github.com/wolfware-labs/artic) UI
-framework. What it is comes from the **workbench** you pick. The first one makes it an IDE that feels familiar
-to a JetBrains user.
+framework. What it is comes from the **workbench** you pick. The first one makes it an IDE with a familiar layout and
+keymap.
 
 A workbench is a preset of modules, plugins, settings, shortcuts and theme for one kind of work, picked before
 you open a project. It can change the application completely: the editor is one module, and a workbench with

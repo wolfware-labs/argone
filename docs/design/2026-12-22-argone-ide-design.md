@@ -5,13 +5,11 @@ Date: 2026-12-22. Status: approved.
 ## Intent
 
 A desktop shell that is very fast and small, which a **workbench** turns into a tool: a preset of modules,
-plugins, settings, shortcuts and theme, picked before opening a project. The first tool is an IDE familiar to a
-JetBrains user: instead of one IDE per stack (JetBrains) or one IDE with every feature (OpenIDEA), the user
+plugins, settings, shortcuts and theme, picked before opening a project. The first tool is an IDE with a familiar layout and keymap: instead of one IDE per stack or one IDE with every feature (OpenIDEA), the user
 picks the workbench for the work at hand. Workbenches and
 plugins will later be shared through a marketplace and follow the user between devices through an account.
 
-The first release is for one thing: working on a Rust project through the Rust workbench, at a level close
-to RustRover, and writing plugins for the IDE.
+The first release is for one thing: working on a Rust project through the Rust workbench, at the level of a dedicated Rust IDE, and writing plugins for the IDE.
 
 The core works as a shell. What the IDE is comes from the workbench: its modules fill the main area, menus,
 toolbar and tool windows, so a workbench with other modules (a spreadsheet one, say) makes a different
@@ -32,7 +30,7 @@ application on the same core. The first release ships only the code IDE describe
    three-pane merge conflict tool.
 8. **Workbenches:** pick, customize, export and import. Two built in: Rust and Plain text.
 9. **Plugins:** write one in Rust, build to WASM, install from disk.
-10. **Keymap:** JetBrains defaults, every shortcut configurable, shareable inside a workbench.
+10. **Keymap:** defaults that follow common IDE shortcuts, every shortcut configurable, shareable inside a workbench.
 11. **Themes:** user's choice (Default Dark, Default Light, Argone); plugins can add themes.
 
 ## Non-goals for the MVP
@@ -47,7 +45,7 @@ application on the same core. The first release ships only the code IDE describe
 The release has failed, even if every feature works, when:
 - typing lags or startup is noticeably slow;
 - a module cannot be removed without breaking others;
-- a JetBrains user has to relearn basic shortcuts and layout.
+- someone coming from another IDE has to relearn basic shortcuts and layout.
 
 ## Constraints
 
@@ -58,7 +56,7 @@ The release has failed, even if every feature works, when:
   (artic has no multiple windows yet.)
 - Linux first. CI builds and tests macOS and Windows from the start.
 - Code taken from OpenIDEA (Apache-2.0) keeps its license header and notices, and changed files say so.
-  A `NOTICE` file lists the source. JetBrains names and icons are not used.
+  A `NOTICE` file lists the source. Third-party product names and icons are not used.
 - Argone brand (logo, wordmark) on brand surfaces: app icon, welcome screen, site. The editor's colors come
   from the theme.
 
@@ -284,7 +282,7 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
 
 ## Screens
 
-Mockups that follow JetBrains' layout habits with Argone's own icons. They set layout and behavior, not
+Mockups that follow a familiar IDE layout with Argone's own icons. They set layout and behavior, not
 pixels. Controls for Rust project templates arrive in M4, and Git repository creation and cloning in M7.
 
 | Screen | File |

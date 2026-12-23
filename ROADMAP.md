@@ -34,7 +34,7 @@ package installs.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
-- [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
+- [ ] **C1.3 Commands and keymap:** every action is a command; the defaults follow common IDE shortcuts and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
@@ -57,7 +57,7 @@ Done when: You can open a folder and edit its files comfortably.
 
 - [ ] **C2.1 Text buffer:** a rope with byte offsets, undo and redo.
 - [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling.
-- [ ] **C2.3 Multiple cursors and column selection:** Alt+J and column mode behave as in JetBrains IDEs.
+- [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
 - [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up.
 - [ ] **C2.6 Tabs and splits:** open files in tabs and split the editor area.
