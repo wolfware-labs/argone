@@ -1,0 +1,69 @@
+# Benchmarks
+
+Run the harness from the workspace root on Linux.
+
+```sh
+cargo +1.100.1 bench --locked -p argone --bench budgets --profile release
+```
+
+This checks the timer and memory probe. It does not launch Argone or
+measure a product budget. The harness reads its own memory once, checks
+a fixed sample against known byte counts, then parses that sample 10,000
+times. It writes two tab-separated records to standard output.
+
+| First three fields | Remaining fields, in order |
+|---|---|
+| `v1`, `timing`, `harness.parse_rollup` | Operation count and total elapsed nanoseconds |
+| `v1`, `memory`, `harness` | RSS, PSS, anonymous PSS, file PSS and shared-memory PSS, all in bytes |
+
+Discard both records if the command fails or the output is incomplete.
+The probe needs a readable `/proc/self/smaps_rollup` with all five fields.
+Resident set size (RSS) counts resident pages in full. Proportional set
+size (PSS) divides the cost of shared pages among the processes using them.
+
+## Adding a benchmark
+
+Use a Cargo bench target with `harness = false`. From a file in
+`crates/<package>/benches/`, include the [timer](../tools/bench/mod.rs)
+with `#[path = "../../../tools/bench/mod.rs"] mod bench;`. A spike in a
+separate workspace can adjust the relative path. Include the
+[memory probe](../tools/bench/memory.rs) separately when you need it.
+
+Call `bench::measure(name, iterations, operation)` with a nonzero count.
+Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for the
+name. Prepare inputs and verify the expected effect before timing. Pass
+inputs through `std::hint::black_box` inside the closure. The timer passes
+each return value through the same function and drops it before the next
+iteration. Its total includes that drop. Divide by the count for a mean
+cost per operation.
+
+## Product measurements still needed
+
+The [performance budgets](design/2026-12-22-argone-ide-design.md#performance-budgets)
+apply to Linux release builds. The launcher currently exits without
+opening a window.
+
+| Measure | Target | What we still need |
+|---|---|---|
+| Warm startup | Under 200 ms | A project window that accepts typing. Time from launch until the editor accepts input. |
+| Editor keypress to frame submission | Under 8 ms | A way to pair each keystroke with the submitted frame showing its edit in the drawing spike (#17). |
+| Memory with a Rust project of about 50,000 lines | Under 150 MB | A window that opens a project. Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
+| Terminal keypress to echoed frame | Under 8 ms | A terminal that passes input through the WebAssembly module and draws the echo (#19). |
+| Terminal output | At least 100 MB/s without freezing | A terminal renderer that counts bytes drawn and a way to verify continued response to input during the stream (#19). |
+
+## Comparing runs
+
+1. Keep the raw records with the commit, Cargo.lock digest, toolchain,
+   build target and profile. Record the machine, kernel, CPU, GPU, driver,
+   display backend, window size, cache state, workload revision and input size.
+   Hold the environment, workload and operation count constant between builds.
+2. Check load before, during and after each run. Discard a run if load rises
+   by more than one or exceeds half the core count, the work count is zero,
+   or the expected effect is missing.
+3. Report the first launch after a build separately and describe which caches
+   were cold. Use the median of three subsequent warm runs. For input latency,
+   keep the timestamps and pair IDs for each event and its frame. A loop
+   average can hide a delayed frame.
+4. Report both PSS and RSS in bytes. Identify the largest PSS component.
+   Record spike results in `docs/spikes/<capability id>.md`. If a budget
+   proves unreachable, bring the evidence to the owner before changing it.

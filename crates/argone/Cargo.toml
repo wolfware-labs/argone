@@ -9,5 +9,9 @@ publish.workspace = true
 [dependencies]
 argone-core.workspace = true
 
+[[bench]]
+name = "budgets"
+harness = false
+
 [lints]
 workspace = true
