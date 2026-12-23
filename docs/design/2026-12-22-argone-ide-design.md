@@ -45,7 +45,8 @@ application on the same core. The first release ships only the code IDE describe
 The release has failed, even if every feature works, when:
 - typing lags or startup is noticeably slow;
 - a module cannot be removed without breaking others;
-- the default shortcuts or layout differ from that table and the mockups.
+- the default shortcuts differ from the keymap table of goal 10, or the layout from the
+  mockups.
 
 ## Constraints
 
