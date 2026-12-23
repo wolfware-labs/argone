@@ -180,8 +180,10 @@ modules, plugins with versions, settings, keymap changes, theme, run configurati
 installed from disk is listed with the content hash of its WASM file.
 
 The description, icon and color draw the workbench's card, which the import prompt shows too, so they are
-limited: the description is plain text of at most 200 characters, the icon is a name from a set the core
-draws, and the color is one of a fixed palette. Any other value refuses the file. The core decides whether a
+limited, as are the name and version in its title: the name is one line of at most 60 characters, the version
+is three numbers such as `1.0.0`, the description is plain text of at most 200 characters, the icon is a name
+from a set the core draws, and the color is one of a fixed palette. A name or description with a control,
+line-break or text-direction character, or any other value outside these limits, refuses the file. The core decides whether a
 workbench is shown as built in, yours or imported, and never reads that from the file.
 
 Settings resolve in this order, later wins:
@@ -316,13 +318,13 @@ project templates arrive in M4, and Git repository creation and cloning in M7. T
 concept for after the MVP wherever it appears, the switcher, welcome, workbench list and import screens
 included. The mockup icons are placeholders from the [Lucide](https://lucide.dev) set
 ([license](screens/ICONS-LICENSE.txt)). Each screen names the capabilities in the [roadmap](../../ROADMAP.md)
-that build it.
+that build what it adds; the window parts every screen shares are listed under the editor.
 
 | Screen | File | Built by |
 |---|---|---|
-| Editor with completion and the Run tool window | [Main](screens/Main.png) | C1.1, C2.6, C2.7, C4.3, C4.6, C5.1 to C5.3, C7.1 |
+| Editor with completion and the Run tool window | [Main](screens/Main.png) | C1.1, C2.6, C2.7, C4.2, C4.3, C4.6, C5.1 to C5.3, C7.1, C7.4 |
 | Welcome | [Welcome](screens/Welcome.png) | C3.3, C3.4, C7.7 |
-| New project | [NewProject](screens/NewProject.png) | C3.3, C4.9, C7.7 |
+| New project | [NewProject](screens/NewProject.png) | C3.3, C3.5, C4.9, C7.7 |
 | Workbench switcher | [Switcher](screens/Switcher.png) | C3.4, C3.5 |
 | Workbench list | [Workbenches](screens/Workbenches.png) | C3.4, C3.5 |
 | Workbench import prompt | [Import](screens/Import.png) | C1.17, C3.5 |
