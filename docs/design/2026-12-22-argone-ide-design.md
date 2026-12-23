@@ -1,12 +1,13 @@
-# Argone IDE: design
+# Argone: design
 
 Date: 2026-12-22. Status: approved.
 
 ## Intent
 
-A desktop IDE that is very fast, small and familiar to a JetBrains user. Instead of one IDE per stack
-(JetBrains) or one IDE with every feature (OpenIDEA), the user picks a **workbench** before opening a
-project: a preset of modules, plugins, settings, shortcuts and theme for that kind of work. Workbenches and
+A desktop shell that is very fast and small, which a **workbench** turns into a tool: a preset of modules,
+plugins, settings, shortcuts and theme, picked before opening a project. The first tool is an IDE familiar to a
+JetBrains user: instead of one IDE per stack (JetBrains) or one IDE with every feature (OpenIDEA), the user
+picks the workbench for the work at hand. Workbenches and
 plugins will later be shared through a marketplace and follow the user between devices through an account.
 
 The first release is for one thing: working on a Rust project through the Rust workbench, at a level close

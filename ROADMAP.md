@@ -1,6 +1,7 @@
 # Roadmap
 
 The [design](docs/design/2026-12-22-argone-ide-design.md) says what Argone is. This file orders the work.
+The core is a shell and knows nothing about text or code: the IDE is the first thing a workbench makes of it.
 Each capability has an ID used by issues and commits. A milestone after M0 is done only when the
 design's performance budgets it touches still pass.
 
