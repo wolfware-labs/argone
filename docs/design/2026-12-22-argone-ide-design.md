@@ -162,13 +162,16 @@ Only a valid signature skips the permission prompt, never an id. A third-party g
 id together with its publisher key or content hash, and is asked again when an update wants more or the
 publisher changes.
 
-**Capabilities** are declared in the manifest with a scope and enforced by the host:
+**Capabilities** are declared in the manifest and enforced by the host:
 
-- processes: named programs, started without a shell;
-- files: under the project root with symlinks resolved, and writing to `.git` or `.argone` is a separate grant;
-- network: named hosts.
-
-An unrestricted process or terminal capability is shown as full access to the user's account.
+- **Running a program, or a terminal,** is full access to the user's account and is shown as exactly that.
+  It is never treated as a narrow grant. The user approves the program's resolved path, outside the project;
+  its hash is pinned and the user is asked again when the file changes. Programs start without a shell, and a
+  module cannot set environment variables that inject code.
+- **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
+  project files is shown as full access too, because build files and settings in a trusted project name code
+  that later runs. Writing to `.git` or `.argone` is a grant of its own.
+- **Network** grants name their hosts.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.

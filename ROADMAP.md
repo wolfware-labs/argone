@@ -34,7 +34,7 @@ Done when: A sample plugin written with the SDK installs from disk and works.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared, scoped and granted capability.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access.
 - [ ] **C1.9 Shared views:** list, tree and table views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again.
 
