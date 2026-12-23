@@ -1,4 +1,5 @@
-use std::io::{self, Error, ErrorKind, Write};
+use std::fs::File;
+use std::io::{self, Error, ErrorKind, Read, Write};
 
 #[allow(
     clippy::duplicate_mod,
@@ -76,22 +77,17 @@ pub(crate) fn parse_rollup(bytes: &[u8]) -> io::Result<Memory> {
     Ok(sample)
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn snapshot() -> io::Result<Memory> {
-    use std::fs::File;
-    use std::io::Read;
+    if !cfg!(target_os = "linux") {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "memory sampling requires Linux",
+        ));
+    }
 
     let mut bytes = Vec::new();
     File::open("/proc/self/smaps_rollup")?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     parse_rollup(&bytes)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn snapshot() -> io::Result<Memory> {
-    Err(Error::new(
-        ErrorKind::Unsupported,
-        "memory sampling requires Linux",
-    ))
 }
