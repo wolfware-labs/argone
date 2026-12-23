@@ -211,6 +211,11 @@ its modules inside, built in CI from a
 tagged commit and published with a checksum and a signature or build attestation that the install
 instructions tell you to verify.
 
+**Signing keys.** The core holds a fixed list of trusted public keys, one in use and an offline spare, and
+no module or setting can add to it. A signature from any other key is not valid. To replace or revoke a key,
+a new Argone release ships a new list; modules signed by a removed key no longer load, and the copy shipped
+with that release loads in their place.
+
 ## External programs
 
 rust-analyzer, cargo, git and CodeLLDB are found on the user's machine; Argone does not bundle them in the

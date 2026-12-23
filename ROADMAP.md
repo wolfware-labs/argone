@@ -41,9 +41,9 @@ passes with each WASM module left out, and the Linux package installs.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project.
-- [ ] **C1.12 Module signing:** signatures cover id, version, interface version, manifest and code; where the key lives and how it is replaced or revoked are decided.
+- [ ] **C1.12 Module signing:** signatures cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
 - [ ] **C1.13 Module packaging:** each native and WASM module builds into its own signed package.
-- [ ] **C1.14 Module updates from a file:** install a newer signed module; an older one is refused unless confirmed, and a bad one falls back to the shipped copy.
+- [ ] **C1.14 Module updates from a file:** install a newer signed module; an older one is refused unless confirmed; a bad one, or one signed by an unlisted key, falls back to the shipped copy.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules.
