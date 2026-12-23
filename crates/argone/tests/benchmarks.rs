@@ -1,4 +1,6 @@
 use std::io::ErrorKind;
+use std::thread::sleep;
+use std::time::Duration;
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -6,6 +8,37 @@ mod bench;
 mod memory;
 
 use memory::{Memory, parse_rollup, snapshot};
+
+#[test]
+fn writes_elapsed_time() {
+    let mut output = Vec::new();
+    let elapsed = bench::measure_to(&mut output, "sleep", 2, || {
+        sleep(Duration::from_millis(5));
+    })
+    .unwrap();
+    assert!(elapsed >= Duration::from_millis(10), "{elapsed:?}");
+    let expected = format!("v1\ttiming\tsleep\t2\t{}\n", elapsed.as_nanos());
+    assert_eq!(String::from_utf8(output).unwrap(), expected);
+}
+
+#[test]
+fn writes_memory_record() {
+    let sample = Memory {
+        rss: 5,
+        pss: 4,
+        anon: 3,
+        file: 2,
+        shmem: 1,
+    };
+    let mut output = Vec::new();
+    sample.write_record(&mut output, "sample").unwrap();
+    assert_eq!(output, b"v1\tmemory\tsample\t5\t4\t3\t2\t1\n");
+
+    output.clear();
+    let err = sample.write_record(&mut output, "a\tb").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    assert!(output.is_empty());
+}
 
 #[test]
 fn counts_operations() {
@@ -38,6 +71,19 @@ Pss_Anon:  7 kB
 Pss_Shmem: 0 kB
 Pss: 9 kB
 ";
+
+fn padded(bytes: usize) -> String {
+    " ".repeat(bytes - ROLLUP.len()) + ROLLUP
+}
+
+#[test]
+fn accepts_rollup_limits() {
+    parse_rollup(padded(65_536).as_bytes()).unwrap();
+
+    let equal = ROLLUP.replace("Pss: 9 kB", "Pss: 15 kB");
+    let sample = parse_rollup(equal.as_bytes()).unwrap();
+    assert_eq!(sample.pss, sample.rss);
+}
 
 #[test]
 fn reads_memory_totals() {
@@ -73,7 +119,7 @@ fn rejects_invalid_rollups() {
         let err = parse_rollup(text.as_bytes()).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{replacement:?}");
     }
-    let too_long = format!("{}{}", " ".repeat(65_536), ROLLUP);
+    let too_long = padded(65_537);
     let invalid = [ROLLUP.as_bytes(), b"\xff\n"].concat();
     let missing = ROLLUP.replace("Pss_Shmem: 0 kB", "");
     for bytes in [too_long.as_bytes(), &invalid, missing.as_bytes()] {

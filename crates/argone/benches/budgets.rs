@@ -1,5 +1,5 @@
 use std::hint::black_box;
-use std::io::{self, Write};
+use std::io;
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -32,11 +32,5 @@ fn main() -> io::Result<()> {
         parse_rollup(black_box(FIXTURE)).expect("validated rollup fixture")
     })?;
 
-    let mut output = io::stdout().lock();
-    writeln!(
-        output,
-        "v1\tmemory\tharness\t{}\t{}\t{}\t{}\t{}",
-        sample.rss, sample.pss, sample.anon, sample.file, sample.shmem
-    )?;
-    output.flush()
+    sample.write_record(io::stdout(), "harness")
 }

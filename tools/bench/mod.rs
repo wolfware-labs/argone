@@ -1,22 +1,28 @@
 use std::hint::black_box;
 use std::io::{self, Error, ErrorKind, Write};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+#[allow(
+    clippy::duplicate_mod,
+    reason = "a target can include the timer and the memory probe"
+)]
+mod name;
 
 pub(crate) fn measure<T>(
     name: &str,
     iterations: u64,
-    mut operation: impl FnMut() -> T,
+    operation: impl FnMut() -> T,
 ) -> io::Result<()> {
-    if !(1..=64).contains(&name.len())
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "invalid benchmark name",
-        ));
-    }
+    measure_to(io::stdout(), name, iterations, operation).map(drop)
+}
+
+pub(crate) fn measure_to<T>(
+    mut output: impl Write,
+    name: &str,
+    iterations: u64,
+    mut operation: impl FnMut() -> T,
+) -> io::Result<Duration> {
+    name::check(name)?;
     if iterations == 0 {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -33,11 +39,11 @@ pub(crate) fn measure<T>(
         .filter(|duration| !duration.is_zero())
         .ok_or_else(|| Error::other("benchmark clock did not advance"))?;
 
-    let mut output = io::stdout().lock();
     writeln!(
         output,
         "v1\ttiming\t{name}\t{iterations}\t{}",
         elapsed.as_nanos()
     )?;
-    output.flush()
+    output.flush()?;
+    Ok(elapsed)
 }

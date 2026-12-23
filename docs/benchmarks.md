@@ -37,6 +37,9 @@ each return value through the same function and drops it before the next
 iteration. Its total includes that drop. Divide by the count for a mean
 cost per operation.
 
+Call `sample.write_record(output, name)` on the sample from `snapshot()`
+to write a memory record. The name follows the same rules as `measure`.
+
 ## Product measurements still needed
 
 The [performance budgets](design/2026-12-22-argone-ide-design.md#performance-budgets)

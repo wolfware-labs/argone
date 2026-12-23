@@ -1,4 +1,10 @@
-use std::io::{self, Error, ErrorKind};
+use std::io::{self, Error, ErrorKind, Write};
+
+#[allow(
+    clippy::duplicate_mod,
+    reason = "a target can include the timer and the memory probe"
+)]
+mod name;
 
 const MAX_BYTES: usize = 64 * 1024;
 
@@ -9,6 +15,18 @@ pub(crate) struct Memory {
     pub(crate) anon: u64,
     pub(crate) file: u64,
     pub(crate) shmem: u64,
+}
+
+impl Memory {
+    pub(crate) fn write_record(&self, mut output: impl Write, name: &str) -> io::Result<()> {
+        name::check(name)?;
+        writeln!(
+            output,
+            "v1\tmemory\t{name}\t{}\t{}\t{}\t{}\t{}",
+            self.rss, self.pss, self.anon, self.file, self.shmem
+        )?;
+        output.flush()
+    }
 }
 
 pub(crate) fn parse_rollup(bytes: &[u8]) -> io::Result<Memory> {
