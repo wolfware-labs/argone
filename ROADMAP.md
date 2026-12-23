@@ -26,7 +26,9 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 
 ## M1: Core and module system
 
-Done when: A sample plugin written with the SDK installs from disk and works.
+Done when: A sample plugin written with the SDK installs from disk and works after you approve what it
+asks for, a signed module updates from a file, an untrusted project starts no process, the IDE builds and
+passes with each WASM module left out, and the Linux package installs.
 
 - [ ] **C1.1 Window and shell layout:** toolbar, tool window stripes, editor area and status bar, with named slots that modules fill.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
@@ -44,7 +46,7 @@ Done when: A sample plugin written with the SDK installs from disk and works.
 - [ ] **C1.14 Module updates from a file:** install a newer signed module; an older one is refused unless confirmed, and a bad one falls back to the shipped copy.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
-- [ ] **C1.17 Permission prompts:** grant capabilities and approve each program, pinned by hash, for plugins and Argone's modules.
+- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 
 ## M2: Editor
