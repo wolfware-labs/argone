@@ -203,6 +203,26 @@ mod tests {
     }
 
     #[test]
+    fn undo_restores_the_previous_byte_count() {
+        let mut buffer = Buffer::new("aé", DEFAULT_UNDO_LIMIT);
+        let delete = |range| {
+            [Edit {
+                range,
+                text: String::new(),
+            }]
+        };
+        buffer.edit(&delete(0..1)).unwrap();
+        let first = buffer.undo_bytes;
+        assert!(first > 0);
+        buffer.edit(&delete(0..2)).unwrap();
+
+        buffer.undo().unwrap();
+        assert_eq!(buffer.undo_bytes, first);
+        buffer.undo().unwrap();
+        assert_eq!(buffer.undo_bytes, 0);
+    }
+
+    #[test]
     fn keeps_steps_up_to_the_limit() {
         let deletion = [Edit {
             range: 0..1,
@@ -212,11 +232,14 @@ mod tests {
             range: 0..0,
             text: "a".to_owned(),
         }]);
-        for (bytes, expected) in [(limit, "ab"), (limit - 1, "b")] {
+        for (bytes, steps, expected) in [(limit, 2, "ab"), (limit - 1, 1, "b")] {
             let mut buffer = Buffer::new("ab", bytes);
             buffer.edit(&deletion).unwrap();
             buffer.edit(&deletion).unwrap();
-            while buffer.undo().is_some() {}
+            for _ in 0..steps {
+                buffer.undo().unwrap();
+            }
+            assert_eq!(buffer.undo(), None);
             assert_eq!(
                 buffer.text(0..buffer.len_bytes()).as_deref(),
                 Some(expected)

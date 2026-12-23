@@ -256,13 +256,17 @@ fn drops_the_oldest_steps_at_the_limit() {
             buffer.edit(&[edit(0..1, "")]).unwrap();
         }
         let mut count = 0;
-        while buffer.undo().is_some() {
+        for _ in 0..100 {
+            if buffer.undo().is_none() {
+                break;
+            }
             count += 1;
             assert_eq!(
                 buffer.text(0..buffer.len_bytes()).as_deref(),
                 Some(&original[100 - count..])
             );
         }
+        assert_eq!(buffer.undo(), None);
         match limit {
             0 => assert_eq!(count, 1),
             usize::MAX => assert_eq!(count, 100),
@@ -273,7 +277,10 @@ fn drops_the_oldest_steps_at_the_limit() {
                 }
                 assert_eq!(buffer.redo(), None);
                 buffer.edit(&[edit(0..1, "")]).unwrap();
-                assert_eq!(std::iter::from_fn(|| buffer.undo()).count(), count);
+                for _ in 0..count {
+                    buffer.undo().unwrap();
+                }
+                assert_eq!(buffer.undo(), None);
             }
         }
     }
