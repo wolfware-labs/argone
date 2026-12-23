@@ -30,13 +30,13 @@ Done when: A sample plugin written with the SDK installs from disk and works.
 - [ ] **C1.1 Window and shell layout:** toolbar, tool window stripes, editor area and status bar, with named slots that modules fill.
 - [ ] **C1.2 Module registry and activation:** a workbench decides which modules load; an inactive module is not loaded.
 - [ ] **C1.3 Commands and keymap:** every action is a command; JetBrains shortcuts are the default and each can be changed.
-- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order.
+- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; an untrusted project sets only inert editor settings.
 - [ ] **C1.5 Native module loader:** a module with a matching interface version and signature loads; otherwise the shipped copy does.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files and the Rust SDK.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared, scoped and granted capability.
 - [ ] **C1.9 Shared views:** list, tree and table views that modules fill and the core draws.
-- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls.
+- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again.
 
 ## M2: Editor
 
@@ -62,7 +62,7 @@ Done when: You can pick, customize, export and import a workbench.
 - [ ] **C3.4 Workbench switcher and settings page:** switch workbenches and turn modules and plugins on or off.
 - [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
-- [ ] **C3.7 Project trust:** an untrusted project runs no language server, build, run configuration or hook.
+- [ ] **C3.7 Project trust:** an untrusted project starts no process, git included, and a test proves it with a hostile Git config.
 
 ## M4: Rust intelligence
 

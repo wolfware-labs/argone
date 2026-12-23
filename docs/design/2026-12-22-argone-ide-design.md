@@ -147,12 +147,31 @@ marketplace to fetch them from.
 
 ## Trust and safety
 
-- A project is opened **untrusted** until the user says otherwise: no rust-analyzer, build, run
-  configuration or Git hook runs, because each can execute code from the project.
-- Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
-  plugin capability by itself.
-- A WASM module gets files, processes or network only with a capability it declares and the user grants.
-  A third-party plugin asks on install; Argone's own modules list theirs in Settings.
+**Project trust.** A project is opened untrusted until the user says otherwise. Until then nothing starts a
+process on the project's behalf: no language server, build, run configuration, terminal or git, since each
+can run a program the project names (a Git config can name one too). Git information shown in an untrusted
+project is read with a library that never runs configured programs. The core enforces this in its host
+services, so a module cannot skip it.
+
+**Project settings.** Until the project is trusted, `.argone/` is ignored except for inert editor settings
+such as indentation. It can never set trust, grant a capability, install a module or name an executable
+path, trusted or not.
+
+**Module identity.** Argone's own modules are signed, native and WASM alike, and their ids are reserved.
+Only a valid signature skips the permission prompt, never an id. A third-party grant belongs to the plugin's
+id together with its publisher key or content hash, and is asked again when an update wants more or the
+publisher changes.
+
+**Capabilities** are declared in the manifest with a scope and enforced by the host:
+
+- processes: named programs, started without a shell;
+- files: under the project root with symlinks resolved, and writing to `.git` or `.argone` is a separate grant;
+- network: named hosts.
+
+An unrestricted process or terminal capability is shown as full access to the user's account.
+
+Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
+plugin capability by itself.
 
 ## External programs
 
