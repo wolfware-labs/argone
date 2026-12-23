@@ -7,5 +7,5 @@ bindings while the interfaces are being designed.
 
 There will be a core package for what the core provides (window slots,
 commands, settings and host services) and one package for each contract
-between modules, owned by the module that provides it. The editor's comes
-first.
+between modules, owned by the module that provides it. The first contract
+package will be the editor's contract.

@@ -137,7 +137,7 @@ Rules, each checked in CI:
 - Modules talk only through declared services, commands and events. A consumer works when no provider
   exists. Without Git, the editor shows no change markers and nothing else differs.
 - The types of a contract between modules live in a `wit/` package of their own, owned by the module that
-  provides the contract. The editor's is the first. The `wit/` core package holds what the core provides:
+  provides the contract. The editor's contract is the first. The `wit/` core package holds what the core provides:
   window slots, commands, settings and host services. The core passes contract calls on and checks their
   grants without knowing the contract's types; #29 proves this with a prototype. In version 0.x a plugin
   cannot define a new contract: the services it provides and the events it publishes are ones an existing

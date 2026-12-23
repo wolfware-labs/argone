@@ -35,6 +35,8 @@ module (`features/minimal`) takes their place in these checks.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [x] **C1.2 Module registry and activation:** a workbench decides which modules are enabled; a module that is not enabled is never loaded.
+- [ ] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
+- [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings. Every store that windows share follows the design's one rule for changing it.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
@@ -50,8 +52,6 @@ module (`features/minimal`) takes their place in these checks.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
-- [ ] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
-- [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 
 ## M2: Editor
 

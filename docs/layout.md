@@ -21,7 +21,7 @@ the results of the WASM call spike (#18).
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and module host |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
-| `native/editor` | `argone-editor` | Separately built native library |
+| `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
 | `tools/bench` | No package | Benchmarks and tests include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
@@ -29,6 +29,10 @@ the results of the WASM call spike (#18).
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
 another module.
+
+The editor is a crate of its own that becomes part of the `argone` program.
+The editing view work (#42) links it in. Until then the launcher does not use
+it, and the workspace build only checks that it compiles.
 
 `features/minimal` checks the component build, and stands in for Argone's
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
