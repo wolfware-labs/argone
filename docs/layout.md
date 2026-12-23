@@ -45,7 +45,13 @@ python3 -I -B tools/check_modules.py
 
 The [checker](../tools/check_modules.py) reads Cargo's declared dependencies,
 including optional, target-specific, build and development dependencies.
-Third-party dependencies without a local path are allowed.
+The checker allows third-party registry dependencies. A Git dependency or
+a Git `[patch]` cannot name a workspace crate, even under an alias. Other Git
+dependencies and patches are allowed. The checker rejects every Git
+`[replace]`. Use `[patch]` to override an outside crate.
+
+A crate can depend on its own path, for example in a development dependency.
+The table lists the other paths each crate can use.
 
 | Package directory | Allowed path dependencies |
 |---|---|
@@ -54,11 +60,12 @@ Third-party dependencies without a local path are allowed.
 | `crates/argone-abi` | None |
 | `sdk/argone-plugin` | None |
 
-Register each module as a workspace member. A shared helper would need an
-entry in each caller's allowed list and its own row in `ALLOWED` so the
-checker also checks the helper's dependencies. Root `Cargo.toml` patches
-and replacements cannot point into the workspace. The check does not cover
-patches in Cargo configuration files.
+Register each module as a workspace member. Put shared helpers outside
+`native/` and `features/`. Add each helper to its callers' allowed lists
+and give it its own row in `ALLOWED` so its dependencies get checked too.
+
+Root `Cargo.toml` patches and replacements cannot point into the workspace.
+The check does not cover patches in Cargo configuration files.
 
 ## Spikes
 

@@ -1,4 +1,9 @@
-"""Check declared local dependencies. Patches in Cargo config files are outside this check."""
+"""Check declared local dependencies. Patches in Cargo config files are outside this check.
+
+Git sources are matched by package name against the current workspace members,
+so a Git dependency on any other crate of this repository, such as a spike or a
+crate renamed or removed since the pinned revision, is not caught.
+"""
 
 import json
 import os
@@ -62,28 +67,38 @@ def check_members(root, metadata, rules):
     return checked
 
 
-def check_paths(root, checked, rules):
+def check_paths(root, checked, rules, members):
     for source, (row, package) in checked.items():
         for dependency in package["dependencies"]:
+            kind = dependency["kind"] or "normal"
             if "path" in dependency:
                 target = Path(dependency["path"]).resolve(strict=True)
                 destination = Path(os.path.relpath(target, root)).as_posix()
-                if destination not in rules[row]:
-                    kind = dependency["kind"] or "normal"
+                if destination != source and destination not in rules[row]:
                     return f"{source} -> {destination} ({kind})"
+            elif dependency["source"].startswith("git+") and dependency["name"] in members:
+                return f"{source} -> {members[dependency['name']]} ({kind}, git)"
 
 
-def check_overrides(root, manifest):
+def check_overrides(root, manifest, members):
     for kind, tables in [
         ("patch", manifest.get("patch", {}).values()),
         ("replace", [manifest.get("replace", {})]),
     ]:
         for table in tables:
-            for spec in table.values():
-                if isinstance(spec, dict) and "path" in spec:
+            for key, spec in table.items():
+                if not isinstance(spec, dict):
+                    continue
+                if "path" in spec:
                     target = (root / spec["path"]).resolve(strict=True)
                     if target.is_relative_to(root):
                         return f"Cargo.toml -> {target.relative_to(root)} ({kind})"
+                if "git" in spec:
+                    if kind == "replace":
+                        return f"Cargo.toml -> {key} (replace, git), use [patch]"
+                    name = spec.get("package", key)
+                    if name in members:
+                        return f"Cargo.toml -> {members[name]} (patch, git)"
 
 
 def main():
@@ -93,11 +108,20 @@ def main():
             ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
             capture_output=True, check=True,
         )
-        checked = check_members(root, json.loads(result.stdout), ALLOWED)
+        metadata = json.loads(result.stdout)
+        checked = check_members(root, metadata, ALLOWED)
+        members = {
+            package["name"]: Path(package["manifest_path"]).parent.relative_to(root).as_posix()
+            for package in metadata["packages"]
+        }
         with (root / "Cargo.toml").open("rb") as file:
             manifest = tomllib.load(file)
-        violation = check_paths(root, checked, ALLOWED) or check_overrides(root, manifest)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        violation = check_paths(root, checked, ALLOWED, members) or check_overrides(root, manifest, members)
+    except subprocess.CalledProcessError as error:
+        reason = error.stderr.decode(errors="replace")[-2000:]
+        print(f"Module check incomplete, Cargo failed: {reason!a}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Module check incomplete: {str(error)[:240]!a}", file=sys.stderr)
         return 2
     if violation:
