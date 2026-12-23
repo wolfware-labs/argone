@@ -1,3 +1,5 @@
+//! Sample process memory on Linux and write benchmark records.
+
 use std::fs::File;
 use std::io::{self, Error, ErrorKind, Read, Write};
 
@@ -9,6 +11,7 @@ mod name;
 
 const MAX_BYTES: usize = 64 * 1024;
 
+/// Memory totals for one process. All fields are in bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     pub(crate) rss: u64,
@@ -19,6 +22,8 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
+    /// Write the name followed by RSS, PSS, anonymous PSS, file PSS and shared-memory PSS.
+    /// Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for the name.
     pub(crate) fn write_record(&self, mut output: impl Write, name: &str) -> io::Result<()> {
         name::check(name)?;
         writeln!(
@@ -77,6 +82,7 @@ pub(crate) fn parse_rollup(bytes: &[u8]) -> io::Result<Memory> {
     Ok(sample)
 }
 
+/// Read only the calling process's memory. Return `Unsupported` outside Linux.
 pub(crate) fn snapshot() -> io::Result<Memory> {
     if !cfg!(target_os = "linux") {
         return Err(Error::new(

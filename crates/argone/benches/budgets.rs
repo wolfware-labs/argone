@@ -1,3 +1,5 @@
+//! Check the timer and memory probe with a fixed workload.
+
 use std::hint::black_box;
 use std::io;
 

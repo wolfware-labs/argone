@@ -1,3 +1,5 @@
+//! Check the benchmark records, timing loop and memory samples.
+
 use std::io::ErrorKind;
 use std::thread::sleep;
 use std::time::Duration;

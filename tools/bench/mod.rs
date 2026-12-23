@@ -1,3 +1,5 @@
+//! Time repeated operations and write benchmark records.
+
 use std::hint::black_box;
 use std::io::{self, Error, ErrorKind, Write};
 use std::time::{Duration, Instant};
@@ -8,6 +10,9 @@ use std::time::{Duration, Instant};
 )]
 mod name;
 
+/// Time a nonzero number of iterations and write the total to stdout.
+/// Use 1 to 64 ASCII letters, digits, dots, underscores or hyphens for the name.
+/// The total includes dropping each result.
 pub(crate) fn measure<T>(
     name: &str,
     iterations: u64,
@@ -16,6 +21,7 @@ pub(crate) fn measure<T>(
     measure_to(io::stdout(), name, iterations, operation).map(drop)
 }
 
+/// Like `measure`, but writes to the supplied output and returns the elapsed time.
 pub(crate) fn measure_to<T>(
     mut output: impl Write,
     name: &str,

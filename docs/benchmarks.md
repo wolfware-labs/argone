@@ -3,7 +3,7 @@
 Run the harness from the workspace root on Linux.
 
 ```sh
-cargo +1.100.1 bench --locked -p argone --bench budgets --profile release
+cargo bench --locked -p argone --bench budgets --profile release
 ```
 
 This checks the timer and memory probe. It does not launch Argone or
@@ -62,7 +62,9 @@ opening a window.
    Hold the environment, workload and operation count constant between builds.
 2. Check load before, during and after each run. Discard a run if load rises
    by more than one or exceeds half the core count, the work count is zero,
-   or the expected effect is missing.
+   or the expected effect is missing. For a memory run, read `Swap` in the
+   measured process's `/proc/<pid>/smaps_rollup` while it is still running.
+   Discard the run if `Swap` is nonzero because PSS and RSS omit swapped pages.
 3. Report the first launch after a build separately and describe which caches
    were cold. Use the median of three subsequent warm runs. For input latency,
    keep the timestamps and pair IDs for each event and its frame. A loop
