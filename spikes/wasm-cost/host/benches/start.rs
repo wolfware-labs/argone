@@ -1,3 +1,8 @@
+//! Time compilation, the first answer from each file, loading and instantiation.
+//! Before `wasm.start.first`, this process has already compiled the component
+//! and run a formatter from memory. That row excludes one-time runtime setup.
+//! The compiled files are in the page cache.
+
 use std::fs::{self, File};
 use std::hint::black_box;
 use std::io::Write;
@@ -47,7 +52,7 @@ fn main() -> Result<()> {
         .into_iter()
         .enumerate();
     let mut started = Vec::with_capacity(paths.len());
-    bench::measure("wasm.start.first", 8, || {
+    bench::measure("wasm.start.first", inputs.len() as u64, || {
         let (index, source) = inputs.next().expect("one fresh file for each start");
         let pre = load(black_box(index)).expect("load formatter");
         let mut formatter = Formatter::start(&pre).expect("start formatter");

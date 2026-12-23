@@ -1,3 +1,5 @@
+//! Time scalar calls, stream reads and text transfers on a running component.
+
 use std::hint::black_box;
 use std::sync::Arc;
 

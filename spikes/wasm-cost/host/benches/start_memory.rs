@@ -1,3 +1,7 @@
+//! Run `start` first. This separate process compiles nothing, so the snapshots
+//! exclude memory the compiler retains. Each formatter maps a separate file.
+//! With eight mappings of one file, PSS would count shared pages only once.
+
 use std::io;
 
 use wasm_cost_host::engine;

@@ -1,3 +1,5 @@
+//! Share the formatter input and compiled file paths between the startup benchmarks.
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

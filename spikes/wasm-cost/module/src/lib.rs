@@ -1,3 +1,5 @@
+//! Parse and format Rust source to give the startup benchmarks a larger guest.
+
 wit_bindgen::generate!({
     path: "../wit",
     world: "module",

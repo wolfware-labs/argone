@@ -1,3 +1,5 @@
+//! Echo a scalar and report the length and end bytes of a stream or string.
+
 use wit_bindgen::{StreamReader, StreamResult};
 
 wit_bindgen::generate!({

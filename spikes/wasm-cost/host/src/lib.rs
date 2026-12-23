@@ -1,3 +1,5 @@
+//! Configure Wasmtime and call the guest that handles scalars, streams and text.
+
 use std::sync::Arc;
 
 use futures_executor::block_on;
@@ -30,6 +32,8 @@ pub fn engine() -> Result<Engine> {
     Engine::new(&config)
 }
 
+/// Limit each linear memory to 64 MiB. The benchmarks include deadline
+/// checks but never advance the epoch, so the deadline never expires.
 pub(crate) fn store(engine: &Engine) -> Store<StoreLimits> {
     let limits = StoreLimitsBuilder::new().memory_size(64 << 20).build();
     let mut store = Store::new(engine, limits);
@@ -79,7 +83,7 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wasmtime::Trap;
+    use wasmtime::{Memory, MemoryType, Trap};
 
     const GUEST: &[u8] = include_bytes!(env!("WASM_COST_GUEST"));
 
@@ -107,6 +111,16 @@ mod tests {
     }
 
     #[test]
+    fn limits_stream_bytes() -> Result<()> {
+        assert_eq!(
+            Probe::new(GUEST)?.drain(vec![42; 65_536])?,
+            (65_536, 42, 42)
+        );
+        assert!(Probe::new(GUEST)?.drain(vec![42; 65_537]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn counts_utf8_bytes() -> Result<()> {
         let mut probe = Probe::new(GUEST)?;
         assert_eq!(probe.inspect(Arc::from(""))?, (0, 0, 0));
@@ -117,6 +131,21 @@ mod tests {
             assert_eq!(probe.inspect(Arc::clone(&text))?, (10_000_000, 0xc3, b'!'));
             assert_eq!(&*text, original);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn limits_text_bytes() -> Result<()> {
+        let text = format!("{}!", "é".repeat(5_000_000));
+        assert!(Probe::new(GUEST)?.inspect(text.into()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn limits_linear_memory() -> Result<()> {
+        let engine = engine()?;
+        Memory::new(&mut store(&engine), MemoryType::new(1024, None)?)?;
+        assert!(Memory::new(&mut store(&engine), MemoryType::new(1025, None)?).is_err());
         Ok(())
     }
 

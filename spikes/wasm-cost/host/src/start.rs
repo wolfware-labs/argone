@@ -1,15 +1,20 @@
+//! Load a compiled component and start independent formatter instances.
+
 use std::path::Path;
 
 use futures_executor::block_on;
 use wasmtime::component::{Component, InstancePre, Linker, TypedFunc};
 use wasmtime::{Engine, Result, Store, StoreLimits};
 
+/// Trap on any call to an unresolved import.
 pub fn linker(engine: &Engine, component: &Component) -> Result<Linker<StoreLimits>> {
     let mut linker = Linker::new(engine);
     linker.define_unknown_imports_as_traps(component)?;
     Ok(linker)
 }
 
+/// Load a compiled component from a file and prepare it for instantiation.
+///
 /// # Safety
 ///
 /// The file must contain unmodified output from `Component::serialize`.
