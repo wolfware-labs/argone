@@ -123,8 +123,11 @@ the window restarts.
 
 Rules, each checked in CI:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
-- Modules talk only through declared services and events. A consumer works when no provider exists: without
-  Git, the editor shows no change markers and nothing else differs.
+- Modules talk only through declared services, commands and events. A consumer works when no provider
+  exists. Without Git, the editor shows no change markers and nothing else differs.
+- The core passes the verified identity of the calling or subscribing module with every service call,
+  command and event subscription. A test uses a plugin with no grants and checks that the core refuses
+  all three when they require the file read grant.
 - A module receives a project document's text only with the file read grant, and edits an open document only
   with the write grant; the core checks each call. An editor over a buffer the module owns needs neither. Text of a file outside the project
   reaches a plugin only when another of its grants covers that file.
@@ -234,6 +237,11 @@ publisher changes.
   project files is shown as full access too, because build files and settings in a trusted project name code
   that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
+
+Each service, command and event declares the capabilities it uses and those needed to see the data it
+reveals. The core refuses the call, command or subscription if nothing is declared or if the caller or
+subscriber lacks any required grant. Only a command triggered by direct user input is exempt from
+this check. Project trust and program approval still apply.
 
 Importing a workbench shows what it would install and run, and asks first. A workbench never grants a
 plugin capability by itself.
