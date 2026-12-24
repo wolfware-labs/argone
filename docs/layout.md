@@ -9,7 +9,7 @@ cargo build --locked --workspace
 cargo build --locked -p argone-minimal --target wasm32-wasip2
 ```
 
-The first command builds all six crates for the host, including the desktop
+The first command builds all seven crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module as a WASI Preview 2 component.
 Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
@@ -20,6 +20,7 @@ the results of the WASM call spike (#18).
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and module host |
+| `crates/argone-policy` | `argone-policy` | Module registry, with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Separately built native library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
