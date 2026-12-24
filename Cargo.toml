@@ -26,8 +26,11 @@ argone-abi = { path = "crates/argone-abi" }
 argone-core = { path = "crates/argone-core" }
 argone-plugin = { path = "sdk/argone-plugin" }
 argone-policy = { path = "crates/argone-policy" }
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 artic = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast"] }
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
+notify = "9.0.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 sha2 = { version = "0.11.3", default-features = false }
+toml_edit = "0.25.21"
