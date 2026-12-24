@@ -9,8 +9,11 @@ signer. Only the signer needs the private key.
    hexadecimal digits with an optional final newline.
 3. `argone-sign attach module.wasm key.hex signature.bin signed.wasm` checks
    the signature against the module and public key before writing the result.
+4. `argone-sign check signed.wasm` exits with 0 and prints nothing if this
+   build recognizes the signer as Argone. It rejects unsigned modules,
+   damaged signatures and keys outside its trust list.
 
-Both commands refuse signed inputs and existing outputs. A command exits
+`message` and `attach` refuse signed inputs and existing outputs. A command exits
 with 2 for incorrect arguments or 1 for a file or signature error. If a
 write fails, the tool tries to remove the partial file and reports any
 cleanup failure. Discard that file before trying again.
@@ -19,8 +22,8 @@ cleanup failure. Discard that file before trying again.
 
 The message starts with the ASCII bytes of `argone-wasm-signature-1` and a
 zero byte. The remaining 32 bytes are the SHA-256 digest of the entire
-unsigned component. That includes the code and the embedded manifest with
-the module ID, version and interface version.
+unsigned component. Once modules embed a manifest (#29), the signature
+will also cover the module ID, version and interface version.
 
 The last top-level section is a custom section named `argone:signature`.
 Its 97 bytes after the name are the format byte `01`, the public key and
@@ -29,29 +32,62 @@ The [verifier](../crates/argone-policy/src/signature.rs) checks section
 boundaries and the signature. The host must validate the manifest and
 WebAssembly separately and compile the same bytes it checked.
 
-## Try a test key
+## Package Argone's modules
 
-Run this in Bash on Linux from the workspace root with OpenSSL and
-`wasm-tools`. For an Ed25519 public key, the last 32 bytes of the DER
-encoding are the raw key. Store the throwaway private key only in the
-temporary directory.
+Each workspace member under `features/` becomes one signed file named after
+its Cargo package, such as `argone-minimal.wasm`. File names are unsigned.
+The host must check the ID in the signed manifest before loading a module.
+
+Run the [packaging tool](../tools/package_modules.py) from the workspace
+root in Bash on Linux with Python 3.11 or newer. Both commands require a
+new output directory. They publish it only when every module succeeds.
+
+Start with this block, then choose one signer below. `prepare` builds
+each module separately in release mode for `wasm32-wasip2`. It writes
+`<package>.wasm` and `<package>.message` for each one.
 
 ```bash
 set -e -o pipefail
-umask 077
+unset ARGONE_TEST_PUBLIC_KEY
 D="$(mktemp -d)"
-cargo build --locked -p argone-minimal --target wasm32-wasip2
-W="${CARGO_TARGET_DIR:-target}/wasm32-wasip2/debug/argone_minimal.wasm"
-openssl genpkey -algorithm ed25519 -out "$D/test.pem"
+python3 -I -B tools/package_modules.py prepare "$D/unsigned"
+```
+
+Before signing, compare each message with the module you prepared.
+Its last 32 bytes must match the SHA-256 digest of that original
+`<package>.wasm`. Keep the original or its digest separate from any files
+you transfer to a signer.
+
+Save each signature beside its message as `<package>.sig`. Run `finish`
+in the same workspace. It refuses missing or extra `.wasm` files, attaches
+each signature and runs `argone-sign check` on the result. Only the signed
+`.wasm` files go into the output directory. The tool builds `argone-sign`
+in the dev profile so it can use a test key.
+
+### Try a test key
+
+Use OpenSSL and `wasm-tools`. For an Ed25519 public key, the last 32 bytes of
+the DER encoding are the raw key. Keep the throwaway private key inside
+the temporary directory.
+
+```bash
+(
+  umask 077
+  openssl genpkey -algorithm ed25519 -out "$D/test.pem"
+)
 openssl pkey -in "$D/test.pem" -pubout -outform DER |
   tail -c 32 | od -An -v -tx1 | tr -d ' \n' > "$D/test.hex"
-cargo run --locked -p argone-policy --bin argone-sign -- \
-  message "$W" "$D/message.bin"
-openssl pkeyutl -sign -rawin -inkey "$D/test.pem" \
-  -in "$D/message.bin" -out "$D/signature.bin"
-cargo run --locked -p argone-policy --bin argone-sign -- \
-  attach "$W" "$D/test.hex" "$D/signature.bin" "$D/signed.wasm"
-wasm-tools validate --features all "$D/signed.wasm"
+for message in "$D"/unsigned/*.message
+do
+  openssl pkeyutl -sign -rawin -inkey "$D/test.pem" \
+    -in "$message" -out "${message%.message}.sig"
+done
+ARGONE_TEST_PUBLIC_KEY="$(cat "$D/test.hex")" \
+  python3 -I -B tools/package_modules.py finish "$D/unsigned" "$D/test.hex" "$D/signed"
+for module in "$D"/signed/*.wasm
+do
+  wasm-tools validate --features all "$module"
+done
 ```
 
 To trust this test key alone, build in the same shell.
@@ -71,6 +107,28 @@ Pass `Signer::Argone` directly to tests of host policy. For an end-to-end
 test that needs a signed component, use a separate CI step to build with
 the test key. Keep the test key out of the release list.
 
+### Sign with AWS KMS
+
+**The KMS commands have not run yet.** Set `KEY` to the release key alias.
+Leave `ARGONE_TEST_PUBLIC_KEY` unset so `check` uses the release keys.
+Until the list contains the release public key, `finish` will refuse the
+result. The AWS CLI returns a Base64-encoded
+[DER public key](https://docs.aws.amazon.com/cli/latest/reference/kms/get-public-key.html)
+and a Base64-encoded [signature](https://docs.aws.amazon.com/cli/latest/reference/kms/sign.html).
+
+```bash
+unset ARGONE_TEST_PUBLIC_KEY
+aws kms get-public-key --key-id "$KEY" --query PublicKey --output text |
+  base64 --decode | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > "$D/release.hex"
+for message in "$D"/unsigned/*.message
+do
+  aws kms sign --key-id "$KEY" --message "fileb://$message" \
+    --message-type RAW --signing-algorithm ED25519_SHA_512 \
+    --query Signature --output text | base64 --decode > "${message%.message}.sig"
+done
+python3 -I -B tools/package_modules.py finish "$D/unsigned" "$D/release.hex" "$D/signed"
+```
+
 ## Release key and offline spare
 
 Packaging (#35) will create both keys and add their public halves to
@@ -87,27 +145,11 @@ Use [`ED25519_SHA_512` with message type `RAW`](https://docs.aws.amazon.com/kms/
 Send the 56-byte message directly. The prehashed variant
 `ED25519_PH_SHA_512` produces a different signature that `attach` rejects.
 
-**The KMS commands have not run yet.** Packaging will test them. Set `KEY`
-to the release key alias. Use the module path `W` and directory `D` from
-the message step above. The AWS CLI returns a Base64-encoded
-[DER public key](https://docs.aws.amazon.com/cli/latest/reference/kms/get-public-key.html)
-and a Base64-encoded [signature](https://docs.aws.amazon.com/cli/latest/reference/kms/sign.html).
-
-```bash
-set -e -o pipefail
-aws kms get-public-key --key-id "$KEY" --query PublicKey --output text |
-  base64 --decode | tail -c 32 | od -An -v -tx1 | tr -d ' \n' > "$D/release.hex"
-aws kms sign --key-id "$KEY" --message "fileb://$D/message.bin" \
-  --message-type RAW --signing-algorithm ED25519_SHA_512 \
-  --query Signature --output text | base64 --decode > "$D/release.sig"
-cargo run --locked -p argone-policy --bin argone-sign -- \
-  attach "$W" "$D/release.hex" "$D/release.sig" "$D/release.wasm"
-```
-
 Generate and use the spare on an offline computer. Keep two copies on
-encrypted USB drives in different places. Carry `message.bin` to the
-offline computer, sign it there and bring back `signature.bin`. Run
-`attach` with the spare's public key.
+encrypted USB drives in different places. Carry each `<package>.message`
+to the offline computer, check it against the original module's digest
+and sign it there. Bring back each `<package>.sig` and run `finish` with
+the spare's public key and `ARGONE_TEST_PUBLIC_KEY` unset.
 
 ## Replace or revoke a key
 
