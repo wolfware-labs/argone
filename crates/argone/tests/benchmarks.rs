@@ -127,15 +127,20 @@ fn refuses_incomplete_records() {
         let err = render(&line.repeat(4)).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{line:?}");
     }
-    for records in [
-        timing.repeat(3),
-        memory.repeat(5),
-        timing.repeat(3) + memory,
-        timing.repeat(3) + "v1\ttiming\top\t2\t5\n",
-        timing.repeat(4) + "\n",
+    let four_rounds = "expected four rounds for op";
+    for (records, message) in [
+        (timing.repeat(3), four_rounds),
+        (memory.repeat(5), four_rounds),
+        (timing.repeat(3) + memory, four_rounds),
+        (
+            timing.repeat(3) + "v1\ttiming\top\t2\t5\n",
+            "count changed for op",
+        ),
+        (timing.repeat(4) + "\n", "invalid record on line 5"),
     ] {
         let err = render(&records).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData, "{records:?}");
+        assert_eq!(err.to_string(), message, "{records:?}");
     }
 }
 
