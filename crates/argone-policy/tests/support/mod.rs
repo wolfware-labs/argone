@@ -1,3 +1,5 @@
+//! Give each test a fresh directory of its own.
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
