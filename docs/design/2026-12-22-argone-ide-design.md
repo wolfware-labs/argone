@@ -215,7 +215,8 @@ it has changed. Its module declares the file types the view opens in its manifes
 The core supplies the file type so `files` can propose a view. You can change that choice in the core's
 file dialog before the view gets access. How to rank matching views is open.
 
-The core's file service keeps the path. It gives `files` and the chosen view a handle to the open
+Whether you open a document from the project or the file dialog, the core resolves its path once
+and keeps the resolved path. It gives `files` and the chosen view a handle to the open
 document, the file name and type, and notices of changes on disk. The core does every read and write
 under the [access rules](#access-rules). It transfers content directly between the file and the view.
 The `files` module directs the transfer through the handle without receiving the bytes.
@@ -455,7 +456,9 @@ the module that published it, so a subscriber always sees whose event it receive
 declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
 on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
 gains access it lacks. After the original request passes its checks, `files` announces that the document
-opened, changed, was saved or closed. That chain begins with `files`. Its change event carries no text.
+opened, changed, was saved or closed. After a rename or move, `files` tells subscribers with read
+access that the path changed so they can look up the new project path. Each of these chains begins
+with `files`. Its change event carries no text.
 Before starting or notifying a subscriber for any document event, the core checks that subscriber
 against the document owner, even for an event without content. A missing owner or missing read access
 prevents delivery. The editor publishes text edits through its own contract, with the same checks, so
