@@ -19,6 +19,43 @@ fn direct_call_carries_its_caller() -> Result<()> {
 }
 
 #[test]
+fn unavailable_receiver_fails_the_call() -> Result<()> {
+    for receiver in ["missing", "terminal"] {
+        let core = Core::new(GUEST, &["terminal"])?;
+        assert_eq!(core.use_view("terminal", receiver, Task::Read)?, Err(()));
+        let reads = core.reads();
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0].modules(), ["terminal"]);
+        assert_eq!(core.handles("terminal"), Some(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_receiver_leaves_its_caller_running() -> Result<()> {
+    let core = Core::new(GUEST, &["terminal", "git"])?;
+    for _ in 0..1_023 {
+        assert_eq!(core.use_view("terminal", "git", Task::Keep)?, Ok(()));
+    }
+    assert_eq!(core.handles("git"), Some(1_023));
+
+    assert_eq!(core.use_view("terminal", "git", Task::Claim)?, Err(()));
+    assert_eq!(core.handles("git"), None);
+    assert_eq!(core.handles("terminal"), Some(0));
+    let reads = core.reads();
+    assert_eq!(reads.len(), 1_024);
+    for chain in reads {
+        assert_eq!(chain.modules(), ["terminal"]);
+    }
+
+    assert_eq!(core.use_view("terminal", "git", Task::Read)?, Err(()));
+    let reads = core.reads();
+    assert_eq!(reads.len(), 1_025);
+    assert_eq!(reads[1_024].modules(), ["terminal"]);
+    Ok(())
+}
+
+#[test]
 fn deferred_work_keeps_each_caller() -> Result<()> {
     let core = Core::new(GUEST, &["terminal", "history", "git"])?;
     for id in ["terminal", "history"] {
@@ -90,6 +127,49 @@ fn refuses_a_handle_of_another_module() -> Result<()> {
     assert_eq!(after[2].modules(), ["terminal", "git"]);
     assert_eq!(after[3].modules(), ["git"]);
     assert_eq!(core.handles("git"), Some(0));
+    Ok(())
+}
+
+#[test]
+fn same_number_names_each_modules_own_chain() -> Result<()> {
+    let core = Core::new(GUEST, &["terminal", "git", "history"])?;
+    assert_eq!(core.use_view("terminal", "git", Task::Keep)?, Ok(()));
+    assert_eq!(core.use_view("git", "history", Task::Keep)?, Ok(()));
+    let number = core.kept("git")?;
+    assert_eq!(number, core.kept("history")?);
+
+    core.forge("git", number)?;
+    core.forge("history", number)?;
+    let reads = core.reads();
+    assert_eq!(reads.len(), 4);
+    assert_eq!(reads[0].modules(), ["terminal"]);
+    assert_eq!(reads[1].modules(), ["git"]);
+    assert_eq!(reads[2].modules(), ["terminal", "git"]);
+    assert_eq!(reads[3].modules(), ["git", "history"]);
+    Ok(())
+}
+
+/// Once Wasmtime reuses the slot, the number names another handle.
+#[test]
+fn refuses_a_dropped_handle() -> Result<()> {
+    let core = Core::new(GUEST, &["terminal", "git"])?;
+    assert_eq!(core.use_view("terminal", "git", Task::Keep)?, Ok(()));
+    let number = core.kept("git")?;
+    core.fire_timer("git")?;
+    assert_eq!(core.handles("git"), Some(0));
+    let before = core.reads();
+    assert_eq!(before.len(), 3);
+    assert_eq!(before[0].modules(), ["terminal"]);
+    assert_eq!(before[1].modules(), ["terminal", "git"]);
+    assert_eq!(before[2].modules(), ["git"]);
+
+    let error = core.forge("git", number).unwrap_err();
+    assert_eq!(
+        error.root_cause().to_string(),
+        format!("unknown handle index {number}")
+    );
+    assert_eq!(core.reads(), before);
+    assert_eq!(core.handles("git"), None);
     Ok(())
 }
 
