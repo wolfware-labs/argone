@@ -1,0 +1,48 @@
+v1	timing	wasm.ping	100000	129984612
+v1	timing	wasm.stream.65536	256	3432119
+v1	timing	wasm.text.1024	10000	13910514
+v1	timing	wasm.text.1048576	128	5220157
+v1	timing	wasm.text.10000000	16	6455618
+v1	timing	wasm.start.compile	4	4170487201
+v1	timing	wasm.start.first	8	4911042
+v1	timing	wasm.start.load	64	10422222
+v1	timing	wasm.start.instantiate	64	1682792
+v1	memory	wasm.start.empty	6873088	4913152	577536	4335616	0
+v1	memory	wasm.start.one	9764864	7804928	692224	7112704	0
+v1	memory	wasm.start.eight	29925376	27965440	2215936	25749504	0
+v1	timing	wasm.ping	100000	121298933
+v1	timing	wasm.stream.65536	256	3452708
+v1	timing	wasm.text.1024	10000	14757638
+v1	timing	wasm.text.1048576	128	5046463
+v1	timing	wasm.text.10000000	16	6680094
+v1	timing	wasm.start.compile	4	3866589120
+v1	timing	wasm.start.first	8	4944244
+v1	timing	wasm.start.load	64	10143073
+v1	timing	wasm.start.instantiate	64	1737539
+v1	memory	wasm.start.empty	7073792	5113856	581632	4532224	0
+v1	memory	wasm.start.one	9883648	7923712	696320	7227392	0
+v1	memory	wasm.start.eight	30044160	28084224	2220032	25864192	0
+v1	timing	wasm.ping	100000	121716705
+v1	timing	wasm.stream.65536	256	3360075
+v1	timing	wasm.text.1024	10000	13403329
+v1	timing	wasm.text.1048576	128	5567746
+v1	timing	wasm.text.10000000	16	7546518
+v1	timing	wasm.start.compile	4	3926871380
+v1	timing	wasm.start.first	8	6064271
+v1	timing	wasm.start.load	64	11925055
+v1	timing	wasm.start.instantiate	64	2062199
+v1	memory	wasm.start.empty	7045120	5085184	581632	4503552	0
+v1	memory	wasm.start.one	9871360	7911424	696320	7215104	0
+v1	memory	wasm.start.eight	30031872	28071936	2220032	25851904	0
+v1	timing	wasm.ping	100000	200030950
+v1	timing	wasm.stream.65536	256	4377836
+v1	timing	wasm.text.1024	10000	22279979
+v1	timing	wasm.text.1048576	128	5403253
+v1	timing	wasm.text.10000000	16	7366656
+v1	timing	wasm.start.compile	4	3954880707
+v1	timing	wasm.start.first	8	4997244
+v1	timing	wasm.start.load	64	10206734
+v1	timing	wasm.start.instantiate	64	1833354
+v1	memory	wasm.start.empty	7045120	5075968	581632	4494336	0
+v1	memory	wasm.start.one	9871360	7902208	696320	7205888	0
+v1	memory	wasm.start.eight	30031872	28062720	2220032	25842688	0

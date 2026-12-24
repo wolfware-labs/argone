@@ -1,6 +1,8 @@
 //! Check the benchmark records, timing loop and memory samples.
 
+use std::fs;
 use std::io::ErrorKind;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -13,6 +15,35 @@ mod results;
 
 use memory::{Memory, parse_rollup, snapshot};
 use results::render;
+
+#[test]
+fn published_tables_match_records() {
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs")];
+    let mut found = false;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "tsv") {
+                let records = fs::read_to_string(&path).unwrap();
+                let expected =
+                    render(&records).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                let tables = path.with_extension("results.md");
+                let published = fs::read_to_string(&tables)
+                    .unwrap_or_else(|e| panic!("{}: {e}", tables.display()));
+                assert!(
+                    published.lines().eq(expected.lines()),
+                    "regenerate {}",
+                    tables.display()
+                );
+                found = true;
+            }
+        }
+    }
+    assert!(found, "no benchmark records under docs/");
+}
 
 #[test]
 fn renders_records() {
