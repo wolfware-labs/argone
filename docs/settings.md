@@ -65,7 +65,7 @@ changes, including removals.
 
 A hand edit can race with this sequence if the editor ignores the lock.
 One of the edits may be lost. Updating a store through a symbolic link
-replaces the link with a regular file.
+replaces the link with a regular file. Updates on ReFS are untested.
 
 ### Checking for changes
 
