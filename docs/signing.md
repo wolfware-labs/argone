@@ -64,6 +64,13 @@ each signature and runs `argone-sign check` on the result. Only the signed
 `.wasm` files go into the output directory. The tool builds `argone-sign`
 in the dev profile so it can use a test key.
 
+Run the packaging tests from the workspace root on Linux with OpenSSL
+installed.
+
+```sh
+python3 -I -B tools/test_package_modules.py
+```
+
 ### Try a test key
 
 Use OpenSSL and `wasm-tools`. For an Ed25519 public key, the last 32 bytes of
