@@ -135,14 +135,7 @@ fn refuses_a_folder_others_can_open() -> io::Result<()> {
     let folder = path.parent().unwrap();
     fs::write(&path, "k = 1")?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    for (mode, remedy) in [
-        (0o740, "chmod 700"),
-        (0o710, "chmod 700"),
-        (0o704, "chmod 700"),
-        (0o701, "chmod 700"),
-        (0o720, "move it away"),
-        (0o702, "move it away"),
-    ] {
+    for mode in [0o740, 0o710, 0o704, 0o701, 0o720, 0o702] {
         let mut store = Store::new(path.clone());
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         assert!(store.refresh()?);
@@ -151,10 +144,12 @@ fn refuses_a_folder_others_can_open() -> io::Result<()> {
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
         let message = error.to_string();
         assert!(message.starts_with(&format!("{}: ", folder.display())));
-        assert!(message.contains(remedy), "{mode:o}: {message}");
-        if remedy == "move it away" {
-            assert!(!message.contains("chmod"));
-        }
+        assert!(
+            message.contains("only you may open this folder"),
+            "{mode:o}: {message}"
+        );
+        assert!(message.contains("move it away"), "{mode:o}: {message}");
+        assert!(!message.contains("chmod"), "{mode:o}: {message}");
         assert!(!path.with_added_extension("lock").try_exists()?);
         assert_eq!(store.document()["k"].as_integer(), Some(1));
         assert_eq!(
@@ -176,8 +171,12 @@ fn refuses_a_folder_of_another_user() {
     let mut store = Store::new(PathBuf::from("/settings.toml"));
     let error = store.refresh().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-    assert!(error.to_string().contains('/'));
-    assert!(error.to_string().contains("you must own the folder"));
+    let message = error.to_string();
+    assert!(message.contains('/'));
+    assert!(message.contains("you must own the folder"));
+    let restart = message.find("start it without sudo").unwrap();
+    let move_folder = message.find("move it away").unwrap();
+    assert!(restart < move_folder, "{message}");
 }
 
 #[test]

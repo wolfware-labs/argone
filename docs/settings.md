@@ -61,14 +61,16 @@ and keeps its own copy. Read and update stores off the UI thread.
 
 Use an absolute path under your home folder. On Linux and macOS, you
 must own the store folder and only you may open it. Argone creates
-missing folders with mode `0700`. If Argone refuses an existing folder,
-the remedy depends on who had access.
+missing folders with mode `0700`.
 
-- If others could only read or enter the folder, run `chmod 700` on it.
-- If someone else owns the folder or could write to it, move it away.
-  Let Argone create a new folder and copy back only files you have
-  checked. Changing permissions leaves any files they put there in place.
-  Anyone who already opened a file for writing can still write to it.
+If Argone refuses an existing folder and you started Argone with
+`sudo`, start it without `sudo`. Otherwise, move the refused folder
+away, let Argone create a new one and copy back only files you have
+checked.
+
+Restricting access to the folder is not enough. Changing permissions
+leaves any files others put there in place. Anyone who already opened
+a file for writing can still write to it.
 
 On Linux and macOS, if the folder is a symbolic link, Argone checks
 the target folder. If the store file is a link, Argone reads through

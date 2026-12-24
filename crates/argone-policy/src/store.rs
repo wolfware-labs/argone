@@ -37,24 +37,16 @@ pub struct Store {
 fn check_folder(folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(folder)?;
     let reason = if metadata.uid() != geteuid().as_raw() {
-        "you must own the folder"
-    } else if metadata.mode() & 0o022 != 0 {
-        "others could change the files in this folder"
+        "you must own the folder; if you started Argone with sudo, start it without sudo, otherwise"
     } else if metadata.mode() & 0o077 != 0 {
-        return Err(Error::new(
-            ErrorKind::PermissionDenied,
-            format!(
-                "{}: only you may open the folder (chmod 700)",
-                folder.display()
-            ),
-        ));
+        "only you may open this folder;"
     } else {
         return Ok(());
     };
     Err(Error::new(
         ErrorKind::PermissionDenied,
         format!(
-            "{}: {reason}; move it away, let Argone create a new one and copy back only files you have checked",
+            "{}: {reason} move it away, let Argone create a new one and copy back only files you have checked",
             folder.display()
         ),
     ))
