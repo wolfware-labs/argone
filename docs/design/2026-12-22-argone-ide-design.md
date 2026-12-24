@@ -182,6 +182,8 @@ core. Every WASM call runs off the UI thread with time and memory limits; a modu
 stopped and reported, and the IDE carries on. The computing limit applies during the
 [lifecycle hook](#lifecycle-hook) too. The interface is version 0.x in the MVP and may change.
 
+### Host services and manifests
+
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
 terminals (PTY), network, private storage for each module, and read-only access to toolchain and
 dependency sources (a separate read grant over roots the core chooses: registry sources, Git checkouts and
@@ -305,6 +307,8 @@ Only the core opens the file dialog. The same prompt rules apply. It names any r
 the proposed view and their publishers, says when a publisher is unknown and lets you change the
 view before confirming. See [Access rules](#access-rules).
 
+### Project trust and settings
+
 **Project trust.** A project is opened untrusted until the user says otherwise. Trust and project grants belong to
 the folder's path and its filesystem identity (device, file number and creation time; where the system gives no creation time, Argone asks again each time
 it opens the project), so a folder deleted and recreated, or swapped for another,
@@ -324,6 +328,8 @@ services, so a module cannot skip it.
 such as indentation. Trusted or not, it can never set trust, grant a capability, approve a program, install a
 module, or set a program, its arguments, its environment or a network host. Program flags for one project go in
 your run configurations, which Argone keeps outside the project.
+
+### Module identity and capabilities
 
 **Module identity.** Argone's own WASM modules are signed. The editor is part of the program, which has its own
 signature or attestation. The ids of all of them are reserved.
@@ -359,24 +365,37 @@ them to every module.
 The core owns document paths. A document handle identifies one open document in one window.
 It is separate from the caller chain handle on a request.
 
+The table lists every right. The linked sections give the conditions for each one.
+
 | Who | What it covers | How granted | When it ends |
 |---|---|---|---|
-| A plugin | The capabilities you grant it | You approve its request | Withdrawal, removal or a change of identity |
-| Argone's WASM modules, including `files` | The capabilities in the manifest | Argone's signature | When the signed declaration no longer applies |
-| The core and Argone's editor | Built-in access. The editor follows the limits below on outside picks and stores. | Part of the program | No module grant to expire |
-| A module with a project grant | Only files under the project root with symbolic links resolved. Project search returns a module only what its read grant covers. The same limit applies to lookups between open documents and project paths. | Separate read and write grants. Writing to `.git` or `.argone` is a grant of its own. | Withdrawal or a change of module or project identity |
-| Each participant in a message about file content | Read to receive or pass on content, write to change it | Built-in access or a grant covering the file. Writing files is shown as **full access** because settings and build files can name code that runs later. | With the underlying access |
-| `files` and the chosen view | One document handle. The `files` module directs only operations the view may perform. | The core issues the handle on open. It adds no rights for a project file. | Closing the document invalidates the handle and leaves project grants in place. |
-| Only `files` and the chosen view for a file picked outside the project | One file in this window. No module gets its path. | You choose the file in the core's dialog. The handle itself is the grant. | Immediately on close or withdrawal |
-| Argone's editor when chosen for that file | Read and write | You choose the editor | With the outside pick |
-| A plugin view when chosen for that file | Read on open, write if approved | You choose the plugin. Writing requires a separate yes for that plugin, shown as **full access**. | With the outside pick or on removal |
-| The creator of a private draft | Every participant in a message carrying the draft must be that module. | Creation | When the file becomes the owner |
-| A module | Its own storage. It can read settings its manifest declares and those another module or the core marks as readable by others. | Only through the core's storage and settings services. It can change only its own settings in your layer, never one that names a program, its arguments, its environment or a network host. | When the module identity or applicable declaration no longer matches |
-| Your account alone | Local history, including its index and temporary copies | The core keeps them private. Reading an earlier version requires the read right on its file. | When the copies are deleted |
+| [A plugin](#module-identity-and-capabilities) | The capabilities you grant it | You [approve](#trust-and-safety) its [request](#requests-and-caller-chains) | [Withdrawal](#withdrawal-and-removal), removal or a change of identity |
+| Argone's WASM modules, including `files` | The [capabilities](#requests-and-caller-chains) in the [manifest](#host-services-and-manifests) | [Argone's signature](#module-identity-and-capabilities) | When the signed declaration no longer applies |
+| The core and Argone's editor | [Built-in access](#module-identity-and-capabilities). The editor follows the limits below on outside picks and stores. | Part of the program | No module grant to expire |
+| A module with a [project grant](#project-trust-and-settings) | Only files under the project root with symbolic links resolved. Project search returns a module only what its read grant covers. The same limit applies to lookups between open documents and project paths. | Separate read and write grants. Writing to `.git` or `.argone` is a grant of its own. | [Withdrawal](#withdrawal-and-removal) or a change of module or project identity |
+| Each [participant](#requests-and-caller-chains) in a message about [file content](#events-and-content) | Read to receive or pass on content, write to change it | Built-in access or a grant covering the file. Writing files is shown as **full access** because settings and build files can name code that runs later. | With the underlying access |
+| [`files`](#files-and-views) and the chosen view | One document handle. The `files` module directs only operations the view may perform. | The core issues the handle on open. It adds no rights for a project file. | Closing the document invalidates the handle and leaves project grants in place. |
+| Only `files` and the chosen view for a file picked outside the project | One file in this window. No module gets its path. | You choose the file in the [core's dialog](#trust-and-safety). The handle itself is the grant. | Immediately on close or [withdrawal](#withdrawal-and-removal) |
+| Argone's editor when chosen for that file | Read and write | You [choose the editor](#trust-and-safety) | With the outside pick |
+| A plugin view when chosen for that file | Read on open, write if approved | You [choose the plugin](#trust-and-safety). Writing requires a separate yes for that plugin, shown as **full access**. | With the outside pick or on [removal](#withdrawal-and-removal) |
+| The creator of a [private draft](#events-and-content) | Every participant in a message carrying the draft must be that module. | Creation | When the file becomes the owner |
+| A module | Read [toolchain and dependency sources](#host-services-and-manifests) | Separate read grant for roots the core chooses | When the grant no longer covers the root |
+| A module | [Watch files](#host-services-and-manifests) for changes | Declared and granted capability | When the watch stops or [access ends](#withdrawal-and-removal) |
+| A module | Start a [process](#module-identity-and-capabilities) with full account access | Process capability and program approval. [Project trust](#project-trust-and-settings) unless you start a clone. | On loss of capability, trust or approval |
+| A module | Open a [shell terminal](#host-services-and-manifests) with full account access | Terminal capability, [project trust](#project-trust-and-settings) and [program approval](#module-identity-and-capabilities) | On loss of capability, trust or approval |
+| The requesting module | Run one [approved program](#module-identity-and-capabilities) | You approve its resolved path and hash | On [withdrawal](#withdrawal-and-removal) or a change of identity, path or hash |
+| You | [Clone with approved Git](#project-trust-and-settings) without project trust | You start the clone | When the clone ends or approval lapses |
+| A module | [Network access](#module-identity-and-capabilities) to named hosts | Declared and granted capability for those hosts | When the grant no longer covers the host |
+| A workbench or project | Set values in its [settings layer](#workbenches) | Allowed layers only, with [project limits](#project-trust-and-settings) and [approval](#module-identity-and-capabilities) where required | When the layer or permission no longer applies |
+| A module | Fill in a [run configuration](#workbenches) | The core provides the form and saves only after you confirm. | When the form closes |
+| A module | Its [own storage](#host-services-and-manifests). It can read [settings its manifest declares](#workbenches) and those another module or the core marks as readable by others. | Only through the core's [storage and settings services](#requests-and-caller-chains). It can change only its own settings in your layer, never one that names a program, its arguments, its environment or a network host. | When the module identity or applicable declaration no longer matches |
+| Your account alone | [Local history](#files-and-views), including its index and temporary copies | The core keeps them private. Reading an [earlier version](#events-and-content) requires the read right on its file. | When the copies are deleted |
 | No file grant, pick or document handle | Argone's [stores](#workbenches) and their current files, even through links | Never granted | Always excluded |
 
 Starting a process also needs an approved program and a trusted project, whoever asks; only a clone
 that you start needs no trusted project ("Project trust").
+
+#### Requests and caller chains
 
 **Who is asking.** A service call, a command, an event subscription and an event publication are requests. Each
 carries a caller chain handle that the core issued to the module making it. The handle stands for a chain the core has
@@ -409,6 +428,8 @@ against that module alone. The rules on declarations and content still apply to
 what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own
 choice: the core cannot tell when a module repeats what it has read.
 
+#### Events and content
+
 **Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
 the module that published it, so a subscriber always sees whose event it received. The core checks an event's
 declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
@@ -432,6 +453,8 @@ those names its file or document in a part the core defines and reads. The core 
 involved, the sender, the receiver and each module in the chain, against the owner using the table above.
 
 The core refuses the message when any module fails this check, or when content names no owner.
+
+#### Withdrawal and removal
 
 **Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
 applies it. A [lifecycle request](#lifecycle-hook) gives no extra access and never delays withdrawal.
