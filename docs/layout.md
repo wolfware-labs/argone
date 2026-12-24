@@ -38,7 +38,7 @@ it, and the workspace build only checks that it compiles.
 The shell will provide plain tabs for any module and ask about unsaved
 work through one [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 The planned [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
-in `features/files` will choose a view, direct opening and saving and
+in `features/files` will propose a view, direct opening and saving and
 keep local history. The core's file service checks grants and transfers
 content between the file and the view. The text editor is one such view.
 

@@ -212,17 +212,21 @@ autosave after a pause in typing and notices changes on disk. Local history star
 `files` owns a separate `wit/` package for its contract. Any view can implement the document view service
 in that contract. The view opens content, supplies the current content for saving and reports whether
 it has changed. Its module declares the file types the view opens in its manifest.
-`files` picks a view by type. How to choose between two views for the same type is open.
+The `files` module proposes a view by type. You can change that choice in the core's file dialog before
+the view gets access. How to rank matching views is open.
 
 The core's file service holds a handle to the content and moves it between the file and the view under the
 [access rules](#access-rules). The handle lets `files` direct the transfer without receiving the bytes.
-Each use requires the grants for that operation. The service replaces a file atomically
-and writes each history version the same way, under a new name. A failed save leaves the work marked as
-changed. The [shared store rule](#workbenches) applies to the history index. The service never copies a file
-over 10 MB whole to a module. A view can work on parts of it.
+Each use requires the grants for that operation. On Linux, macOS and Windows the service replaces a
+file atomically and keeps its original permissions. Even while writing, it never gives anyone more
+access to the replacement than to the original. It writes each history version atomically under a new
+name. Only your account can read local history, including its index and any temporary copies.
+If the service cannot meet these rules, it refuses the write. A failed save leaves the work marked as
+changed. The [shared store rule](#workbenches) applies to the history index. The service never copies
+a file over 10 MB whole to a module. A view can work on parts of it.
 
 For example, a spreadsheet plugin can declare a file type and fill a tab without the text editor. When you
-open a sheet, `files` picks that view. After you edit a cell the view reports a change. On save, `files`
+open a sheet, you confirm that view. After you edit a cell the view reports a change. On save, `files`
 asks the service to write the current sheet and keep a history version. If you switch workbenches after
 another edit, `files` tries to save it while the view is still running. If the save fails, you see the
 sheet's name and can cancel the switch.
@@ -236,20 +240,28 @@ version alone. The core starts no module just to ask. It pauses input to views, 
 to each other and asks them whether they are ready.
 
 Each module saves what it can and replies ready or lists the names of the items still unsaved.
-`files` answers for documents with a path, even when only their view is stopping. The creator answers for
-items without a path, such as a commit message. Each item appears once. When you close a single tab,
-the core asks only that tab's module and uses the same dialog as for a window close. For a document with
-a path, the tab's module gets the answer from `files`.
+While `files` is running, it answers for documents with a path, even when only their view is stopping.
+If `files` is not running, each view's module lists its changed documents with paths instead. When
+`files` restarts, it asks each open view which documents it holds and which have changed. The creator
+answers for items without a path, such as a commit message. Each item appears once.
 
-If work changes after a reply, the module tells the core and the core asks again before acting.
-When `files` restarts, it asks each open view which documents it holds and which have changed.
+When you close one tab, the core asks only that tab's module and uses the same dialog as for a window
+close. For a document with a path, the tab's module gets the answer from `files` if it is running.
+Otherwise the tab's module reports unsaved changes itself.
+
+If work changes after a reply, the module tells the core and the core asks again. The core limits the
+number of repeat rounds for the entire action. #28 sets and tests that limit. At the limit the core
+treats any module whose work still changes as unresponsive. Your choice to cancel or continue is final.
+No later change or reply starts another round for that action.
 
 The core stops nothing until it has all the replies or reports of failure and any decision from you.
-If everyone is ready, it proceeds. Otherwise it shows one dialog listing unsaved items by module and naming
-any module that crashed, took too long or gave an unreadable answer. It treats all three as unresponsive.
-A module that times out during the hook, even during a save, keeps running.
-You can keep waiting for a slow module, cancel, or continue
-and lose unsaved work. Only that last choice lets the core stop an unresponsive module. Cancel leaves the
+It proceeds without asking you only if everyone is ready and no module is unresponsive. Otherwise
+it shows one dialog listing unsaved items by module and naming any module that crashed, took too
+long, gave an unreadable answer or kept changing work at the limit.
+That includes a module that crashed earlier and has not restarted. The core treats these modules as
+unresponsive. A module that times out during the hook, even during a save, keeps running.
+You can keep waiting for a slow answer, cancel, or continue and lose unsaved work.
+Only that last choice lets the core stop an unresponsive module. Cancel leaves the
 current window, tabs and workbench in place and tells the modules to resume. It does not undo completed saves.
 
 The core shows tab titles and item names as one line of plain text. It shortens long names and titles and
@@ -312,9 +324,9 @@ in all, counted while reading. Import reads the archive without extracting it. A
 interface version, capabilities and publisher come from the manifest and signature inside its WASM file, and
 an id or version that differs from the TOML document refuses the file. The core names the files it stores.
 
-**Per-project state** that is yours (the chosen workbench, trust, grants, run configurations) is kept by the
-core outside the project. A trusted project's `.argone/` can suggest a workbench by its id, which you accept
-or not; one you do not have goes through the normal import.
+**Per-project state** that is yours (the chosen workbench, trust, stored grants, run configurations) is kept by
+the core outside the project. A trusted project's `.argone/` can suggest a workbench by its id, which you accept
+or not. One you do not have goes through the normal import.
 
 **Stores that windows share.** Each window is its own process, so every store kept outside the project follows
 one rule: your layers, imported workbenches, the workbench chosen for each project, trust, grants, approvals,
@@ -327,13 +339,15 @@ window is using.
 
 ## Trust and safety
 
-**Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
-module view, and no module can cover or restyle them. Permission and program approval prompts name the asking module and its publisher, or say the publisher is
-unknown; trust and import prompts name the project or the workbench. Only direct user
-input answers a prompt. No module can invoke a command that changes trust, grants, approvals or installed
-modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
+**Prompts.** Only the core draws the trust, permission, program approval and import prompts. Only the
+core opens the file dialog, which can use the system picker. All stay above module views. No module
+can cover, restyle or answer them. Only direct user input counts. Permission and program approval
+prompts and the file dialog name any module that asked and its publisher, or say the publisher is
+unknown. Trust and import prompts name the project or workbench. A module cannot invoke a command
+that changes trust, grants, approvals or installed modules. A plugin's view in the main area shows
+the plugin's name in a frame the core draws.
 
-**Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
+**Project trust.** A project opens untrusted until you say otherwise. Trust and project grants belong to
 the folder's path and its filesystem identity (device, file number and creation time; where the system gives no creation time, Argone asks again each time
 it opens the project), so a folder deleted and recreated, or swapped for another,
 asks again. A project you create in
@@ -371,9 +385,9 @@ publisher changes.
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
 - **Reading and writing files** are separate grants. Project grants cover only paths under the project root
-  with symlinks resolved. The [access rules](#access-rules) cover picking a single file outside it. Writing
-  project files is shown as full access too, because build files and settings in a trusted project name code
-  that later runs. Writing to `.git` or `.argone` is a grant of its own.
+  with symlinks resolved. The [access rules](#access-rules) cover picking a single file outside it.
+  Writing files is shown as full access too, because settings and build files can name code that runs
+  later. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
 
 Importing a workbench shows what it would install and run, with every setting and run configuration template
@@ -387,8 +401,9 @@ a trusted key.
 These rules say what a module may do, on its own and through another module, and what it may see. The core applies
 them to every module.
 
-**Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
-their signature. The core and the editor are part of the program and pass every access check. Starting a process
+**Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares,
+by their signature. The core and editor are part of the program and need no module grants. The limits
+on picked files and Argone's stores still apply when the editor is the view. Starting a process
 also needs an approved program and a trusted project, whoever asks; only a clone that you start needs no trusted
 project ("Project trust").
 
@@ -430,22 +445,20 @@ declaration against the chain that publishes it and against the chain that subsc
 on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
 gains access it lacks. After the original request passes its checks, `files` announces that the document
 opened, changed, was saved or closed. That chain begins with `files`. Its change event carries no text.
-The editor publishes text edits separately through its own contract, so a language client can follow the
-changes. The core still checks each subscriber against the content owner before delivering content.
+Before starting or notifying a subscriber for any document event, the core checks that subscriber
+against the document owner, even for an event without content. A path counts as data belonging to that
+owner. A missing owner or missing read access prevents delivery. The editor publishes text edits
+separately through its own contract, with the same checks, so a language client can follow the changes.
 
-**Content.** Content is what a file or a document holds, whole or in part. Every piece of content in a message has
-an owner that the core records: a file, or the module that created the document. A message is a request, its
-answer, an event or one item of a stream. A new document without a path belongs to the module that
-created it. For example, a commit message belongs to the Git module even in an embedded editor. Only its
-creator answers for it during the hook.
+**Content.** Content includes a file's path and what a file or a document holds, whole or in part.
+The core records an owner for each piece of content in a message, either a file or the module that
+created the document. A message is a request, its answer, an event or one item of a stream. A new
+document without a path belongs to the module that created it. For example, a commit message belongs
+to the Git module even in an embedded editor. Only its creator answers for it during the hook.
 
-On Linux, macOS and Windows, you can open or save a file outside the project by picking it in a dialog
-the core draws. Only `files` and the chosen view gain access to that one file. Neither gains access to
-its folder or neighboring files. No other module gains access through your choice.
-
-For the first save of a new document, you pick a path in the same dialog. The same rule applies
-outside the project. Once the core checks the path and the required grants, the file becomes the
-content owner. Only then can `files` direct the save. An earlier version of a file counts as that file.
+For a first save, pick a path in the core's file dialog. Once the core checks the path and the
+required grants, the file becomes the content owner. Only then can `files` direct the save.
+An earlier version of a file counts as that file.
 
 Each contract and host service says which parts of its messages are content. Each such part names its file
 or document in a field the core defines and reads. The core checks the sender, the receiver and every
@@ -458,9 +471,32 @@ module in the chain against the owner.
 
 The core refuses the message when any module fails this check, or when content names no owner.
 
-**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
-applies it. Before each check that relies on one of these, a window looks whether the store has changed and
-rereads it if so; when it cannot read the store, it refuses. So every check made after the store is replaced
+**Picking a file.** On Linux, macOS and Windows the core opens a dialog to pick a file for opening
+or saving, including a first save. The picker returns the path without writing. Before you confirm,
+the core resolves links and shows the resolved path if it differs. For a new file it resolves the
+parent and checks the proposed name. The dialog names the proposed view and its publisher, says
+when the publisher is unknown and lets you choose another view.
+
+Outside the project, only `files` and the chosen view gain access to the one resolved file you pick.
+Requesting the dialog or embedding the view gives no access. The grant covers neither the folder nor
+neighboring files. The `files` module can direct reads and saves only as far as the chosen view's
+access allows. Argone's editor gets read and write access. A plugin view gets read access when
+you open the file. Writing requires a separate yes for that plugin, shown as **full access**.
+This applies to the first save and autosave too. Without that yes, `files` cannot write for the plugin.
+
+The core lists this grant with your other grants and lets you withdraw it. It keeps the grant only
+in memory in that window while the document is open. Closing the document ends the grant and anything
+that depends on it. Reopening requires a new pick. The core never stores the grant on disk.
+
+At every use the core checks that the operation still targets the file you chose. If it cannot verify
+the target or a link now leads elsewhere, it refuses the operation. A save replaces the resolved file
+and leaves the link intact. Neither a project grant nor a file pick can reach any of Argone's
+[stores](#workbenches), even through a link or inside a project. The core refuses such a pick.
+
+**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin. Every window
+applies the change. A grant for one picked file belongs only to its window and ends there immediately
+on withdrawal. Before relying on a stored decision, a window checks for a change to the store and
+rereads it if it changed. If the window cannot read the store, it refuses access. Every check after replacement
 sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
 another call: event subscriptions, streams, file watches, terminals and processes. A removed plugin is stopped.
@@ -470,8 +506,8 @@ and event publication when each requires file read access. It also refuses anoth
 grant when you click a menu item the plugin contributed for it. When a module with file read access calls the
 plugin, the core refuses the plugin's own call to a service that requires that grant.
 
-C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and C1.8 the
-checks, the withdrawal and the test.
+C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and
+C1.8 the file dialog, grants for picked files, checks, withdrawal and access test.
 
 ## Updates
 
@@ -517,6 +553,13 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
   artic [#558](https://github.com/wolfware-labs/artic/issues/558),
   [#559](https://github.com/wolfware-labs/artic/issues/559) and
   [#560](https://github.com/wolfware-labs/artic/issues/560).
+- **M1 needs tabs and file dialogs.** C1.1 uses [artic #136](https://github.com/wolfware-labs/artic/issues/136)
+  for the tab strip. The shell adds the close button and C2.6 adds reordering. C1.8 needs the desktop
+  dialogs in [artic #172](https://github.com/wolfware-labs/artic/issues/172) and a way to pick a save
+  path without writing any bytes.
+- **M1 also needs close and Quit requests.** C1.6 needs time to answer a close request before artic
+  closes a window on each system. On macOS the application must be able to intercept or replace Quit,
+  including Command+Q, before termination.
 - **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
   on artic's element trait and text layout.
 
@@ -552,7 +595,7 @@ that build what it adds; the window parts every screen shares are listed under t
 | # | Milestone | Done when | Waits on artic |
 |---|---|---|---|
 | M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, and compiling reused crates to WASM | little |
-| M1 | Core and module system | WASM host, interface 0.x, SDK, signing and updates of WASM modules from a file, permission prompts, project trust enforced, a Linux package; a sample plugin installs from disk and works | interaction, controls, lists, tree, menus, popups, text box |
+| M1 | Core and module system | WASM host, interface 0.x, SDK, signing and updates of WASM modules from a file, permission prompts, project trust enforced, a Linux package and a working sample plugin installed from disk | interaction, controls, lists, tree, menus, popups, text box, tabs, file dialogs, close requests and Quit |
 | M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history with a diff view | interaction, lists, tabs, tree, split panes |
 | M3 | Workbenches | pick, customize, export, import; themes; project trust prompt | controls |
 | M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere, Rust project templates | popups, text box |
