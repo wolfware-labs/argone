@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 TOOL = Path(__file__).resolve().with_name("package_modules.py")
@@ -32,10 +33,12 @@ class PackagingTests(unittest.TestCase):
         self.unsigned = self.root / "unsigned"
         self.signed = self.root / "signed"
 
-    def tool(self, *args, code=0, cwd=None, trusted=None):
+    def tool(self, *args, code=0, cwd=None, trusted=None, rustflags=None):
         env = os.environ.copy()
         if trusted is not None:
             env["ARGONE_TEST_PUBLIC_KEY"] = trusted.read_text()
+        if rustflags is not None:
+            env["CARGO_TARGET_WASM32_WASIP2_RUSTFLAGS"] = rustflags
         result = subprocess.run(
             [sys.executable, "-I", "-B", TOOL, *args],
             cwd=cwd, env=env, capture_output=True, text=True,
@@ -82,6 +85,40 @@ class PackagingTests(unittest.TestCase):
             signed = module.read_bytes()
             self.assertEqual(len(signed), len(unsigned) + 116)
             self.assertTrue(signed.startswith(unsigned))
+
+    def test_packages_every_module(self):
+        tool = runpy.run_path(str(TOOL))
+        packages = {}
+        for name in ("first", "second"):
+            packages[name] = self.root / f"{name}-artifact"
+            packages[name].write_text(name)
+        self.unsigned.mkdir()
+        with mock.patch("subprocess.run") as run:
+            tool["prepare"](packages, self.unsigned)
+            tool["finish"](packages, self.unsigned, self.key, self.signed)
+
+        commands = [call.args[0] for call in run.call_args_list]
+        builds = [command[-1] for command in commands if command[1] == "build"]
+        signing = [tuple(command[command.index("--") + 1:]) for command in commands if command[1] == "run"]
+        self.assertEqual(builds, ["first", "second"])
+        expected = []
+        for name in packages:
+            module = self.unsigned / f"{name}.wasm"
+            self.assertEqual(module.read_text(), name)
+            expected.append(("message", module, module.with_suffix(".message")))
+        for name in packages:
+            module = self.unsigned / f"{name}.wasm"
+            signed = self.signed / f"{name}.wasm"
+            expected.append(("attach", module, self.key, module.with_suffix(".sig"), signed))
+            expected.append(("check", signed))
+        self.assertEqual(signing, expected)
+
+    def test_refuses_a_failed_build(self):
+        self.tool("prepare", self.unsigned)
+        output = self.root / "second"
+        error = self.tool("prepare", output, code=1, rustflags="--no-such-flag")
+        self.assertIn("no-such-flag", error)
+        self.assertFalse(output.exists())
 
     def test_refuses_a_key_argone_does_not_trust(self):
         self.prepare()
@@ -143,6 +180,9 @@ class PackagingTests(unittest.TestCase):
 
     def test_refuses_a_workspace_it_cannot_package(self):
         root = self.workspace([("native/editor", "editor", "editor")])
+        error = self.tool("prepare", self.unsigned, cwd=root / "native/editor", code=1)
+        self.assertIn("run from the workspace root", error)
+        self.assertFalse(self.unsigned.exists())
         error = self.tool("prepare", self.unsigned, cwd=root, code=1)
         self.assertIn("no modules", error)
         self.assertFalse(self.unsigned.exists())
