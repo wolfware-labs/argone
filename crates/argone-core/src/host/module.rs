@@ -26,6 +26,24 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
+type Reply<T> = oneshot::Sender<Result<(T, Permit), Refused>>;
+
+struct Queued<T>(Option<Reply<T>>);
+
+impl<T> Queued<T> {
+    fn start(mut self) -> Reply<T> {
+        self.0.take().unwrap()
+    }
+}
+
+impl<T> Drop for Queued<T> {
+    fn drop(&mut self) {
+        if let Some(send) = self.0.take() {
+            let _ = send.send(Err(Refused::Unavailable));
+        }
+    }
+}
+
 pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
     watch: Arc<Watch>,
@@ -35,24 +53,30 @@ pub struct Module {
 impl Module {
     /// Queue work even while the module loads. The permit covers the request.
     /// The call returns its answer and the number of bytes in that answer.
-    pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
+    pub fn request<T: Send + 'static>(&self, mut permit: Permit, call: Call<T>) -> Answer<T> {
         let (send, receive) = oneshot::channel();
+        let queued = Queued(Some(send));
         let watch = self.watch.clone();
         let work = watch.engine.working();
         let delivery: Delivery = Box::new(move |accessor, instance| {
             accessor.spawn(async move |cx| {
                 let _work = work;
+                if watch.stopped() {
+                    return Ok(());
+                }
+                let send = queued.start();
                 watch.reset();
-                let (answer, _) = call(cx, instance).await?;
+                let (answer, bytes) = call(cx, instance).await?;
                 watch.reset();
-                let _ = send.send((answer, permit));
+                let result = permit.grow(bytes).map(|()| (answer, permit));
+                let _ = send.send(result);
                 Ok(())
             })?;
             Ok(())
         });
         let _ = self.queue.unbounded_send(delivery);
         Box::pin(async move {
-            let (answer, _) = receive.await.map_err(|_| Refused::Unavailable)?;
+            let (answer, _) = receive.await.map_err(|_| Refused::Interrupted)??;
             Ok(answer)
         })
     }

@@ -1,0 +1,380 @@
+mod support;
+
+use argone_core::host::{Ended, Limits, Module, Permits, Refused};
+use futures_channel::oneshot;
+use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use support::{ASYNC, PING, WAIT, module, ping, ping_with, wait};
+
+enum Exit {
+    Cancel,
+    Trap,
+    Stop,
+}
+
+fn receiver_survives(exit: Exit) {
+    let (receiver, _) = module(PING, |_| Ok(()));
+    let receiver = Arc::new(receiver);
+    let target = receiver.clone();
+    let (started, entered) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let text = match exit {
+        Exit::Cancel => ASYNC.replace(
+            "(global.set $set (call $new))",
+            "(drop (call $cancel (local.get $task)))
+             (call $drop-task (local.get $task))
+             (return (call $done))",
+        ),
+        Exit::Trap => ASYNC.replace("(global.set $set (call $new))", "unreachable"),
+        Exit::Stop => ASYNC.to_owned(),
+    };
+    let (caller, reports) = module(&text, move |linker| {
+        let permits = Permits::new(Limits::default());
+        linker.root().func_wrap_concurrent("record", move |_, ()| {
+            let started = started.clone();
+            let finished = finished.clone();
+            let answer = target.request(
+                permits.take(0, 0).unwrap(),
+                Box::new(move |cx, instance| {
+                    Box::pin(async move {
+                        let (resume, pause) = oneshot::channel();
+                        started.send(resume).unwrap();
+                        pause.await.unwrap();
+                        let ping =
+                            cx.with(|ctx| instance.get_typed_func::<(), (u32,)>(ctx, "ping"))?;
+                        let (value,) = ping.call_concurrent(cx, ()).await?;
+                        finished.send(value).unwrap();
+                        Ok((value, 4))
+                    })
+                }),
+            );
+            Box::pin(async move {
+                assert_eq!(answer.await, Ok(42));
+                Ok(())
+            })
+        })
+    });
+    let answer = ping(&caller);
+    let resume = entered
+        .recv_timeout(WAIT)
+        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.try_recv()));
+    match exit {
+        Exit::Cancel => {
+            assert_eq!(wait(answer), Ok(42));
+            assert_eq!(wait(ping(&receiver)), Ok(42));
+            caller.stop();
+        }
+        Exit::Trap => {
+            assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+            assert_eq!(wait(answer), Err(Refused::Interrupted));
+        }
+        Exit::Stop => {
+            caller.stop();
+            assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+            assert_eq!(wait(answer), Err(Refused::Interrupted));
+        }
+    }
+    resume.send(()).unwrap();
+    assert_eq!(done.recv_timeout(WAIT).unwrap(), 42);
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+}
+
+#[test]
+fn receiver_lives_when_the_caller_cancels() {
+    receiver_survives(Exit::Cancel);
+}
+
+#[test]
+fn receiver_lives_when_the_caller_traps() {
+    receiver_survives(Exit::Trap);
+}
+
+#[test]
+fn receiver_lives_when_the_caller_is_stopped() {
+    receiver_survives(Exit::Stop);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Waiting,
+    Computing,
+    Sync,
+}
+
+fn call_back(mode: Mode) {
+    let caller = Arc::new(OnceLock::<Weak<Module>>::new());
+    let target = caller.clone();
+    let busy = Arc::new(AtomicBool::new(mode == Mode::Computing));
+    let release = busy.clone();
+    let (started, computing) = mpsc::channel();
+    let computing = Mutex::new(computing);
+    let (send, returned) = mpsc::channel();
+    let (receiver, _) = module(ASYNC, move |linker| {
+        let permits = Permits::new(Limits::default());
+        linker.root().func_wrap_concurrent("record", move |_, ()| {
+            let a = target.get().unwrap().upgrade().unwrap();
+            if mode == Mode::Computing {
+                computing.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+            let (scheduled, pending_call) = oneshot::channel();
+            let send = send.clone();
+            let answer = a.request(
+                permits.take(0, 0).unwrap(),
+                Box::new(move |cx, instance| {
+                    Box::pin(async move {
+                        let pong =
+                            cx.with(|ctx| instance.get_typed_func::<(), (u32,)>(ctx, "pong"))?;
+                        let call = cx.with(|ctx| pong.start_call_concurrent(ctx, ()))?;
+                        let _ = scheduled.send(());
+                        let (original_returned,) = pong.finish_call_concurrent(cx, call).await?;
+                        send.send(original_returned).unwrap();
+                        Ok(((), 0))
+                    })
+                }),
+            );
+            release.store(false, Ordering::Release);
+            Box::pin(async move {
+                if mode == Mode::Sync {
+                    pending_call.await.unwrap();
+                } else {
+                    answer.await.unwrap();
+                }
+                Ok(())
+            })
+        })
+    });
+    let text = callback_component(mode);
+    let (a, reports) = module(&text, move |linker| {
+        if mode == Mode::Computing {
+            let entered = OnceLock::new();
+            linker.root().func_wrap("busy", move |_, ()| {
+                entered.get_or_init(|| started.send(()).unwrap());
+                Ok((busy.load(Ordering::Acquire),))
+            })?;
+        }
+        linker.root().func_wrap_concurrent("record", move |_, ()| {
+            let answer = ping(&receiver);
+            Box::pin(async move {
+                assert_eq!(answer.await, Ok(42));
+                Ok(())
+            })
+        })
+    });
+    let a = Arc::new(a);
+    caller.set(Arc::downgrade(&a)).unwrap();
+    let answer = wait(ping(&a));
+    assert_eq!(answer, Ok(42), "{:?}", reports.try_recv());
+    assert_eq!(
+        returned.recv_timeout(WAIT).unwrap(),
+        u32::from(mode == Mode::Sync)
+    );
+}
+
+fn callback_component(mode: Mode) -> String {
+    match mode {
+        Mode::Sync => ASYNC
+            .replace(
+                "(canon lower (func $record) async)",
+                "(canon lower (func $record))",
+            )
+            .replace("(func $record (result i32))", "(func $record)")
+            .replace(
+                "(local.set $task (i32.shr_u (call $record) (i32.const 4)))",
+                "call $record",
+            ),
+        Mode::Waiting => ASYNC.to_owned(),
+        Mode::Computing => ASYNC
+            .replace(
+                "(core func $new",
+                "(import \"busy\" (func $busy (result bool)))
+                (core func $busy (canon lower (func $busy))) (core func $new",
+            )
+            .replace(
+                "(import \"\" \"new\"",
+                "(import \"\" \"busy\" (func $busy (result i32))) (import \"\" \"new\"",
+            )
+            .replace(
+                "(export \"new\"",
+                "(export \"busy\" (func $busy)) (export \"new\"",
+            )
+            .replace(
+                "(global.set $set (call $new))",
+                "(loop $spin (br_if $spin (call $busy)))
+                (global.set $set (call $new))",
+            ),
+    }
+}
+
+#[test]
+fn a_waiting_module_answers_a_call_back() {
+    call_back(Mode::Waiting);
+}
+
+#[test]
+fn a_computing_module_answers_when_it_is_done() {
+    call_back(Mode::Computing);
+}
+
+#[test]
+fn a_call_back_waits_behind_a_sync_import() {
+    call_back(Mode::Sync);
+}
+
+#[test]
+fn canceled_requests_count_until_they_finish() {
+    let permits = Permits::new(Limits::default());
+    let (silent, _) = module(PING, |_| Ok(()));
+    for _ in 0..64 {
+        drop(silent.request::<()>(
+            permits.take(0, 0).unwrap(),
+            Box::new(|_, _| Box::pin(pending())),
+        ));
+    }
+    assert_eq!(permits.take(0, 0).err(), Some(Refused::Busy));
+    silent.stop();
+}
+
+#[test]
+fn a_silent_receiver_blocks_only_itself() {
+    let permits = Permits::new(Limits {
+        requests_per_peer: 1,
+        ..Limits::default()
+    });
+    let (silent, _) = module(PING, |_| Ok(()));
+    let (other, _) = module(PING, |_| Ok(()));
+    let blocked = silent.request::<()>(
+        permits.take(0, 0).unwrap(),
+        Box::new(|_, _| Box::pin(pending())),
+    );
+    assert_eq!(permits.take(0, 0).err(), Some(Refused::Busy));
+    assert_eq!(wait(ping_with(&other, permits.take(1, 0).unwrap())), Ok(42));
+    silent.stop();
+    assert!(wait(blocked).is_err());
+    other.stop();
+}
+
+#[test]
+fn all_receivers_share_one_total() {
+    let permits = Permits::new(Limits::default());
+    let held: Vec<_> = (0..256).map(|n| permits.take(n / 64, 0).unwrap()).collect();
+    assert_eq!(permits.take(4, 0).err(), Some(Refused::Busy));
+    drop(held);
+    assert!(permits.take(4, 0).is_ok());
+}
+
+fn small() -> Permits<u8> {
+    Permits::new(Limits {
+        bytes: 12,
+        bytes_per_peer: 8,
+        ..Limits::default()
+    })
+}
+
+#[test]
+fn large_requests_are_limited_by_bytes() {
+    let permits = small();
+    let mut first = permits.take(0, 4).unwrap();
+    let _second = permits.take(0, 4).unwrap();
+    assert_eq!(permits.take(0, 4).err(), Some(Refused::Busy));
+    assert_eq!(permits.take(0, 9).err(), Some(Refused::TooLarge));
+    let _other = permits.take(1, 4).unwrap();
+    assert_eq!(permits.take(2, 1).err(), Some(Refused::Busy));
+    assert_eq!(first.grow(usize::MAX), Err(Refused::AnswerDropped));
+    drop(first);
+    assert!(permits.take(0, 4).is_ok());
+}
+
+#[test]
+fn an_answer_is_charged_to_its_caller() {
+    let permits = small();
+    let (receiver, _) = module(PING, |_| Ok(()));
+    let (send, ran) = mpsc::channel();
+    let request = |bytes| {
+        let send = send.clone();
+        receiver.request(
+            permits.take(0, bytes).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    Ok((42, 4))
+                })
+            }),
+        )
+    };
+    assert_eq!(wait(request(5)), Err(Refused::AnswerDropped));
+    assert_eq!(ran.try_iter().count(), 1);
+    let unread = request(4);
+    ran.recv_timeout(WAIT).unwrap();
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+    assert_eq!(permits.take(0, 1).err(), Some(Refused::Busy));
+    drop(unread);
+    assert!(permits.take(0, 8).is_ok());
+    receiver.stop();
+}
+
+#[test]
+fn errors_tell_whether_the_work_started() {
+    for trap in [false, true] {
+        let (send, entered) = mpsc::channel();
+        let (resume, pause) = mpsc::channel();
+        let (receiver, reports) = module(PING, |_| Ok(()));
+        let permits = small();
+        let running = receiver.request::<()>(
+            permits.take(0, 4).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    pause.recv_timeout(WAIT).unwrap();
+                    if trap {
+                        wasmtime::bail!("test trap");
+                    }
+                    pending().await
+                })
+            }),
+        );
+        entered.recv_timeout(WAIT).unwrap();
+        let queued = ping_with(&receiver, permits.take(0, 4).unwrap());
+        if !trap {
+            receiver.stop();
+        }
+        resume.send(()).unwrap();
+        let end = reports.recv_timeout(WAIT).unwrap();
+        if trap {
+            assert!(matches!(end, Ended::Failed(_)));
+        } else {
+            assert_eq!(end, Ended::Stopped);
+        }
+        assert_eq!(wait(running), Err(Refused::Interrupted));
+        assert_eq!(wait(queued), Err(Refused::Unavailable));
+        assert!(permits.take(0, 8).is_ok());
+    }
+}
+
+#[test]
+fn permits_come_back() {
+    let permits = small();
+    let (receiver, _) = module(PING, |_| Ok(()));
+    assert_eq!(
+        wait(ping_with(&receiver, permits.take(0, 4).unwrap())),
+        Ok(42)
+    );
+    assert!(permits.take(0, 8).is_ok());
+    receiver.stop();
+
+    let (bad, reports) = module(&PING.replace("i32.const 42", "unreachable"), |_| Ok(()));
+    let lost = ping_with(&bad, permits.take(0, 8).unwrap());
+    assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+    assert_eq!(wait(lost), Err(Refused::Interrupted));
+    assert!(permits.take(0, 8).is_ok());
+
+    let (silent, reports) = module(PING, |_| Ok(()));
+    let blocked = silent.request::<()>(
+        permits.take(0, 8).unwrap(),
+        Box::new(|_, _| Box::pin(pending())),
+    );
+    silent.stop();
+    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+    assert!(wait(blocked).is_err());
+    assert!(permits.take(0, 8).is_ok());
+}

@@ -1,4 +1,4 @@
-use argone_core::host::{Ended, Module, Refused, State, engine, start};
+use argone_core::host::{Ended, Limits, Module, Permit, Permits, Refused, State, engine, start};
 use futures_executor::block_on;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -33,8 +33,15 @@ pub fn module(
 }
 
 pub fn ping(module: &Module) -> impl Future<Output = Result<u32, Refused>> + Send + 'static {
+    ping_with(module, Permits::new(Limits::default()).take(0, 0).unwrap())
+}
+
+pub fn ping_with(
+    module: &Module,
+    permit: Permit,
+) -> impl Future<Output = Result<u32, Refused>> + Send + 'static {
     module.request(
-        argone_core::host::Permit,
+        permit,
         Box::new(|accessor, instance| {
             Box::pin(async move {
                 let ping = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, "ping"))?;
@@ -57,6 +64,7 @@ pub const ASYNC: &str = r#"(component
     (core func $join (canon waitable.join))
     (core func $drop-set (canon waitable-set.drop))
     (core func $drop-task (canon subtask.drop))
+    (core func $cancel (canon subtask.cancel))
     (core func $return (canon task.return (result u32)))
     (core module $m
         (import "" "record" (func $record (result i32)))
@@ -64,9 +72,15 @@ pub const ASYNC: &str = r#"(component
         (import "" "join" (func $join (param i32 i32)))
         (import "" "drop-set" (func $drop-set (param i32)))
         (import "" "drop-task" (func $drop-task (param i32)))
+        (import "" "cancel" (func $cancel (param i32) (result i32)))
         (import "" "return" (func $return (param i32)))
         (global $set (mut i32) (i32.const 0))
+        (global $returned (mut i32) (i32.const 0))
+        (func (export "pong") (result i32)
+            (call $return (global.get $returned))
+            i32.const 0)
         (func $done (result i32)
+            (global.set $returned (i32.const 1))
             (call $return (i32.const 42))
             i32.const 0)
         (func (export "ping") (result i32) (local $task i32)
@@ -85,6 +99,9 @@ pub const ASYNC: &str = r#"(component
         (export "join" (func $join))
         (export "drop-set" (func $drop-set))
         (export "drop-task" (func $drop-task))
+        (export "cancel" (func $cancel))
         (export "return" (func $return))))))
+    (func (export "pong") async (result u32)
+        (canon lift (core func $i "pong") async (callback (core func $i "callback"))))
     (func (export "ping") async (result u32)
         (canon lift (core func $i "ping") async (callback (core func $i "callback")))))"#;

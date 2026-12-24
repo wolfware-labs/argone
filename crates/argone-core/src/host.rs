@@ -8,4 +8,4 @@ mod permit;
 pub use engine::{Engine, engine, engine_with_manual_ticks};
 pub use limits::{Limits, State};
 pub use module::{Answer, Call, Ended, Module, start};
-pub use permit::{Permit, Refused};
+pub use permit::{Permit, Permits, Refused};

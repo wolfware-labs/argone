@@ -191,13 +191,13 @@ fn waiting_is_not_counted() {
     let answer = ping(&module);
     let resume = waiting
         .recv_timeout(WAIT)
-        .unwrap_or_else(|_| panic!("{:?}", reports.recv_timeout(WAIT)));
+        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.try_recv()));
     for _ in 0..20 {
         tick();
     }
     resume
         .send(())
-        .unwrap_or_else(|_| panic!("{:?}", reports.recv_timeout(WAIT)));
+        .unwrap_or_else(|_| panic!("{:?}", reports.try_recv()));
     assert_eq!(wait(answer), Ok(42));
     module.stop();
 }
@@ -226,7 +226,14 @@ fn many_short_calls_are_not_counted_together() {
             Ok(())
         })
     });
-    let answers: Vec<_> = (0..300).map(|_| ping(&module)).collect();
+    let permits = argone_core::host::Permits::new(Limits {
+        requests: 300,
+        requests_per_peer: 300,
+        ..Limits::default()
+    });
+    let answers: Vec<_> = (0..300)
+        .map(|_| support::ping_with(&module, permits.take(0, 0).unwrap()))
+        .collect();
     resume.send(()).unwrap();
     let results = wait(futures_util::future::join_all(answers));
     assert_eq!(results, vec![Ok(42); 300]);
