@@ -11,6 +11,9 @@ notify.workspace = true
 same-file.workspace = true
 toml_edit.workspace = true
 
+[target."cfg(windows)".dependencies]
+file-id.workspace = true
+
 [[bench]]
 name = "module_registry"
 harness = false

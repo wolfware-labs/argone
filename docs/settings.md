@@ -74,8 +74,9 @@ no event, even if the system cannot watch a folder.
 A refresh compares the file's identity, length and modification time.
 Keeping the previous file open lets the window notice two replacements
 between checks, even if the final text matches the original.
-This relies on the file system giving distinct IDs to files open at the
-same time.
+On Windows, the check uses the full 128-bit ID to distinguish files on
+ReFS. If the volume cannot supply it, the check falls back to the 64-bit
+ID. Detection depends on distinct IDs for files open at the same time.
 
 An edit in place can escape detection if both length and modification
 time stay the same. An update always rereads the file, even in that case.

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -29,15 +29,24 @@ pub struct Store {
 /// Keeping the file open prevents its identity from being reused between checks.
 #[derive(PartialEq, Eq)]
 struct Seen {
+    #[cfg(windows)]
+    id: file_id::FileId,
     file: Handle,
     len: u64,
     modified: SystemTime,
 }
 
 impl Seen {
-    fn new(file: File) -> io::Result<Self> {
+    /// Read the Windows ID first. A replacement between opens then pairs
+    /// an older ID with newer text, triggering another read on the next check.
+    fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(windows)]
+        let id = file_id::get_file_id(path)?;
+        let file = File::open(path)?;
         let metadata = file.metadata()?;
         Ok(Self {
+            #[cfg(windows)]
+            id,
             file: Handle::from_file(file)?,
             len: metadata.len(),
             modified: metadata.modified()?,
@@ -104,12 +113,12 @@ impl Store {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }
-        let written = Seen::new(File::open(&draft)?)?;
+        let written = Seen::open(&draft)?;
         fs::rename(&draft, &self.path)?;
         #[cfg(unix)]
         {
             let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty());
-            File::open(parent.unwrap_or(std::path::Path::new(".")))?.sync_all()?;
+            File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
         }
         self.seen = Some(written);
         self.document = document;
@@ -118,14 +127,13 @@ impl Store {
 
     fn load(&mut self, force: bool) -> io::Result<(Option<Seen>, DocumentMut)> {
         let result = (|| {
-            let file = match File::open(&self.path) {
-                Ok(file) => file,
+            let seen = match Seen::open(&self.path) {
+                Ok(seen) => seen,
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     return Ok((None, DocumentMut::new()));
                 }
                 Err(error) => return Err(error),
             };
-            let seen = Seen::new(file)?;
             let document = if !force && self.seen.as_ref() == Some(&seen) {
                 std::mem::take(&mut self.document)
             } else {
@@ -228,4 +236,33 @@ pub fn watch(
         _keep_alive: keep_alive,
         _watcher: watcher,
     })
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+mod tests {
+    use std::io;
+    use std::path::Path;
+
+    use file_id::FileId;
+
+    use super::Seen;
+
+    #[test]
+    fn compares_all_128_bits_of_the_file_id() -> io::Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let first = Seen::open(&path)?;
+        let mut second = Seen::open(&path)?;
+        assert!(first == second);
+        let FileId::HighRes {
+            volume_serial_number,
+            file_id,
+        } = second.id
+        else {
+            panic!("expected the full file ID on the Windows test volume");
+        };
+        second.id = FileId::new_high_res(volume_serial_number, file_id ^ (1_u128 << 127));
+        assert!(first != second);
+        Ok(())
+    }
 }
