@@ -19,6 +19,50 @@ fn store_path(test: &str) -> io::Result<PathBuf> {
     Ok(folder.join("settings.toml"))
 }
 
+#[cfg(unix)]
+#[test]
+fn updates_a_bare_file_name() -> io::Result<()> {
+    let path = PathBuf::from(format!("bare-store-{}.toml", std::process::id()));
+    let cleanup = || -> io::Result<()> {
+        for file in [&path, &path.with_added_extension("lock")] {
+            if file.try_exists()? {
+                fs::remove_file(file)?;
+            }
+        }
+        Ok(())
+    };
+    cleanup()?;
+    let result = Store::new(path.clone()).update(|doc| doc["k"] = value(1));
+    let contents = fs::read_to_string(&path);
+    cleanup()?;
+    result?;
+    assert_eq!(contents?, "k = 1\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_a_parent_that_is_not_a_directory() -> io::Result<()> {
+    let parent = store_path("reports_a_parent_that_is_not_a_directory")?;
+    fs::write(&parent, "")?;
+    let mut store = Store::new(parent.join("settings.toml"));
+    assert_eq!(
+        store.refresh().unwrap_err().kind(),
+        ErrorKind::NotADirectory
+    );
+    assert!(store.document().is_empty());
+    Ok(())
+}
+
+#[test]
+fn updates_a_store_at_the_size_limit() -> io::Result<()> {
+    let path = store_path("updates_a_store_at_the_size_limit")?;
+    let text = "a".repeat(MAX_BYTES as usize - 7);
+    Store::new(path.clone()).update(|doc| doc["k"] = value(text))?;
+    assert_eq!(fs::metadata(path)?.len(), MAX_BYTES);
+    Ok(())
+}
+
 #[test]
 fn reads_again_after_an_error() -> io::Result<()> {
     let path = store_path("reads_again_after_an_error")?;
@@ -257,6 +301,16 @@ fn wakes_after_a_replacement() -> io::Result<()> {
             .expect("replacement should wake the window");
         wait_for_quiet(&events);
     }
+
+    fs::write(&paths[0], "k = 2")?;
+    events
+        .recv_timeout(WAIT)
+        .expect("an edit in place should wake the window");
+    wait_for_quiet(&events);
+    fs::remove_file(&paths[0])?;
+    events
+        .recv_timeout(WAIT)
+        .expect("deletion should wake the window");
     Ok(())
 }
 
