@@ -1,0 +1,45 @@
+package argone:caller-chain;
+
+interface core {
+    /// What a module does with a request it receives.
+    enum task {
+        /// Read with the handle it received.
+        read,
+        /// Keep the handle and read at the next timer.
+        keep,
+        /// Read as if the work were its own.
+        claim,
+    }
+
+    /// The modules behind one piece of work. Only the core makes one.
+    resource caller;
+
+    /// Begin a chain for work that this module starts itself.
+    begin: func() -> caller;
+
+    /// Stands for any host service. The core records the chain.
+    read: func(caller: borrow<caller>);
+
+    /// Ask another module for something.
+    call: async func(caller: borrow<caller>, module: string, task: task) -> result;
+}
+
+world module {
+    use core.{caller, task};
+    import core;
+
+    /// Answer a request.
+    export run: async func(caller: caller, task: task);
+
+    /// Call another module, then read.
+    export ask: async func(caller: caller, module: string, task: task) -> result;
+
+    /// Read once for each handle it kept, then once for itself.
+    export timer: async func();
+
+    /// The number of the handle it kept last.
+    export kept: async func() -> u32;
+
+    /// Read with a handle made from a number.
+    export forge: async func(handle: u32);
+}
