@@ -10,6 +10,9 @@ publish.workspace = true
 argone-abi.workspace = true
 argone-policy.workspace = true
 artic.workspace = true
+futures-channel.workspace = true
+futures-executor.workspace = true
+futures-util.workspace = true
 wasmtime.workspace = true
 
 [dev-dependencies]
