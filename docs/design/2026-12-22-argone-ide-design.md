@@ -215,15 +215,10 @@ it has changed. Its module declares the file types the view opens in its manifes
 The core supplies the file type so `files` can propose a view. You can change that choice in the core's
 file dialog before the view gets access. How to rank matching views is open.
 
-Whether you open a document from the project or the file dialog, the core resolves its path once
-and keeps the resolved path. It gives `files` and the chosen view a handle to the open
-document, the file name and type, and notices of changes on disk. The core does every read and write
-under the [access rules](#access-rules). It transfers content directly between the file and the view.
-The `files` module directs the transfer through the handle without receiving the bytes.
-
-When the core renames or moves an open file, it updates the path it keeps for that document.
-If another program changes or replaces the file at that path, `files` reloads it unless you have
-unsaved edits. In that case it asks you first. If the file is gone, `files` asks you before saving.
+The core gives `files` and the chosen view a handle to the open document, its name and type, and
+notices of changes on disk. Under the [access rules](#access-rules), the core's file service transfers
+content directly between the file and the view. The `files` module directs each read and write
+through the handle without receiving the bytes.
 
 On Linux, macOS and Windows the service replaces a file atomically and keeps its original permissions.
 Even while writing, it never gives anyone more access to the replacement than to the original.
@@ -281,11 +276,7 @@ replaces control, line-break and text-direction characters. It supplies the modu
 identity it knows. The dialog limits the list and says how many more items there are. #29 sets the limits.
 Only you can answer the dialog.
 
-While removal is pending, no window can start the plugin. Every window using it runs the hook.
-The dialog lists any window that fails to answer as unresponsive. Removal waits until all affected
-windows are ready or you choose to discard unsaved work. Cancel keeps the plugin installed, lets it
-start again and tells all affected windows to resume. Withdrawing trust, a grant or an approval
-never waits for this hook.
+Withdrawing trust, a grant or an approval never waits for this hook.
 
 The same rules apply on Linux, macOS and Windows. Argone needs artic to deliver a close request before the
 runner closes the window. On macOS it also needs a way to replace or intercept the default Quit command,
@@ -399,8 +390,8 @@ publisher changes.
   known by its signed id. The approval is for that path and hash, and holds in every trusted project and for a
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
-- **Reading and writing files** are separate grants. Project grants cover only paths under the project root
-  with symlinks resolved. The [access rules](#access-rules) cover open documents inside and outside it.
+- **Reading and writing files** are separate grants. Project grants cover only files inside the project.
+  The [access rules](#access-rules) cover open documents inside and outside it.
   Writing files is shown as full access too, because settings and build files can name code that runs
   later. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
@@ -459,9 +450,8 @@ the module that published it, so a subscriber always sees whose event it receive
 declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
 on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
 gains access it lacks. After the original request passes its checks, `files` announces that the document
-opened, changed, was saved or closed. After a rename or move, `files` tells subscribers with read
-access that the path changed so they can look up the new project path. Each of these chains begins
-with `files`. Its change event carries no text.
+opened, changed, was saved or closed. Each of these chains begins with `files`. Its change event
+carries no text.
 Before starting or notifying a subscriber for any document event, the core checks that subscriber
 against the document owner, even for an event without content. A missing owner or missing read access
 prevents delivery. The editor publishes text edits through its own contract, with the same checks, so
@@ -488,46 +478,20 @@ module in the chain against the owner.
 
 The core refuses the message when any module fails this check, or when content names no owner.
 
-**Picking a file.** On Linux, macOS and Windows you can pick a file to open or save in the core's
-dialog. The picker returns a path to the core without writing. The core resolves the pick once
-and shows you the resolved path if it differs. For a new file it resolves the parent and checks the
-proposed name. The dialog names the proposed view and its publisher, says when the publisher is unknown
-and lets you choose another view before you confirm. The core keeps the resolved path for the open
-document, so saving through a symbolic link leaves the link intact.
+**Document paths.** The core owns document paths. A module can look up a project
+file's path only with read access to that file. It never gets the path of a file you pick outside
+the project.
 
-**Protecting Argone's stores.** Neither a project grant nor a file pick can reach any of Argone's
-[stores](#workbenches), even inside a project. On every pick, open, read and write the core checks
-the path. For an existing file it also compares the file's identity with each store file's identity.
-It uses the device and inode on Linux and macOS and the volume and file ID on Windows. A match
-blocks the operation even when a hard link gives the store file a different path.
-The check covers current store files. After Argone replaces a file, a hard link made earlier still
-points to the old copy, which the check no longer covers.
-The core's file service offers plugins no operation to create a hard link.
+**Protecting Argone's stores.** No file grant or pick can reach Argone's current
+[store files](#workbenches), directly or through any link.
 
-**Open documents.** A document handle identifies one open document in one window. Closing the
-document invalidates the handle. On each use the core checks the holder and the rights on the
-handle. Read and write are separate rights. A request still needs its own caller chain handle
-and must pass the checks above. The `files` module can direct only operations the view is allowed
-to perform. Requesting the dialog or embedding the view gives no access.
+**Open documents.** A handle covers one open document in one window. It adds no rights to a
+project grant. Outside the project the handle itself grants access only to `files` and the view
+you choose in the file dialog, until you close the document or withdraw access.
 
-For a project file, the handle carries only the rights the existing project grants allow. The core
-checks those grants on each use. Closing the document leaves the project grants in place.
-A module can ask the core for the path of an open project document or for the open document at a
-project path. Both lookups require a read grant covering that file. The core refuses both for a
-file picked outside the project and never gives a module its path.
-
-Outside the project, the handle itself is the grant. Only `files` and the chosen view get it. It gives
-no access to the folder or neighboring files. Argone's editor gets read and write access. A plugin
-view gets read access on open. Writing requires a separate yes for that plugin, shown as **full access**.
-Without it, the core refuses every write, including a first save or autosave through `files`.
-
-The core lists this grant with your other grants and lets you withdraw it. It keeps the handle
-only in memory in that window. Closing the document ends the grant and anything that depends on it.
-Reopening requires a new pick.
-
-On every read and write of an open document, the core opens the path it kept without following
-links. It refuses the operation if any part of that path, including the file itself, is now a symbolic
-link. The store checks above also apply, inside and outside the project.
+The dialog names the proposed view and its publisher or says the publisher is unknown.
+For an outside pick, Argone's editor gets read and write access. A plugin view gets read access
+on open. Writing requires a separate yes for that plugin, shown as **full access**.
 
 **Withdrawing access.** You can withdraw trust, a grant or an approval. Every window
 applies the change. Withdrawing access to a picked file outside the project invalidates its handle
@@ -537,10 +501,8 @@ sees the withdrawal. Each window also watches these stores, and rereads them at 
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
 another call: event subscriptions, streams, file watches, terminals and processes.
 
-After the [lifecycle hook](#lifecycle-hook), removing a plugin deletes its stored grants and program
-approvals. Every window checks and watches the installed plugin store as it does for a withdrawal.
-Each refuses the removed plugin, even if it never used it, and stops it if running. If you continue
-when a window is unresponsive, that window stops the plugin the next time it reads the store.
+**Plugin removal.** Removing a plugin stops it in every window. The [lifecycle hook](#lifecycle-hook)
+asks before discarding unsaved work.
 
 **The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
 and event publication when each requires file read access. It also refuses another module's command requiring that
