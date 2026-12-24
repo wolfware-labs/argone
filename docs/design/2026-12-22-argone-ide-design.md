@@ -266,17 +266,20 @@ core outside the project. A trusted project's `.argone/` can suggest a workbench
 or not; one you do not have goes through the normal import.
 
 **Stores that windows share.** Each window is its own process, so every store kept outside the project follows
-one rule: your layers, imported workbenches, the workbench chosen for each project, trust, grants, run
-configurations, module storage, installed plugins, module updates and local history. To change settings or an
+one rule: your layers, imported workbenches, the workbench chosen for each project, trust, grants, approvals,
+run configurations, module storage, installed plugins, module updates and local history. To change settings or an
 index, the core locks a separate lock file that is never replaced, rereads the store, changes only the keys that
 this change is about, and replaces the store atomically. Removing a key is such a change, so an older copy in
 another window never brings the key back. Larger content, such as a plugin's WASM file or an earlier version of a
 file, is written once under a new name and never changed, so an install does not alter a file another
 window is using.
 
-**Withdrawing access.** When you withdraw trust or a grant, or remove a plugin, every window applies it. The core
-refuses the next call that needs it, and ends what already relies on it: event subscriptions, streams, file
-watches, terminals and processes. It does not wait for the module to make another call.
+**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
+applies it. Before each check that relies on one of these, a window looks whether the store has changed and
+rereads it if so; when it cannot read the store, it refuses. So every check made after the store is replaced
+sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
+misses a change. When it sees a withdrawal, it ends what relied on it without waiting for another call: event
+subscriptions, streams, file watches, terminals and processes.
 
 ## Trust and safety
 
