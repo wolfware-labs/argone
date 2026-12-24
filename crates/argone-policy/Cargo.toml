@@ -11,6 +11,9 @@ notify.workspace = true
 same-file.workspace = true
 toml_edit.workspace = true
 
+[target."cfg(unix)".dependencies]
+nix.workspace = true
+
 [target."cfg(windows)".dependencies]
 file-id.workspace = true
 
