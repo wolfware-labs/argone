@@ -1,17 +1,21 @@
-use super::{Limits, Permit, Refused, State};
+use super::engine::Watch;
+use super::{Engine, Limits, Permit, Refused, State};
 use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
 use futures_util::StreamExt;
 use futures_util::future::{BoxFuture, Either, select};
+use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
+use std::sync::Arc;
 use std::thread;
 use wasmtime::component::{Accessor, Component, Instance, Linker};
-use wasmtime::{Engine, Result};
+use wasmtime::{Result, Trap};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Ended {
     Stopped,
+    Overran,
     Failed(String),
 }
 
@@ -24,7 +28,8 @@ type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>
 
 pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
-    stop: oneshot::Sender<()>,
+    watch: Arc<Watch>,
+    _stop: oneshot::Sender<()>,
 }
 
 impl Module {
@@ -32,9 +37,14 @@ impl Module {
     /// The call returns its answer and the number of bytes in that answer.
     pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
         let (send, receive) = oneshot::channel();
+        let watch = self.watch.clone();
+        let work = watch.engine.working();
         let delivery: Delivery = Box::new(move |accessor, instance| {
             accessor.spawn(async move |cx| {
+                let _work = work;
+                watch.reset();
                 let (answer, _) = call(cx, instance).await?;
+                watch.reset();
                 let _ = send.send((answer, permit));
                 Ok(())
             })?;
@@ -47,8 +57,15 @@ impl Module {
         })
     }
 
+    /// Stop this module even during a computation. Dropping it does the same.
     pub fn stop(self) {
-        let _ = self.stop.send(());
+        drop(self);
+    }
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        self.watch.stop();
     }
 }
 
@@ -61,38 +78,63 @@ impl Module {
 pub fn start(
     engine: &Engine,
     limits: Limits,
-    load: impl FnOnce(&Engine) -> Result<Component> + Send + 'static,
+    load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
     ended: impl FnOnce(Ended) + Send + 'static,
 ) -> Module {
-    let engine = engine.clone();
+    let watch = Arc::new(Watch::new(engine, limits.ticks));
     let (queue, calls) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel();
+    let module = Module {
+        queue,
+        watch: watch.clone(),
+        _stop: stop,
+    };
     let report = Report(Some(ended));
     let _ = thread::Builder::new().spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let component = load(&engine)?;
-            let mut linker = Linker::new(&engine);
+            let engine = &watch.engine;
+            let component = load(engine)?;
+            let mut linker = Linker::new(engine);
             link(&mut linker)?;
-            let mut store = limits.store(&engine);
+            let mut store = limits.store(engine);
+            let deadline = watch.clone();
+            store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
+            store.set_epoch_deadline(1);
+            if watch.stopped() {
+                return Ok(());
+            }
             let run = async {
                 let instance = linker.instantiate_async(&mut store, &component).await?;
                 store
                     .run_concurrent(async |cx| serve(cx, instance, calls).await)
                     .await?
             };
-            match block_on(select(stopped, pin!(run))) {
+            let mut run = pin!(run);
+            let work = poll_fn(|cx| {
+                let _work = engine.working();
+                watch.reset();
+                run.as_mut().poll(cx)
+            });
+            match block_on(select(stopped, work)) {
                 Either::Left(_) => Ok(()),
                 Either::Right((result, _)) => result,
             }
         }));
         report.finish(match result {
             Ok(Ok(())) => Ended::Stopped,
+            Ok(Err(error)) if matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) => {
+                if watch.stopped() {
+                    Ended::Stopped
+                } else {
+                    Ended::Overran
+                }
+            }
             Ok(Err(error)) => Ended::Failed(plain(&format!("{error:#}"))),
             Err(_) => Ended::Failed("A host function panicked.".into()),
         });
     });
-    Module { queue, stop }
+    module
 }
 
 async fn serve(
