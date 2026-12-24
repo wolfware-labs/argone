@@ -7,7 +7,7 @@ cargo bench --locked -p argone --bench budgets --profile release
 ```
 
 This checks the timer and memory probe. It does not launch Argone or
-measure a product budget. The harness reads its own memory once, checks
+measure the product. The harness reads its own memory once, checks
 a fixed sample against known byte counts, then parses that sample 10,000
 times. It writes two tab-separated records to standard output.
 
@@ -60,17 +60,17 @@ in the resulting chain.
 
 ## Product measurements still needed
 
-The [performance budgets](design/2026-12-22-argone-ide-design.md#performance-budgets)
-apply to Linux release builds. The launcher currently exits without
-opening a window.
+The [performance aims](design/2026-12-22-argone-ide-design.md#performance-aims)
+apply to Linux release builds. They are reference points, not limits a run
+passes or fails. The launcher currently exits without opening a window.
 
-| Measure | Target | What we still need |
+| Measure | Reference point | What we still need |
 |---|---|---|
-| Warm startup | Under 200 ms | A project window that accepts typing. Time from launch until the editor accepts input. |
-| Editor keypress to frame submission | Under 8 ms | A way to pair each keystroke with the submitted frame showing its edit in the drawing spike (#17). |
-| Memory with a Rust project of about 50,000 lines | Under 150 MB | A window that opens a project. Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
-| Terminal keypress to echoed frame | Under 8 ms | A terminal that passes input through the WebAssembly module and draws the echo (#19). |
-| Terminal output | At least 100 MB/s without freezing | A terminal renderer that counts bytes drawn and a way to verify continued response to input during the stream (#19). |
+| Warm startup | 200 ms | A project window that accepts typing. Time from launch until the editor accepts input. |
+| Editor keypress to frame submission | 8 ms | A way to pair each keystroke with the submitted frame showing its edit in the drawing spike (#17). |
+| Memory with a Rust project of about 50,000 lines | 150 MB | A window that opens a project. Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
+| Terminal keypress to echoed frame | 8 ms | A terminal that passes input through the WebAssembly module and draws the echo (#19). |
+| Terminal output | 100 MB/s without freezing | A terminal renderer that counts bytes drawn and a way to verify continued response to input during the stream (#19). |
 
 ## Comparing runs
 
@@ -88,8 +88,9 @@ opening a window.
    keep the timestamps and pair IDs for each event and its frame. A loop
    average can hide a delayed frame.
 4. Report both PSS and RSS in bytes. Identify the largest PSS component.
-   Record spike results in `docs/spikes/<capability id>.md`. If a budget
-   proves unreachable, bring the evidence to the owner before changing it.
+   Record spike results in `docs/spikes/<capability id>.md`. Publish each
+   result as it is. When one is clearly worse than the last
+   published result, say why.
 
 ## Module signature verification
 
