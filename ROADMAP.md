@@ -20,7 +20,7 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 - [x] **C0.3 Module boundary check:** CI fails when a module depends on another module.
 - [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds and set beside the design's reference points.
 - [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
-- [ ] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
+- [x] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
 - [ ] **C0.7 Spike: terminal output through WASM:** throughput and echo latency of a terminal running as a module are reported.
 - [ ] **C0.9 Spike: reused crates on WASM:** we know which OpenIDEA crates compile to WASM and what each needs from the host.
 - [x] **C0.10 Decision: contribution terms:** outside contributions need the [Contributor License Agreement](CLA.md).

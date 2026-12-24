@@ -74,7 +74,7 @@ passes or fails. The launcher currently exits without opening a window.
 
 ## Comparing runs
 
-1. Keep the raw records with the commit, Cargo.lock digest, toolchain,
+1. Keep the raw records with the commit, toolchain,
    build target and profile. Record the machine, kernel, CPU, GPU, driver,
    display backend, window size, cache state, workload revision and input size.
    Hold the environment, workload and operation count constant between builds.
@@ -87,10 +87,36 @@ passes or fails. The launcher currently exits without opening a window.
    were cold. Use the median of three subsequent warm runs. For input latency,
    keep the timestamps and pair IDs for each event and its frame. A loop
    average can hide a delayed frame.
-4. Report both PSS and RSS in bytes. Identify the largest PSS component.
-   Record spike results in `docs/spikes/<capability id>.md`. Publish each
-   result as it is. When one is clearly worse than the last
-   published result, say why.
+4. Keep RSS and PSS in bytes in the records. The tables show MB
+   (1,000,000 bytes). Identify the largest PSS component.
+   [Publish each result](#publishing-results) as it is. When one is
+   clearly worse than the last published result, say why.
+
+## Publishing results
+
+Keep three files together in `docs/spikes/` for a spike or
+`docs/benchmarks/` for a product benchmark. Use the capability ID or
+benchmark name as the file stem. The `.md` page gives the conclusions,
+method and run conditions and links to the `.tsv` records and the
+generated `.results.md` tables.
+
+Use a POSIX shell or PowerShell 7 to capture UTF-8 output. Windows
+PowerShell 5.1 redirects to UTF-16. Discard trial output. Start a new
+file and append the full sequence four times from the same build.
+Keep the operation counts fixed. The first record for each kind and
+name is the first round. The other three give the warm median.
+
+Generate the tables from the repository root, as in the
+[WebAssembly experiment](spikes/C0.6.md).
+
+```sh
+cargo run --locked -p argone --example results -- docs/spikes/C0.6.tsv
+```
+
+Only result records go to standard output. Send run conditions to
+standard error. The first benchmark that needs a new record kind adds
+its writer, reader and table in `tools/bench` and tests them in the
+[harness tests](../crates/argone/tests/benchmarks.rs).
 
 ## Module signature verification
 
