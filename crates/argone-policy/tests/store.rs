@@ -300,6 +300,28 @@ fn reports_a_replacement_after_a_failed_update() -> io::Result<()> {
 }
 
 #[test]
+fn keeps_its_copy_after_a_failed_write() -> io::Result<()> {
+    let path = store_path("keeps_its_copy_after_a_failed_write")?;
+    let mut first = Store::new(path.clone());
+    let mut second = Store::new(path.clone());
+    first.update(|doc| doc["k"] = value(1))?;
+    second.update(|doc| doc["k"] = value(2))?;
+
+    let draft = path.with_added_extension("new");
+    fs::create_dir(&draft)?;
+    assert!(first.update(|doc| doc["k"] = value(3)).is_err());
+    assert_eq!(first.document()["k"].as_integer(), Some(1));
+    assert_eq!(fs::read_to_string(&path)?, "k = 2\n");
+
+    fs::remove_dir(draft)?;
+    assert!(first.refresh()?);
+    assert_eq!(first.document()["k"].as_integer(), Some(2));
+    first.update(|doc| doc["k"] = value(3))?;
+    assert_eq!(fs::read_to_string(path)?, "k = 3\n");
+    Ok(())
+}
+
+#[test]
 fn limits_project_and_workbench_text() -> io::Result<()> {
     assert_eq!(MAX_UNTRUSTED_BYTES, 65_536);
     let mut text = b"k = 1\n#".to_vec();
