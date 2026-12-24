@@ -39,6 +39,8 @@ it, and the workspace build only checks that it compiles.
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
 it and switch those checks to the first real WebAssembly module in the same
 change that adds that module.
+See [how to package Argone's modules](signing.md#package-argones-modules)
+to build and sign each WebAssembly module.
 
 ## Check module dependencies
 
