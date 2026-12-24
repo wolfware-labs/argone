@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod registry;
+pub mod settings;
 pub mod store;
