@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use argone_policy::store::{
     MAX_BYTES, MAX_UNTRUSTED_BYTES, REREAD_INTERVAL, Store, Watch, read, watch,
 };
-use toml_edit::value;
+use toml_edit::{Array, value};
 
 fn store_path(test: &str) -> io::Result<PathBuf> {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -206,6 +206,33 @@ fn keeps_comments_and_unknown_keys() -> io::Result<()> {
     fs::write(path.with_added_extension("new"), "unfinished")?;
     Store::new(path.clone()).update(|doc| doc["k"] = value(2))?;
     assert_eq!(fs::read_to_string(path)?, format!("{text}k = 2\n"));
+    Ok(())
+}
+
+#[test]
+fn refuses_an_update_the_reader_cannot_parse() -> io::Result<()> {
+    let path = store_path("refuses_an_update_the_reader_cannot_parse")?;
+    let mut store = Store::new(path.clone());
+    store.update(|doc| doc["k"] = value(1))?;
+    let before = fs::read(&path)?;
+    let mut nested = Array::new();
+    for _ in 1..200 {
+        let mut outer = Array::new();
+        outer.push(nested);
+        nested = outer;
+    }
+    let error = store.update(|doc| doc["k"] = value(nested)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(fs::read(&path)?, before);
+    assert_eq!(store.document()["k"].as_integer(), Some(1));
+    assert!(!path.with_added_extension("new").try_exists()?);
+
+    let mut other = Store::new(path);
+    assert!(other.refresh()?);
+    assert_eq!(other.document()["k"].as_integer(), Some(1));
+    store.update(|doc| doc["k"] = value(2))?;
+    assert!(other.refresh()?);
+    assert_eq!(other.document()["k"].as_integer(), Some(2));
     Ok(())
 }
 

@@ -56,8 +56,10 @@ and keeps its own copy. Read and update stores off the UI thread.
 `Store::update` takes an exclusive lock on a separate `.lock` file that
 stays in place. It rereads the document under the lock and passes it to
 your callback. Change only the relevant keys to preserve comments and
-unknown settings. The store writes and syncs a `.new` file beside the
-original, renames it over the original and syncs the folder on Unix.
+unknown settings. If the reader rejects the changed text, the update
+returns an error and writes nothing. Otherwise, the store writes and
+syncs a `.new` file beside the original, renames it over the original
+and syncs the folder on Unix.
 A second window builds on the first window's changes, including removals.
 
 A hand edit can race with this sequence if the editor ignores the lock.

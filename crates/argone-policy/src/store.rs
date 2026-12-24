@@ -91,9 +91,10 @@ impl Store {
     /// Run off the UI thread. Updating the same path inside the callback would deadlock.
     ///
     /// # Errors
-    /// A failed read clears the store and skips the callback. A lock or write error
-    /// leaves this copy alone. If syncing the folder failed, the file may already
-    /// have changed. Refresh before relying on it again.
+    /// A failed read clears the store and skips the callback. If the reader
+    /// rejects the changed text, the update returns an error and writes nothing.
+    /// A lock or write error leaves this copy alone. If syncing the folder failed,
+    /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
         let lock = File::options()
             .read(true)
@@ -106,9 +107,7 @@ impl Store {
         let changed = self.seen != seen;
         change(&mut document);
         let text = document.to_string();
-        if text.len() as u64 > MAX_BYTES {
-            return Err(ErrorKind::FileTooLarge.into());
-        }
+        let document = read(text.as_bytes(), MAX_BYTES)?;
 
         let draft = self.path.with_added_extension("new");
         {
