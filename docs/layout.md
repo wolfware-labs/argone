@@ -36,7 +36,8 @@ The editing view work (#42) links it in. Until then the launcher does not use
 it, and the workspace build only checks that it compiles.
 
 The shell will provide tabs for any module. The [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook)
-will protect unsaved work even when removal stops a plugin in every window.
+will ask before discarding unsaved work, including when removal stops a
+plugin in every window.
 The [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
 in `features/files` will propose a view, direct opening and saving and
 keep local history. The core owns paths. Modules never get the path of an

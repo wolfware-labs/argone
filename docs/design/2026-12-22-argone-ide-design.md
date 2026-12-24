@@ -482,8 +482,8 @@ The core refuses the message when any module fails this check, or when content n
 file's path only with read access to that file. It never gets the path of a file you pick outside
 the project.
 
-**Protecting Argone's stores.** No file grant or pick can reach Argone's current
-[store files](#workbenches), directly or through any link.
+**Protecting Argone's stores.** No file grant or pick can reach Argone's
+[stores](#workbenches), or their current files through any link.
 
 **Open documents.** A handle covers one open document in one window. It adds no rights to a
 project grant. Outside the project the handle itself grants access only to `files` and the view
