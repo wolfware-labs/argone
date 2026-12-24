@@ -1,5 +1,6 @@
-//! Rules for what Argone loads and which modules are behind a request,
-//! with no UI and no WebAssembly runtime.
+//! Rules for what Argone loads, which settings apply, how windows share
+//! stores and which modules are behind a request, with no UI and no
+//! WebAssembly runtime.
 
 #![forbid(unsafe_code)]
 
