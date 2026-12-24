@@ -59,71 +59,69 @@ and keeps its own copy. Read and update stores off the UI thread.
 
 ### Choosing a folder and file
 
-Use an absolute path under your home folder. Argone accepts a symbolic
-link to the folder. The store can be a regular file or a symbolic link
-to one. Argone reads through a linked store. The first update replaces
-that link with a regular file and leaves the target alone.
+Use an absolute path under your home folder. On Linux and macOS, you
+must own the store folder and only you may open it. Argone creates
+missing folders with mode `0700`. If Argone refuses an existing folder,
+the remedy depends on who had access.
 
-On Linux and macOS you must own the folder. You or root must own the
-file. For a link, the checks apply to its target. If the owner is
-wrong, move the store to a folder you own and use your own copy of
-the file. If the group or others can write to either one, run
-`chmod go-w` on the folder or file named in the message.
+- If others could only read or enter the folder, run `chmod 700` on it.
+- If someone else owns the folder or could write to it, move it away.
+  Let Argone create a new folder and copy back only files you have
+  checked. Changing permissions leaves any files they put there in place.
+  Anyone who already opened a file for writing can still write to it.
 
-Argone checks the folder that holds the store. It relies on you to
-choose its parent folders and any link targets. It does not check
+On Linux and macOS, if the folder is a symbolic link, Argone checks
+the target folder. If the store file is a link, Argone reads through
+it. The first update replaces the link and leaves its target alone.
+
+Choose parent folders and link targets you trust. The folder check
+cannot protect against programs running as you. Argone does not check
 access control lists on macOS. On Windows, keep stores in your profile.
-Argone relies on the profile's permissions and does not check ownership
-or access control lists there.
+Argone relies on the profile's permissions without checking them.
 
 ### Saving a change
 
-`Store::update` takes an exclusive lock on a separate `.lock` file that
-stays in place. An existing lock must be a regular file. Argone refuses
-a link, even if its target is missing. It rereads the document under
-the lock and passes it to your callback. Change only the relevant keys
-to preserve comments and unknown settings. If the reader rejects the
-changed text, the update returns an error and writes nothing.
+`Store::update` creates the folder if missing, then takes an exclusive
+lock on a separate `.lock` file that stays in place. It rereads the
+document under the lock and passes it to your callback. Change only
+the relevant keys to preserve comments and unknown settings. If the
+reader rejects the changed text, the update returns an error and
+writes nothing to the store.
 
 Argone removes any leftover `.new` file beside the original. If removal
 fails, the update stops. Argone creates a fresh `.new` file, writes
-and syncs it, then renames it over the original. On Unix it also syncs
-the folder and creates both the draft and lock with mode `0600`, so
-only the owner can read or write the saved store. A second window
-builds on the first window's changes, including removals.
+and syncs it, then renames it over the original. On Unix it creates
+the draft with mode `0600` and syncs the folder after the rename.
+A second window builds on the first window's changes, including
+removals.
 
 A hand edit can race with this sequence if the editor ignores the lock.
-One of the edits may be lost. Updates on ReFS are untested.
+One of the edits may be lost.
 
 ### Checking for changes
 
 Start one watch for all the window's stores before the first read. Refresh
 them when the watch wakes the window and before each decision that relies
-on their contents. The watch also wakes the window after two seconds with
-no event, even if the system cannot watch a folder.
+on their contents. After two seconds without an event, the timer wakes
+the window. A watch started before the folder exists relies on this timer.
 
-A refresh compares the file's identity, length and modification time.
-Keeping the previous file open lets the window notice two replacements
-between checks, even if the final text matches the original.
-On Windows, the check uses the full 128-bit ID to distinguish files on
-ReFS. If the volume cannot supply it, the check falls back to the 64-bit
-ID. Detection depends on distinct IDs for files open at the same time.
+Each refresh reads the file and compares its text with the window's copy.
+It skips parsing if the text matches. Every check uses the current text,
+even after two quick replacements. If someone undoes a change between
+checks, the window sees no change.
 
-An edit in place can escape detection if both length and modification
-time stay the same. An update always rereads the file, even in that case.
-
-Both a refresh and an update report whether the file had changed since
-the last read. The update reports changes that preceded its own write.
-A window must act on withdrawals it learns about either way.
+An update reports whether the text had changed before its own write.
+A window must act on withdrawals it learns about from either a refresh
+or an update.
 
 ### Missing files and errors
 
-A missing file or folder counts as empty on refresh. Create the folder
-before the first update. A failed folder or lock check before an update
-leaves the window's copy alone. A failed refresh or a read error during
-an update clears the copy. Treat permissions as withdrawn until the
-store can be read again. An update refuses to overwrite a file it cannot
-read.
+A missing file or folder counts as empty on refresh. The first update
+creates any missing folders. A failed folder or lock check before an
+update leaves the window's copy alone. A failed refresh or a read error
+during an update clears the copy. Treat permissions as withdrawn until
+the store can be read again. An update refuses to overwrite a file it
+cannot read.
 
 The reader accepts up to 1 MiB of UTF-8 TOML per shared store, including
 your settings. Each project or workbench file has a 64 KiB limit.

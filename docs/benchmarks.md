@@ -35,7 +35,8 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | Timing record | One operation |
 |---|---|
 | `store.refresh.first` | Create a store and read 200 keys for the first time |
-| `store.refresh.same` | Check the same store with no change |
+| `store.refresh.same` | Read and compare the text of an unchanged store with 200 keys |
+| `store.refresh.same.1mib` | Read and compare the text of an unchanged 1 MiB store with 65,536 keys |
 | `store.refresh.replaced` | Refresh one of 500 copies after a single replacement |
 | `store.update` | Lock and reread a 200-key store, check the changed text and replace the file |
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |

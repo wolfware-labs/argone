@@ -25,7 +25,8 @@ pub const MAX_UNTRUSTED_BYTES: u64 = 64 * 1024;
 /// Check every shared store at least once every two seconds.
 pub const REREAD_INTERVAL: Duration = Duration::from_secs(2);
 
-/// One window's copy of a file in a private folder outside the project.
+/// One window's copy of a store's text and parsed TOML document.
+/// Keep the store in a private folder outside the project.
 pub struct Store {
     path: PathBuf,
     text: Vec<u8>,
@@ -66,7 +67,9 @@ fn check_folder(_folder: &Path) -> io::Result<()> {
 
 impl Store {
     /// Start empty. Supply an absolute file path in a private folder.
-    /// On Unix you must own the folder and only you may write to it.
+    /// On Unix you must own the folder and only you may open it.
+    /// Choose trusted parents and link targets. Argone does not check
+    /// macOS access lists and relies on your profile on Windows.
     /// Call [`Self::refresh`] for the first read.
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -93,15 +96,13 @@ impl Store {
         &self.document
     }
 
-    /// Check for changes without locking. Refresh before relying on the contents.
-    /// Returns true for a replacement, a change in length or modification time,
-    /// or a deletion. A missing store or folder counts as empty.
+    /// Read without locking before relying on the contents. Returns true
+    /// if the text differs from this copy. A change undone between reads
+    /// goes unnoticed. A missing store or folder counts as empty.
     ///
     /// # Errors
-    /// Checks the path and folder described in [`Self::new`]. The store must be
-    /// a regular file or a link to one. On Unix you or root must own the file
-    /// and only its owner may write to it. A failed check or read clears the
-    /// store. Treat it as a withdrawal of all permissions.
+    /// A failed path or folder check (see [`Self::new`]) or a read error
+    /// clears this copy. Treat it as a withdrawal of all permissions.
     pub fn refresh(&mut self) -> io::Result<bool> {
         let Some((text, document)) = self.load()? else {
             return Ok(false);
@@ -111,16 +112,15 @@ impl Store {
         Ok(true)
     }
 
-    /// Apply a change to the latest contents under an exclusive lock.
-    /// Returns whether the store had changed *before* this update, as in [`Self::refresh`].
+    /// Create missing folders and apply a change under an exclusive lock.
+    /// Returns whether the text differed from this copy before the change.
     /// Run off the UI thread. Updating the same path inside the callback would deadlock.
     ///
     /// # Errors
-    /// Requires an existing folder as in [`Self::new`] and checks the store
-    /// as in [`Self::refresh`]. An existing lock must be a regular file.
+    /// Checks the path and folder described in [`Self::new`] before locking.
     /// A folder or lock error leaves this copy alone.
     /// A failed read clears the store and skips the callback. If the reader
-    /// rejects the changed text, the update returns an error and writes nothing.
+    /// rejects the changed text, the update leaves the file alone.
     /// A write error leaves this copy alone. If syncing the folder failed,
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
