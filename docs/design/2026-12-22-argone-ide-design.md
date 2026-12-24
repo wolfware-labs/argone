@@ -164,9 +164,9 @@ buttons and tool window buttons from its manifest. First use is opening one of i
 commands, calling one of its services, or an event it subscribes to. A module receives only the events its
 manifest lists, so local history starts at the first save without being opened.
 
-A service has a provider when an enabled module's manifest declares it, whether or not that module is running. The
-first call starts the module and waits for it. A module that fails to start, or that the core stops, provides
-nothing until it is started again; #28 settles when that happens.
+A service has a provider when an enabled module's manifest declares it, unless that module failed to start
+or the core stopped it. The module does not need to be running: the first call starts it and waits. A module
+that failed or was stopped provides nothing until it is started again; #28 settles when that happens.
 
 **Native modules** are part of the program. The editor is the only one. It stays in its own crate, meets the
 core only through `argone-abi`, and is linked into the binary; a workbench can still leave it out. Loading
