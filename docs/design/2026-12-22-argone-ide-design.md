@@ -503,7 +503,8 @@ misses a change. When it sees a withdrawal, it ends what relied on it, anywhere 
 another call: event subscriptions, streams, file watches, terminals and processes.
 
 **Plugin removal.** Removing a plugin stops it in every window. The [lifecycle hook](#lifecycle-hook)
-asks before discarding unsaved work.
+asks before discarding unsaved work. Removal withdraws all the plugin's grants and approvals in
+every window, and no window can start the removed plugin.
 
 **The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
 and event publication when each requires file read access. It also refuses another module's command requiring that
