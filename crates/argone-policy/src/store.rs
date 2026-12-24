@@ -66,7 +66,7 @@ impl Seen {
 }
 
 impl Store {
-    /// Start empty. Call [Self::refresh] for the first read.
+    /// Start empty. Call [`Self::refresh`] for the first read.
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -95,7 +95,7 @@ impl Store {
     }
 
     /// Apply a change to the latest contents under an exclusive lock.
-    /// Returns whether the store had changed *before* this update, as in [Self::refresh].
+    /// Returns whether the store had changed *before* this update, as in [`Self::refresh`].
     /// Run off the UI thread. Updating the same path inside the callback would deadlock.
     ///
     /// # Errors
@@ -163,13 +163,13 @@ impl Store {
     }
 }
 
-/// Read TOML off the UI thread. Pass [MAX_BYTES] for a shared store or
-/// [MAX_UNTRUSTED_BYTES] for project or workbench text. The reader consumes
+/// Read TOML off the UI thread. Pass [`MAX_BYTES`] for a shared store or
+/// [`MAX_UNTRUSTED_BYTES`] for project or workbench text. The reader consumes
 /// at most one byte beyond `max_bytes` to detect oversized files.
 ///
 /// # Errors
-/// Propagates I/O errors. Returns [ErrorKind::FileTooLarge] above the bound
-/// and [ErrorKind::InvalidData] for invalid UTF-8 or TOML.
+/// Propagates I/O errors. Returns [`ErrorKind::FileTooLarge`] above the bound
+/// and [`ErrorKind::InvalidData`] for invalid UTF-8 or TOML.
 pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
     let mut bytes = Vec::new();
     source
@@ -196,7 +196,7 @@ pub struct Watch {
 /// without one, a dedicated thread calls `wake`. Have it request a refresh
 /// of all stores and return promptly. Events may be combined.
 ///
-/// Use [REREAD_INTERVAL] to cover missed events or unavailable system watches.
+/// Use [`REREAD_INTERVAL`] to cover missed events or unavailable system watches.
 ///
 /// # Errors
 /// Returns an error if the interval is zero or the thread cannot start.
