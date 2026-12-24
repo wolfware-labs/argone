@@ -1,0 +1,146 @@
+# Settings and shared stores
+
+The [policy crate](../crates/argone-policy/src/settings.rs) resolves settings.
+The editor and the settings page will use the result in later milestones.
+
+## Which value wins
+
+Each setting starts with its default. The workbench can override that value,
+your changes can override the workbench, and the project can override your
+changes. Argone skips any layer that cannot set the key or supplies a value
+of the wrong type.
+
+The editor's undo limit is the first setting. For example, a workbench can
+request 64 MiB of undo history per open document.
+
+```toml
+[editor]
+undo-limit-mib = 64
+```
+
+The default is **16 MiB per document**. You, the workbench and the project
+can each set `editor.undo-limit-mib` to an integer. A value below 1 becomes
+1 MiB so a project cannot choose a tiny limit that leaves room for just
+one small edit. A value above 256 becomes 256 MiB to cap how much memory
+your edits can fill. With these bounds the setting is inert, so even an
+untrusted project may set it.
+
+If you change that workbench's limit to 32 and a project sets it to 80,
+the result is 80 MiB. If the project supplies `"80"` instead, the string
+is skipped and your 32 MiB wins.
+
+## Declaring settings
+
+Argone checks each setting when it is created. `Setting::limit` rejects
+an empty range, including one with reversed bounds. The default must
+fall within the range and may equal either bound. Only values from
+the workbench, your changes and the project are clamped.
+
+`Setting::text` rejects an inert declaration because text could name a
+program or a host. Both constructors return a `SettingError` with the
+key if the declaration is invalid.
+
+Argone looks up only declared keys. Each key can be declared only once.
+If a batch repeats a key from an earlier batch or uses the same key twice,
+`Declarations::add` refuses the entire batch.
+
+## Trust and approval
+
+Each declaration says whether the workbench or project can set the key.
+You can change any setting. The setting's effect further restricts what
+those two layers can do.
+
+| Effect | What it can change | Workbench | Project |
+|---|---|---|---|
+| Inert | Only a bounded number that starts nothing and affects only the editor | Allowed | Allowed even before trust |
+| Ordinary | Any behavior outside the other two categories | Allowed | Requires trust |
+| Access | A program, its arguments, its environment or a network host | Requires approval | Never allowed |
+
+Argone compares the workbench value with your approval before applying bounds.
+If an update changes that value, it needs your approval again. Approval
+alone sets nothing. Even in a trusted project, `.argone/` settings cannot
+set trust, grants, modules, a program, its arguments, its environment or
+a network host.
+
+## Files shared by windows
+
+A [store](../crates/argone-policy/src/store.rs) holds one TOML file in a
+private folder outside the project. Each window runs in a separate process
+and keeps its own copy. Read and update stores off the UI thread.
+
+### Choosing a folder and file
+
+Use an absolute path under your home folder. On Linux and macOS, you
+must own the store folder and only you may open it. Argone creates
+missing folders with mode `0700`.
+
+If Argone refuses an existing folder and you started Argone with
+`sudo`, start it without `sudo`. Otherwise, move the refused folder
+away, let Argone create a new one and copy back only files you have
+checked.
+
+Restricting access to the folder is not enough. Changing permissions
+leaves any files others put there in place. Anyone who already opened
+a file for writing can still write to it.
+
+On Linux and macOS, if the folder is a symbolic link, Argone checks
+the target folder. If the store file is a link, Argone reads through
+it. The first update replaces the link and leaves its target alone.
+
+Choose parent folders and link targets you trust. The folder check
+cannot protect against programs running as you. Argone does not check
+access control lists on macOS. On Windows, keep stores in your profile.
+Argone relies on the profile's permissions without checking them.
+
+### Saving a change
+
+`Store::update` creates the folder if missing, then takes an exclusive
+lock on a separate `.lock` file that stays in place. It rereads the
+document under the lock and passes it to your callback. Change only
+the relevant keys to preserve comments and unknown settings. If the
+reader rejects the changed text, the update returns an error and
+writes nothing to the store.
+
+Argone removes any leftover `.new` file beside the original. If removal
+fails, the update stops. Argone creates a fresh `.new` file, writes
+and syncs it, then renames it over the original. On Unix it creates
+the draft with mode `0600` and syncs the folder after the rename.
+A second window builds on the first window's changes, including
+removals.
+
+A hand edit can race with this sequence if the editor ignores the lock.
+One of the edits may be lost.
+
+### Checking for changes
+
+Start one watch for all the window's stores before the first read. Refresh
+them when the watch wakes the window and before each decision that relies
+on their contents. After two seconds without an event, the timer wakes
+the window. A watch started before the folder exists relies on this timer.
+
+Each refresh reads the file and compares its text with the window's copy.
+It skips parsing if the text matches. Every check uses the current text,
+even after two quick replacements. If someone undoes a change between
+checks, the window sees no change.
+
+An update reports whether the text had changed before its own write.
+A window must act on withdrawals it learns about from either a refresh
+or an update.
+
+### Missing files and errors
+
+A missing file or folder counts as empty on refresh. The first update
+creates any missing folders. A failed folder or lock check before an
+update leaves the window's copy alone. A failed refresh or a read error
+during an update clears the copy. Treat permissions as withdrawn until
+the store can be read again. An update refuses to overwrite a file it
+cannot read.
+
+The reader accepts up to 1 MiB of UTF-8 TOML per shared store, including
+your settings. Each project or workbench file has a 64 KiB limit.
+Invalid TOML, including a repeated key, invalidates the entire layer.
+Pass an empty table for an unreadable settings layer.
+
+A write error leaves the window's copy alone. If the folder sync failed,
+the replacement may already be on disk. Refresh before relying on the
+store again.

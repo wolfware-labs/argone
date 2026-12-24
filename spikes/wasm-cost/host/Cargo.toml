@@ -1,0 +1,32 @@
+[package]
+name = "wasm-cost-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bench]]
+name = "cost"
+path = "benches/cost.rs"
+harness = false
+
+[[bench]]
+name = "start"
+path = "benches/start.rs"
+harness = false
+
+[[bench]]
+name = "start_memory"
+path = "benches/start_memory.rs"
+harness = false
+
+[dependencies]
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "component-model-async"] }
+futures-executor = "=0.3.34"

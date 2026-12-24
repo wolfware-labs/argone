@@ -1,0 +1,11 @@
+package argone:wasm-cost;
+
+world cost {
+    export ping: async func(value: u32) -> u32;
+    export drain: async func(bytes: stream<u8>) -> tuple<u32, u8, u8>;
+    export inspect: async func(text: string) -> tuple<u32, u8, u8>;
+}
+
+world module {
+    export format: async func(source: string) -> string;
+}

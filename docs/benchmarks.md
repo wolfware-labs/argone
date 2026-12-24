@@ -21,6 +21,36 @@ The probe needs a readable `/proc/self/smaps_rollup` with all five fields.
 Resident set size (RSS) counts resident pages in full. Proportional set
 size (PSS) divides the cost of shared pages among the processes using them.
 
+## Settings and shared stores
+
+Run the [store](../crates/argone-policy/benches/store.rs) and
+[settings](../crates/argone-policy/benches/settings.rs) benchmarks in
+release mode. Measurements are pending a quiet machine.
+
+```sh
+cargo bench --locked -p argone-policy --bench store --profile release
+cargo bench --locked -p argone-policy --bench settings --profile release
+```
+
+| Timing record | One operation |
+|---|---|
+| `store.refresh.first` | Create a store and read 200 keys for the first time |
+| `store.refresh.same` | Read and compare the text of an unchanged store with 200 keys |
+| `store.refresh.same.1mib` | Read and compare the text of an unchanged 1 MiB store with 65,536 keys |
+| `store.refresh.replaced` | Refresh one of 500 copies after a single replacement |
+| `store.update` | Lock and reread a 200-key store, check the changed text and replace the file |
+| `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
+| `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
+| `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
+| `settings.construct.limit` | Create one limit after checking its bounds and default |
+| `settings.construct.text` | Check the effect and create one text setting |
+| `settings.construct.rejected` | Reject reversed bounds, an out-of-range default and inert text, then format the three errors |
+| `settings.declare.1000` | Add one batch of 1,000 text settings to an empty set of declarations |
+| `settings.resolve.1000` | Resolve 1,000 text settings set in every layer with a trusted project |
+
+The wake benchmark prepares a separate watch for each sample so a late
+event from one update cannot satisfy the next wait.
+
 ## Adding a benchmark
 
 Use a Cargo bench target with `harness = false`. From a file in
@@ -74,7 +104,7 @@ passes or fails. The launcher currently exits without opening a window.
 
 ## Comparing runs
 
-1. Keep the raw records with the commit, Cargo.lock digest, toolchain,
+1. Keep the raw records with the commit, toolchain,
    build target and profile. Record the machine, kernel, CPU, GPU, driver,
    display backend, window size, cache state, workload revision and input size.
    Hold the environment, workload and operation count constant between builds.
@@ -87,10 +117,36 @@ passes or fails. The launcher currently exits without opening a window.
    were cold. Use the median of three subsequent warm runs. For input latency,
    keep the timestamps and pair IDs for each event and its frame. A loop
    average can hide a delayed frame.
-4. Report both PSS and RSS in bytes. Identify the largest PSS component.
-   Record spike results in `docs/spikes/<capability id>.md`. Publish each
-   result as it is. When one is clearly worse than the last
-   published result, say why.
+4. Keep RSS and PSS in bytes in the records. The tables show MB
+   (1,000,000 bytes). Identify the largest PSS component.
+   [Publish each result](#publishing-results) as it is. When one is
+   clearly worse than the last published result, say why.
+
+## Publishing results
+
+Keep three files together in `docs/spikes/` for a spike or
+`docs/benchmarks/` for a product benchmark. Use the capability ID or
+benchmark name as the file stem. The `.md` page gives the conclusions,
+method and run conditions and links to the `.tsv` records and the
+generated `.results.md` tables.
+
+Use a POSIX shell or PowerShell 7 to capture UTF-8 output. Windows
+PowerShell 5.1 redirects to UTF-16. Discard trial output. Start a new
+file and append the full sequence four times from the same build.
+Keep the operation counts fixed. The first record for each kind and
+name is the first round. The other three give the warm median.
+
+Generate the tables from the repository root, as in the
+[WebAssembly experiment](spikes/C0.6.md).
+
+```sh
+cargo run --locked -p argone --example results -- docs/spikes/C0.6.tsv
+```
+
+Only result records go to standard output. Send run conditions to
+standard error. The first benchmark that needs a new record kind adds
+its writer, reader and table in `tools/bench` and tests them in the
+[harness tests](../crates/argone/tests/benchmarks.rs).
 
 ## Module signature verification
 

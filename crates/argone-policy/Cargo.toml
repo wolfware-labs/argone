@@ -8,7 +8,12 @@ publish.workspace = true
 
 [dependencies]
 ed25519-dalek.workspace = true
+notify.workspace = true
 sha2.workspace = true
+toml_edit.workspace = true
+
+[target."cfg(unix)".dependencies]
+nix.workspace = true
 
 [[bench]]
 name = "chain"
@@ -19,7 +24,15 @@ name = "module_registry"
 harness = false
 
 [[bench]]
+name = "settings"
+harness = false
+
+[[bench]]
 name = "signature"
+harness = false
+
+[[bench]]
+name = "store"
 harness = false
 
 [lints]

@@ -20,7 +20,7 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 - [x] **C0.3 Module boundary check:** CI fails when a module depends on another module.
 - [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds and set beside the design's reference points.
 - [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
-- [ ] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
+- [x] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
 - [ ] **C0.7 Spike: terminal output through WASM:** throughput and echo latency of a terminal running as a module are reported.
 - [ ] **C0.9 Spike: reused crates on WASM:** we know which OpenIDEA crates compile to WASM and what each needs from the host.
 - [x] **C0.10 Decision: contribution terms:** outside contributions need the [Contributor License Agreement](CLA.md).
@@ -38,7 +38,7 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 - [x] **C1.19 Policy crate:** the module registry and signature checks, and later settings layers, trust, grants, manifests and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
 - [x] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
-- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings, and no project sets a program, its arguments, its environment or a network host. Every store that windows share follows the design's one rule for changing it.
+- [x] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings, and no project sets a program, its arguments, its environment or a network host. Every store that windows share follows the design's one rule for changing it.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits. The core stops and reports a module that fails or overruns.
 - [ ] **C1.22 Lifecycle hook:** the core [asks running modules](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook) about unsaved work before a change or exit. Repeated changes have a fixed limit. You decide whether to proceed when a module is unresponsive. The host still enforces its computing limit.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities, what it adds and the events it subscribes to.
