@@ -8,7 +8,7 @@ mod window;
 
 pub use document::Document;
 pub use input::Input;
-pub use pairs::{Pairs, Row};
+pub use pairs::{Pairs, Row, summary};
 pub use window::Window;
 
 use artic::Report;

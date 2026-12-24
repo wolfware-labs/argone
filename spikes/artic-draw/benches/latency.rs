@@ -1,6 +1,6 @@
 use artic::Report;
 use artic::render::{RenderError, Renderer, Scene, SurfaceId, SurfaceView, Target, TargetKind};
-use artic_draw::{Document, Input, Pairs, Row, Window, run};
+use artic_draw::{Document, Input, Pairs, Row, Window, run, summary};
 use artic_platform::{
     AppHandler, Clock, Code, HostContext, HostEvent, Key, KeyState, KeyValue, NamedKey,
     PointerWheel, StageTimes, SurfaceInfo, SurfaceLoss, TextInput, Waker, WheelDelta,
@@ -244,11 +244,8 @@ impl Script {
                 times.push((row.end - row.start).as_nanos());
                 missing += usize::from(row.gpu.is_none());
             }
-            times.sort_unstable();
             let n = times.len();
-            let median = (times[n / 2 - 1] + times[n / 2]) / 2;
-            let p95 = times[(95 * n).div_ceil(100) - 1];
-            let max = times[n - 1];
+            let (median, p95, max) = summary(&mut times);
             println!("v1\tsummary\t{kind}\t{n}\t{median}\t{p95}\t{max}\t{missing}");
         }
         Ok(())

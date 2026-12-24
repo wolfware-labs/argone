@@ -77,9 +77,31 @@ impl Pairs {
     }
 }
 
+/// Sort the times in nanoseconds and return the median, 95th percentile and maximum.
+/// The benchmark supplies an even number of times, at least two.
+pub fn summary(times: &mut [u128]) -> (u128, u128, u128) {
+    times.sort_unstable();
+    let n = times.len();
+    let median = (times[n / 2 - 1] + times[n / 2]) / 2;
+    let p95 = times[(95 * n).div_ceil(100) - 1];
+    let max = times[n - 1];
+    (median, p95, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_figures_of_500_times() {
+        let mut times: Vec<_> = (0..500u128)
+            .map(|i| {
+                let k = (i * 7) % 500 + 1;
+                k * k
+            })
+            .collect();
+        assert_eq!(summary(&mut times), (62_750, 225_625, 250_000));
+    }
 
     #[test]
     fn pairs_wait_for_their_revision() {
