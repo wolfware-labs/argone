@@ -8,7 +8,7 @@ use toml_edit::{Item, Table};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Setting {
     /// Dotted path of the key in each TOML table.
-    pub key: &'static str,
+    pub key: String,
     /// Accepted type, default and any bounds.
     pub kind: Kind,
     /// What applying the setting can do.
@@ -78,7 +78,7 @@ pub struct Layers<'a> {
 /// Interim home of the editor's declarations until it supplies them through the ABI.
 pub fn built_in() -> Vec<Setting> {
     vec![Setting {
-        key: "editor.undo-limit-mib",
+        key: "editor.undo-limit-mib".into(),
         kind: Kind::Limit {
             default: 16,
             min: 1,
@@ -92,10 +92,10 @@ pub fn built_in() -> Vec<Setting> {
 
 /// Resolve each distinct declared key. Later usable values win in the order
 /// default, workbench, your changes, project. Undeclared keys have no effect.
-pub fn resolve(settings: &[Setting], layers: &Layers<'_>) -> BTreeMap<&'static str, Value> {
+pub fn resolve(settings: &[Setting], layers: &Layers<'_>) -> BTreeMap<String, Value> {
     settings
         .iter()
-        .map(|setting| (setting.key, setting.resolve(layers)))
+        .map(|setting| (setting.key.clone(), setting.resolve(layers)))
         .collect()
 }
 

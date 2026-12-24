@@ -111,7 +111,7 @@ fn skips_values_it_cannot_use() {
 
 fn text_setting(effect: Effect) -> Setting {
     Setting {
-        key: "key",
+        key: "key".into(),
         kind: Kind::Text {
             default: "default".into(),
         },
@@ -119,6 +119,26 @@ fn text_setting(effect: Effect) -> Setting {
         workbench: true,
         project: true,
     }
+}
+
+#[test]
+fn resolved_keys_outlive_their_declarations() {
+    let empty = Table::new();
+    let layers = Layers {
+        workbench: &empty,
+        approved: &empty,
+        yours: &table("editor.color = 'blue'"),
+        project: &empty,
+        trusted: false,
+    };
+    let result = {
+        let settings = [Setting {
+            key: format!("{}.color", "editor"),
+            ..text_setting(Effect::Ordinary)
+        }];
+        resolve(&settings, &layers)
+    };
+    assert_eq!(result["editor.color"], Value::Text("blue".into()));
 }
 
 #[test]
@@ -290,7 +310,7 @@ fn built_in_settings_are_valid() {
     let settings = built_in();
     let mut keys = BTreeSet::new();
     for setting in &settings {
-        assert!(keys.insert(setting.key));
+        assert!(keys.insert(&setting.key));
         if let Kind::Limit { default, min, max } = setting.kind {
             assert!((min..=max).contains(&default));
         }

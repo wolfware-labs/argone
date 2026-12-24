@@ -2,7 +2,6 @@
 
 use std::hint::black_box;
 use std::io;
-use std::sync::LazyLock;
 
 use argone_policy::settings::{Effect, Kind, Layers, Setting, Value, built_in, resolve};
 use argone_policy::store::read;
@@ -25,13 +24,15 @@ fn main() -> io::Result<()> {
     assert_eq!(current()["editor.undo-limit-mib"], Value::Limit(64));
     bench::measure("settings.resolve.built_in", 100_000, current)?;
 
-    static KEYS: LazyLock<Vec<String>> =
-        LazyLock::new(|| (0..1000).map(|i| format!("key{i}")).collect());
     let mut settings = Vec::new();
     let mut workbench = Table::new();
     let mut yours = Table::new();
     let mut project = Table::new();
-    for key in KEYS.iter() {
+    for i in 0..1000 {
+        let key = format!("key{i}");
+        workbench.insert(&key, value("workbench"));
+        yours.insert(&key, value("yours"));
+        project.insert(&key, value("project"));
         settings.push(Setting {
             key,
             kind: Kind::Text {
@@ -41,9 +42,6 @@ fn main() -> io::Result<()> {
             workbench: true,
             project: true,
         });
-        workbench.insert(key, value("workbench"));
-        yours.insert(key, value("yours"));
-        project.insert(key, value("project"));
     }
     let layers = Layers {
         workbench: &workbench,
