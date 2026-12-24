@@ -1,15 +1,23 @@
 //! TOML files shared by windows in separate processes.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
+use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use same_file::Handle;
 use toml_edit::DocumentMut;
 
 /// A store or a settings layer may contain at most 1 MiB of TOML.
 pub const MAX_BYTES: u64 = 1024 * 1024;
+
+/// Check every shared store at least once every two seconds.
+pub const REREAD_INTERVAL: Duration = Duration::from_secs(2);
 
 /// One window's copy of a file in a private folder outside the project.
 pub struct Store {
@@ -146,4 +154,78 @@ pub fn read(source: impl Read) -> io::Result<DocumentMut> {
     let text = str::from_utf8(&bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     text.parse()
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))
+}
+
+/// A window's watch. Dropping it stops the timer and the system watch.
+/// One last wake may still run.
+#[must_use]
+pub struct Watch {
+    _keep_alive: Arc<SyncSender<()>>,
+    _watcher: Option<RecommendedWatcher>,
+}
+
+/// Watch the absolute paths of a window's stores before their first refresh.
+/// Start a new watch when the set changes. On a file event or after `every`
+/// without one, a dedicated thread calls `wake`. Have it request a refresh
+/// of all stores and return promptly. Events may be combined.
+///
+/// Use [REREAD_INTERVAL] to cover missed events or unavailable system watches.
+///
+/// # Errors
+/// Returns an error if the interval is zero or the thread cannot start.
+pub fn watch(
+    paths: &[PathBuf],
+    every: Duration,
+    wake: impl Fn() + Send + 'static,
+) -> io::Result<Watch> {
+    if every.is_zero() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let names: BTreeSet<_> = paths
+        .iter()
+        .filter_map(|p| p.file_name().map(ToOwned::to_owned))
+        .collect();
+    let folders: BTreeSet<_> = paths.iter().filter_map(|p| p.parent()).collect();
+    let (send, receive) = mpsc::sync_channel(1);
+    let keep_alive = Arc::new(send);
+    let sender = Arc::downgrade(&keep_alive);
+    let config = Config::default().with_event_kinds(EventKindMask::CORE);
+    let mut watcher = RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            let relevant = match event {
+                Err(_) => true,
+                Ok(event) => {
+                    event.need_rescan()
+                        || event
+                            .paths
+                            .iter()
+                            .any(|path| path.file_name().is_some_and(|name| names.contains(name)))
+                }
+            };
+            if relevant && let Some(send) = sender.upgrade() {
+                let _ = send.try_send(());
+            }
+        },
+        config,
+    )
+    .ok();
+    if let Some(watcher) = &mut watcher {
+        for folder in folders {
+            let _ = watcher.watch(folder, RecursiveMode::NonRecursive);
+        }
+    }
+    thread::Builder::new()
+        .name("store-watch".into())
+        .spawn(move || {
+            while !matches!(
+                receive.recv_timeout(every),
+                Err(RecvTimeoutError::Disconnected)
+            ) {
+                wake();
+            }
+        })?;
+    Ok(Watch {
+        _keep_alive: keep_alive,
+        _watcher: watcher,
+    })
 }

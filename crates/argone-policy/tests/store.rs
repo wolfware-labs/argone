@@ -3,10 +3,11 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use argone_policy::store::{MAX_BYTES, Store, read};
+use argone_policy::store::{MAX_BYTES, REREAD_INTERVAL, Store, Watch, read, watch};
 use toml_edit::value;
 
 fn store_path(test: &str) -> io::Result<PathBuf> {
@@ -215,5 +216,86 @@ fn unreadable_stores_are_empty() -> io::Result<()> {
         assert!(store.document().is_empty());
         assert_eq!(fs::read(&path)?, bytes);
     }
+    Ok(())
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_millis(300);
+
+fn watch_events(paths: &[PathBuf], every: Duration) -> io::Result<(Watch, Receiver<()>)> {
+    let (send, receive) = mpsc::channel();
+    let guard = watch(paths, every, move || {
+        let _ = send.send(());
+    })?;
+    Ok((guard, receive))
+}
+
+fn wait_for_quiet(events: &Receiver<()>) {
+    let start = Instant::now();
+    loop {
+        match events.recv_timeout(QUIET) {
+            Err(RecvTimeoutError::Timeout) => return,
+            Err(RecvTimeoutError::Disconnected) => panic!("watch stopped"),
+            Ok(()) => assert!(start.elapsed() < WAIT, "watch never settled"),
+        }
+    }
+}
+
+#[test]
+fn wakes_after_a_replacement() -> io::Result<()> {
+    let first = store_path("wakes_after_a_replacement")?;
+    let other = first.with_file_name("other");
+    fs::create_dir(&other)?;
+    let second = other.join("trust.toml");
+    let missing = first.with_file_name("missing").join("grants.toml");
+    let paths = [first, missing, second];
+    let (_guard, events) = watch_events(&paths, Duration::from_secs(3600))?;
+    for path in [&paths[0], &paths[2]] {
+        Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+        events
+            .recv_timeout(WAIT)
+            .expect("replacement should wake the window");
+        wait_for_quiet(&events);
+    }
+    Ok(())
+}
+
+#[test]
+fn stays_quiet_when_nothing_changed() -> io::Result<()> {
+    let path = store_path("stays_quiet_when_nothing_changed")?;
+    let (guard, events) = watch_events(std::slice::from_ref(&path), Duration::from_secs(3600))?;
+    let mut store = Store::new(path.clone());
+    store.update(|doc| doc["k"] = value(1))?;
+    events
+        .recv_timeout(WAIT)
+        .expect("initial update should wake the window");
+    wait_for_quiet(&events);
+
+    for _ in 0..10 {
+        assert!(!store.refresh()?);
+    }
+    fs::write(path.with_added_extension("lock"), "lock")?;
+    assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout));
+    drop(guard);
+    assert_eq!(
+        events.recv_timeout(WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    Ok(())
+}
+
+#[test]
+fn wakes_at_the_interval() -> io::Result<()> {
+    assert_eq!(REREAD_INTERVAL, Duration::from_secs(2));
+    let path = store_path("wakes_at_the_interval")?.join("missing.toml");
+    let (_guard, events) = watch_events(&[path], Duration::from_millis(20))?;
+    for _ in 0..3 {
+        events
+            .recv_timeout(WAIT)
+            .expect("the timer should wake the window");
+    }
+    assert!(
+        matches!(watch(&[], Duration::ZERO, || {}), Err(e) if e.kind() == ErrorKind::InvalidInput)
+    );
     Ok(())
 }
