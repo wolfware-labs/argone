@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use argone_policy::signature::{PublicKey, signed_message, verify};
+use argone_policy::signature::{PublicKey, attach, signed_message, verify};
 use ed25519_dalek::{Signer, SigningKey};
 
 mod support;
@@ -76,6 +76,42 @@ fn signs_a_component_and_preserves_existing_files() {
     }
     run(&dir, &["message", "module", "module"], 1, "module");
     assert_eq!(fs::read(dir.join("module")).unwrap(), MODULE);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn checks_who_signed_a_module() {
+    let dir = directory("check");
+    fs::write(dir.join("unsigned"), MODULE).unwrap();
+    run(&dir, &["check", "unsigned"], 1, r#""unsigned": not signed"#);
+
+    let key = [1, 2]
+        .map(|seed| SigningKey::from_bytes(&[seed; 32]))
+        .into_iter()
+        .find(|key| option_env!("ARGONE_TEST_PUBLIC_KEY") != Some(public_hex(key).as_str()))
+        .unwrap();
+    let public = PublicKey(key.verifying_key().to_bytes());
+    let signature = key.sign(&signed_message(MODULE).unwrap());
+    let mut signed = attach(MODULE, public, &signature.to_bytes()).unwrap();
+    fs::write(dir.join("publisher"), &signed).unwrap();
+    run(
+        &dir,
+        &["check", "publisher"],
+        1,
+        r#""publisher": signed by a key this build does not trust"#,
+    );
+    *signed.last_mut().unwrap() ^= 1;
+    fs::write(dir.join("damaged"), signed).unwrap();
+    run(
+        &dir,
+        &["check", "damaged"],
+        1,
+        r#""damaged": invalid module signature"#,
+    );
+    run(&dir, &["check", "missing"], 1, r#""missing":"#);
+    run(&dir, &["check"], 2, "usage");
+    run(&dir, &["check", "unsigned", "extra"], 2, "usage");
+    run(&dir, &["unknown", "unsigned"], 2, "usage");
     fs::remove_dir_all(dir).unwrap();
 }
 

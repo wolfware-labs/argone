@@ -1,4 +1,4 @@
-//! Prepare the bytes to sign and attach a verified signature to a component.
+//! Prepare signing messages, attach signatures and check who signed a component.
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use argone_policy::signature::{PublicKey, SignatureError, attach, signed_message};
+use argone_policy::signer::{Signer, TrustedKeys};
 
 fn write_new(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = File::create_new(path)?;
@@ -27,8 +28,12 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_new(path, |file| file.write_all(bytes)).map_err(|error| format!("{path:?}: {error}"))
 }
 
+fn read_module(module: &Path) -> Result<Vec<u8>, String> {
+    fs::read(module).map_err(|error| format!("{module:?}: {error}"))
+}
+
 fn message(module: &Path, output: &Path) -> Result<(), String> {
-    let file = fs::read(module).map_err(|error| format!("{module:?}: {error}"))?;
+    let file = read_module(module)?;
     let bytes = signed_message(&file).map_err(|error| format!("{module:?}: {error}"))?;
     save(output, &bytes)
 }
@@ -61,7 +66,7 @@ fn attach_signature(
     signature: &Path,
     output: &Path,
 ) -> Result<(), String> {
-    let file = fs::read(module).map_err(|error| format!("{module:?}: {error}"))?;
+    let file = read_module(module)?;
     let public_key = read_key(key)?;
     let bytes = read_signature(signature)?;
     let signed = attach(&file, public_key, &bytes).map_err(|error| match error {
@@ -71,9 +76,26 @@ fn attach_signature(
     save(output, &signed)
 }
 
+fn require_argone(signer: Signer) -> Result<(), &'static str> {
+    match signer {
+        Signer::Argone => Ok(()),
+        Signer::Publisher(_) => Err("signed by a key this build does not trust"),
+        Signer::Unsigned => Err("not signed"),
+    }
+}
+
+fn check(module: &Path) -> Result<(), String> {
+    let file = read_module(module)?;
+    let signer = TrustedKeys::built_in()
+        .signer(&file)
+        .map_err(|error| format!("{module:?}: {error}"))?;
+    require_argone(signer).map_err(|error| format!("{module:?}: {error}"))
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
     let result = match args.as_slice() {
+        [cmd, module] if cmd.as_os_str() == "check" => check(module),
         [cmd, module, output] if cmd.as_os_str() == "message" => message(module, output),
         [cmd, module, key, signature, output] if cmd.as_os_str() == "attach" => {
             attach_signature(module, key, signature, output)
@@ -81,7 +103,8 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: argone-sign message <module.wasm> <message.bin> or \
-                 argone-sign attach <module.wasm> <key.hex> <signature.bin> <signed.wasm>"
+                 argone-sign attach <module.wasm> <key.hex> <signature.bin> <signed.wasm> or \
+                 argone-sign check <module.wasm>"
             );
             return ExitCode::from(2);
         }
@@ -102,6 +125,16 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_only_argone() {
+        assert_eq!(require_argone(Signer::Argone), Ok(()));
+        assert_eq!(require_argone(Signer::Unsigned), Err("not signed"));
+        assert_eq!(
+            require_argone(Signer::Publisher(PublicKey([0; 32]))),
+            Err("signed by a key this build does not trust")
+        );
+    }
 
     #[test]
     fn removes_partial_output_on_write_failure() {
