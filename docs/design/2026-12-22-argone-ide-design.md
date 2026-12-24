@@ -281,10 +281,11 @@ replaces control, line-break and text-direction characters. It supplies the modu
 identity it knows. The dialog limits the list and says how many more items there are. #29 sets the limits.
 Only you can answer the dialog.
 
-Before removing a plugin, every window using it runs the hook. The core waits until all those windows
-are ready or you choose to discard unsaved work. Only then does it stop the plugin in all of them and
-remove it. Cancel keeps the plugin installed and tells all affected windows to resume. Withdrawing
-trust, a grant or an approval never waits for this hook.
+While removal is pending, no window can start the plugin. Every window using it runs the hook.
+The dialog lists any window that fails to answer as unresponsive. Removal waits until all affected
+windows are ready or you choose to discard unsaved work. Cancel keeps the plugin installed, lets it
+start again and tells all affected windows to resume. Withdrawing trust, a grant or an approval
+never waits for this hook.
 
 The same rules apply on Linux, macOS and Windows. Argone needs artic to deliver a close request before the
 runner closes the window. On macOS it also needs a way to replace or intercept the default Quit command,
@@ -499,6 +500,9 @@ document, so saving through a symbolic link leaves the link intact.
 the path. For an existing file it also compares the file's identity with each store file's identity.
 It uses the device and inode on Linux and macOS and the volume and file ID on Windows. A match
 blocks the operation even when a hard link gives the store file a different path.
+The check covers current store files. After Argone replaces a file, a hard link made earlier still
+points to the old copy, which the check no longer covers.
+The core's file service offers plugins no operation to create a hard link.
 
 **Open documents.** A document handle identifies one open document in one window. Closing the
 document invalidates the handle. On each use the core checks the holder and the rights on the
@@ -531,8 +535,12 @@ immediately in its window. Before relying on a stored decision, a window checks 
 rereads it if it changed. If the window cannot read the store, it refuses access. Every check after replacement
 sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
-another call: event subscriptions, streams, file watches, terminals and processes. Plugin removal
-follows the [lifecycle hook](#lifecycle-hook) in every window using the plugin.
+another call: event subscriptions, streams, file watches, terminals and processes.
+
+After the [lifecycle hook](#lifecycle-hook), removing a plugin deletes its stored grants and program
+approvals. Every window checks and watches the installed plugin store as it does for a withdrawal.
+Each refuses the removed plugin, even if it never used it, and stops it if running. If you continue
+when a window is unresponsive, that window stops the plugin the next time it reads the store.
 
 **The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
 and event publication when each requires file read access. It also refuses another module's command requiring that
