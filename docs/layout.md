@@ -9,7 +9,7 @@ cargo build --locked --workspace
 cargo build --locked -p argone-minimal --target wasm32-wasip2
 ```
 
-The first command builds all six crates for the host, including the desktop
+The first command builds all seven crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module as a WASI Preview 2 component.
 Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
@@ -20,8 +20,9 @@ the results of the WASM call spike (#18).
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and module host |
+| `crates/argone-policy` | `argone-policy` | Module registry, signature checks and the [`argone-sign` tool](signing.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
-| `native/editor` | `argone-editor` | Separately built native library |
+| `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
 | `tools/bench` | No package | Benchmarks and tests include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
@@ -30,9 +31,14 @@ Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
 another module.
 
-`features/minimal` exists only to check the component build. Remove it and
-switch the build check to the first real WebAssembly module in the same change
-that adds that module.
+The editor is a crate of its own that becomes part of the `argone` program.
+The editing view work (#42) links it in. Until then the launcher does not use
+it, and the workspace build only checks that it compiles.
+
+`features/minimal` checks the component build, and stands in for Argone's
+own WebAssembly modules when M1 tests packaging, signing and updates. Remove
+it and switch those checks to the first real WebAssembly module in the same
+change that adds that module.
 
 ## Check module dependencies
 

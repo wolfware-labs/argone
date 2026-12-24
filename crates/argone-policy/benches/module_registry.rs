@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hint::black_box;
 use std::io;
 
-use argone_core::registry::{Registry, Start};
+use argone_policy::registry::{Registry, Start};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
