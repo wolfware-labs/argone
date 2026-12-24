@@ -390,7 +390,8 @@ publisher changes.
   known by its signed id. The approval is for that path and hash, and holds in every trusted project and for a
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
-- **Reading and writing files** are separate grants. Project grants cover only files inside the project.
+- **Reading and writing files** are separate grants. Project grants cover only files whose path,
+  with symbolic links resolved, is under the project root.
   The [access rules](#access-rules) cover open documents inside and outside it.
   Writing files is shown as full access too, because settings and build files can name code that runs
   later. Writing to `.git` or `.argone` is a grant of its own.
