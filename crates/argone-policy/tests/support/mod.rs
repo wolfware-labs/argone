@@ -1,3 +1,5 @@
+//! Create fresh test directories even after an interrupted run.
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

@@ -84,3 +84,6 @@ jobs:
           grep -F 'evaluation panicked: ARGONE_TEST_PUBLIC_KEY is for debug builds only' "$RUNNER_TEMP/refusal.txt"
       - name: Build the WASI component
         run: cargo build --locked -p argone-minimal --target wasm32-wasip2
+      - name: Package and sign the WebAssembly modules with a test key
+        if: matrix.platform == 'Linux'
+        run: python3 -I -B tools/test_package_modules.py

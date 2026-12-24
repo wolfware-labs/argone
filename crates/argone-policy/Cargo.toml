@@ -11,6 +11,10 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 
 [[bench]]
+name = "chain"
+harness = false
+
+[[bench]]
 name = "module_registry"
 harness = false
 

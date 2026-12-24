@@ -20,7 +20,7 @@ the results of the WASM call spike (#18).
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and module host |
-| `crates/argone-policy` | `argone-policy` | Module registry, signature checks and the [`argone-sign` tool](signing.md), with no UI, WebAssembly runtime or unsafe code |
+| `crates/argone-policy` | `argone-policy` | Module registry, signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
@@ -48,6 +48,8 @@ such view.
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
 it and switch those checks to the first real WebAssembly module in the same
 change that adds that module.
+See [how to package Argone's modules](signing.md#package-argones-modules)
+to build and sign each WebAssembly module.
 
 ## Check module dependencies
 
