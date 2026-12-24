@@ -16,6 +16,10 @@ toml_edit.workspace = true
 nix.workspace = true
 
 [[bench]]
+name = "chain"
+harness = false
+
+[[bench]]
 name = "module_registry"
 harness = false
 

@@ -67,6 +67,24 @@ cost per operation.
 Call `sample.write_record(output, name)` on the sample from `snapshot()`
 to write a memory record. The name follows the same rules as `measure`.
 
+## Caller chains
+
+```sh
+cargo bench --locked -p argone-policy --bench chain --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/chain.rs) checks the
+chains before timing 100,000 operations per row. Each pass leaves the
+sender's chain intact. The number in the row name counts the modules
+in the resulting chain.
+
+| Row | One operation |
+|---|---|
+| `chain.begin` | Start a chain with one module. |
+| `chain.pass.2` | Pass from one module to a second. |
+| `chain.pass.2.present` | Pass back to the first module in a chain of two. |
+| `chain.pass.17` | Pass from a chain of 16 modules to a new receiver. |
+
 ## Product measurements still needed
 
 The [performance aims](design/2026-12-22-argone-ide-design.md#performance-aims)
