@@ -38,10 +38,10 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 - [x] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
 - [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
-- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings. Every store that windows share follows the design's one rule for changing it.
+- [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings, and no project sets a program, its arguments, its environment or a network host. Every store that windows share follows the design's one rule for changing it.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities, what it adds and the events it subscribes to.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers. Withdrawn access is refused at the next check and ends what relied on it, in every window.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers. Withdrawn access is refused at the next check and ends what relied on it, in every window. The design's access test, with a plugin that has no grants, passes.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
 - [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project. Trust belongs to a folder's path and filesystem identity, and a replaced folder asks again.
@@ -76,10 +76,10 @@ Done when: You can pick, customize, export and import a workbench.
 - [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals, and the card's description, icon and color.
 - [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
 - [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
-- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, reset your changes to a workbench after confirming, and list your workbenches on one page.
+- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, reset your changes to a workbench after confirming, and list your workbenches on one page. A list shows the grants and program approvals you gave, and you can withdraw each one. A change that would close a document you never saved asks first, and you can cancel it.
 - [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks; tests use hostile archives.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
-- [ ] **C3.7 Project trust prompt:** trust a project or keep it untrusted.
+- [ ] **C3.7 Project trust prompt:** trust a project, keep it untrusted, or withdraw its trust later.
 
 ## M4: Rust intelligence
 
@@ -123,7 +123,7 @@ Done when: Daily Git work happens inside the IDE.
 - [ ] **C7.4 Branches, pull and push:** create, switch and sync branches.
 - [ ] **C7.5 Log and blame:** history of the repository and authors per line.
 - [ ] **C7.6 Merge conflict tool:** three panes to resolve conflicts.
-- [ ] **C7.7 Create a repository and clone:** from the new project and welcome screens; a clone starts untrusted.
+- [ ] **C7.7 Create a repository and clone:** from the new project and welcome screens; a clone runs only the approved git, with hooks off, and starts untrusted.
 
 ## M8: Sign-in and settings sync
 

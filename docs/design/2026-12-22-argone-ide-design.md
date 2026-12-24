@@ -155,8 +155,10 @@ Rules, each checked in CI once the part it covers is built:
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
-not loaded, and the editor, which is part of the program, is not started. When the workbench turns off a
-module that is running, the core stops it. An enabled
+not loaded, and the editor, which is part of the program, is not started. When the workbench turns off a module
+that is running, the core stops it. Before any change to the workbench that would close open documents, the core
+saves the files among them. It then asks you about each document that was never saved, a commit message
+included, and about each file it could not save. You can cancel, and then the workbench stays as it was. An enabled
 WASM module starts on first use, and from then on it is **running**. Until then the core draws its menus, toolbar
 buttons and tool window buttons from its manifest. First use is opening one of its views, running one of its
 commands, calling one of its services, or an event it subscribes to. A module receives only the events its
@@ -220,13 +222,20 @@ Settings resolve in this order, later wins:
 3. **your layer** for that workbench (every change you make in the IDE lands here)
 4. project settings (`.argone/` in the project)
 
-A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it
-is inert, and its maximum when it is a limit. For example, the editor keeps up to 16 MiB of undo history
+A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it is
+inert, whether other modules may read it, and its lowest and highest values when it is a limit. A setting
+belongs to the one module that declares it. Its name is that module's id, a dot and a last part that has no dot.
+The core's own settings start with `core.`, and no module's id is `core` or starts with `core.`. A manifest that
+declares a setting under any other id than its own is refused.
+For example, the editor keeps up to 16 MiB of undo history
 for each open document. A workbench, your layer and a project can each change that, from 1 MiB to 256 MiB.
 A value outside this range becomes the nearest bound. A setting that names a program, its arguments, its
 environment or a network host is never inert, and takes effect from a workbench only after you approve it
-("Trust and safety"). A module can change only the settings its own manifest declares, and never one that
-names a program, its arguments, its environment or a network host.
+("Trust and safety"). A module can read the settings its own manifest declares and those that another module, or
+the core, marks as readable by others. It can change only the settings its own manifest declares, and never one
+that names a program, its arguments, its environment or a network host. Its changes go to your layer. A run
+configuration names a program too, so a module can only fill in a form that the core draws, and the core keeps
+the configuration once you confirm it.
 
 You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
 new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
@@ -267,15 +276,19 @@ it opens the project), so a folder deleted and recreated, or swapped for another
 asks again. A project you create in
 Argone starts trusted only when Argone made its folder or the folder was empty, and no parent folder is an
 untrusted project. A cloned project starts untrusted, and cloning drops any trust or grants stored for that
-path. Until a project is trusted nothing starts a
+path. A clone that you start yourself may run the approved git without a trusted project, whether or not a
+project is open. The core allows it only to clone into a new or empty folder, with hooks off and without running
+any program that the repository configures. A module cannot change these limits.
+Until a project is trusted nothing starts a
 process on the project's behalf: no language server, build, run configuration, terminal or git, since each
 can run a program the project names (a Git config can name one too). Git information shown in an untrusted
 project is read with a library that never runs configured programs. The core enforces this in its host
 services, so a module cannot skip it.
 
 **Project settings.** Until the project is trusted, `.argone/` is ignored except for inert editor settings
-such as indentation. It can never set trust, grant a capability, install a module or name an executable
-path, trusted or not.
+such as indentation. Trusted or not, it can never set trust, grant a capability, approve a program, install a
+module, or set a program, its arguments, its environment or a network host. Program flags for one project go in
+your run configurations, which Argone keeps outside the project.
 
 **Module identity.** Argone's own WASM modules are signed. The editor is part of the program, which has its own
 signature or attestation. The ids of all of them are reserved.
@@ -287,19 +300,23 @@ publisher changes.
 **Capabilities** are declared in the manifest and enforced by the host:
 
 - **Running a program, or a terminal,** is full access to the user's account and is shown as exactly that.
-  It is never treated as a narrow grant. The user approves the program's resolved path, outside the project;
-  its hash is pinned and the user is asked again when the file changes. An approval belongs to the module
-  that asked, for that path and hash, and holds in every trusted project. Programs start without a shell,
+  It is never treated as a narrow grant. The user approves the program's resolved path, outside the project; its
+  hash is pinned and the user is asked again when the file changes. At each start the core checks the hash, and
+  that the resolved path is outside the open project. An approval belongs to the module that asked: a plugin has
+  the same identity here as for its grants, so a changed publisher asks again, and one of Argone's modules is
+  known by its signed id. The approval is for that path and hash, and holds in every trusted project and for a
+  clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
 - **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
   project files is shown as full access too, because build files and settings in a trusted project name code
   that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
 
-Importing a workbench shows what it would install and run, with every setting that names a program, its
-arguments, its environment or a network host, and asks first. An update to a workbench that adds or changes any
-of these shows the change and asks again; until you approve, the new value has no effect. A workbench never sets
-trust, grants a capability or adds a trusted key.
+Importing a workbench shows what it would install and run, with every setting and run configuration template
+that names a program, its arguments, its environment or a network host, and asks first. An update to a workbench
+that adds or changes a plugin, such a setting or such a template shows the change and asks again; until you
+approve, the change has no effect. A workbench never sets trust, grants a capability, approves a program or adds
+a trusted key.
 
 ### Access rules
 
@@ -308,17 +325,23 @@ them to every module.
 
 **Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
 their signature. The core and the editor are part of the program and pass every access check. Starting a process
-also needs a trusted project and an approved program, whoever asks.
+also needs an approved program and a trusted project, whoever asks; only a clone that you start needs no trusted
+project ("Project trust").
 
 **Who is asking.** A service call, a command, an event subscription and an event publication are requests. Each
 carries a handle that the core issued to the module making it. The handle stands for a chain the core has
 verified: the module that began the work, and every module it has passed through since. The core refuses a request
-without a handle, or with one it issued to another module. A chain begins in one of three ways:
+without a handle, or with one it issued to another module. A chain begins in one of four ways:
 
 - A module starts work itself: when it is loaded, on a timer, on a file change or on output from a language
-  server. It asks the core for a handle of its own, and the chain begins with that module.
+  server. It asks the core for a handle of its own, and the chain begins with that module. An event subscription
+  listed in its manifest is such work too: the core makes it for the module, running or not, in a chain of that
+  module alone.
+- The core asks a module for something itself, such as results for Search Everywhere or the content of a view.
+  The chain begins with the module it asks.
 - You use a module's view. The chain begins with that module.
-- You run a command, from a menu, a shortcut or a list. When the core or the command's own module contributed the
+- You run a command, from a menu, a shortcut or a list. A shortcut set by you, the workbench or the default
+  keymap counts as contributed by the core. When the core or the command's own module contributed the
   item and no other module supplies arguments, the core runs the command without checking a caller, and the chain
   of whatever the command does next begins with the command's module. Otherwise the module that contributed the
   item, or supplied the arguments, is the caller and is checked.
@@ -331,19 +354,22 @@ it for a caller that lacks it.
 reveals; an empty declaration must be explicit. A request has only the access that every module in its chain
 shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
 does so before it starts a module to answer. What a host service then touches must also fit the declaration and
-the grants of every module in the chain. A module's own storage is the exception: it is checked against
-that module alone, because no other module can hold a grant for it.
+the grants of every module in the chain. A module's own storage and settings are the exception: they are checked
+against that module alone, because no other module can hold a grant for them.
 
 **Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
 the module that published it, so a subscriber always sees whose event it received. The core checks an event's
 declaration against the chain that publishes it and against the chain that subscribed. A subscriber that acts on
-an event does so in the publisher's chain, as for any other request. The editor announces a change to a
-document as its own work, because the change was checked when it was made. That chain begins with the
-editor, and each subscriber is still checked against the file.
+an event does so in the publisher's chain, as for any other request. The editor announces that a document was
+opened, changed, saved or closed as its own work, because the request behind it was checked when it was made.
+That chain begins with the editor, and each subscriber is still checked against the owner
+of the document's content.
 
 **Content.** Content is what a file or a document holds, whole or in part. Every piece of content in a message has
 an owner that the core records: a file, or the module that created the document. A message is a request, its
-answer, an event or one item of a stream. A document that was never saved belongs to the editor. Content written
+answer, an event or one item of a stream. A new document that you open in the editor belongs to the editor
+until it is saved. One that a module creates, such as a commit message, belongs to that module until
+it is saved. Content written
 to a file belongs to that file from then on, and an earlier version of a file counts as that file. Each contract
 and host service says which parts of its messages are content, and each of those names its file or document in a
 part the core defines and reads. The core checks every module involved, the sender, the receiver and each module
@@ -369,7 +395,7 @@ grant when you click a menu item the plugin contributed for it. When a module wi
 plugin, the core refuses the plugin's own call to a service that requires that grant.
 
 C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and C1.8 the
-checks and the withdrawal.
+checks, the withdrawal and the test.
 
 ## Updates
 
@@ -380,7 +406,9 @@ confirm a downgrade, for Argone's modules and plugins alike. Before the core loa
 modules, it checks the signature and the interface version. When either does not match, it does not load
 that file and uses the copy shipped with the running release. An installed module that passes both checks
 loads only when it is newer than the shipped copy, or when you confirmed keeping it instead of that shipped
-version. Otherwise the shipped copy loads. Fetching updates from a server comes with the
+version. Otherwise the shipped copy loads. A plugin has no shipped copy: when the running release does not
+support its interface version, the core treats the plugin as not enabled and says so, and its grants, approvals,
+settings and storage stay. Fetching updates from a server comes with the
 marketplace. The MVP ships as a Linux package with its modules inside, built in CI from a tagged commit and
 published with a checksum and a signature or build attestation that the install instructions tell you to
 verify.
