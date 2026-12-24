@@ -281,8 +281,10 @@ replaces control, line-break and text-direction characters. It supplies the modu
 identity it knows. The dialog limits the list and says how many more items there are. #29 sets the limits.
 Only you can answer the dialog.
 
-Removing a plugin runs the hook in the window where you ask to remove it. Once removed, it stops immediately
-in every other window. A withdrawal of access never waits for this hook.
+Before removing a plugin, every window using it runs the hook. The core waits until all those windows
+are ready or you choose to discard unsaved work. Only then does it stop the plugin in all of them and
+remove it. Cancel keeps the plugin installed and tells all affected windows to resume. Withdrawing
+trust, a grant or an approval never waits for this hook.
 
 The same rules apply on Linux, macOS and Windows. Argone needs artic to deliver a close request before the
 runner closes the window. On macOS it also needs a way to replace or intercept the default Quit command,
@@ -490,8 +492,13 @@ dialog. The picker returns a path to the core without writing. The core resolves
 and shows you the resolved path if it differs. For a new file it resolves the parent and checks the
 proposed name. The dialog names the proposed view and its publisher, says when the publisher is unknown
 and lets you choose another view before you confirm. The core keeps the resolved path for the open
-document, so saving through a link leaves the link intact. Neither a project grant nor a pick can reach
-any of Argone's [stores](#workbenches), even through a link or inside a project. The core refuses such a pick.
+document, so saving through a symbolic link leaves the link intact.
+
+**Protecting Argone's stores.** Neither a project grant nor a file pick can reach any of Argone's
+[stores](#workbenches), even inside a project. On every pick, open, read and write the core checks
+the path. For an existing file it also compares the file's identity with each store file's identity.
+It uses the device and inode on Linux and macOS and the volume and file ID on Windows. A match
+blocks the operation even when a hard link gives the store file a different path.
 
 **Open documents.** A document handle identifies one open document in one window. Closing the
 document invalidates the handle. On each use the core checks the holder and the rights on the
@@ -515,16 +522,17 @@ only in memory in that window. Closing the document ends the grant and anything 
 Reopening requires a new pick.
 
 On every read and write of an open document, the core opens the path it kept without following
-links. It refuses the operation if any part of the path, including the file itself, is now a link
-or if the path reaches an Argone store. This applies inside and outside the project.
+links. It refuses the operation if any part of that path, including the file itself, is now a symbolic
+link. The store checks above also apply, inside and outside the project.
 
-**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin. Every window
+**Withdrawing access.** You can withdraw trust, a grant or an approval. Every window
 applies the change. Withdrawing access to a picked file outside the project invalidates its handle
 immediately in its window. Before relying on a stored decision, a window checks for a change to the store and
 rereads it if it changed. If the window cannot read the store, it refuses access. Every check after replacement
 sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
-another call: event subscriptions, streams, file watches, terminals and processes. A removed plugin is stopped.
+another call: event subscriptions, streams, file watches, terminals and processes. Plugin removal
+follows the [lifecycle hook](#lifecycle-hook) in every window using the plugin.
 
 **The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
 and event publication when each requires file read access. It also refuses another module's command requiring that
