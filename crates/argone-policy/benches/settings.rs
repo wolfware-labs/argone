@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::io;
 
 use argone_policy::settings::{
-    Declarations, Effect, Kind, Layers, Setting, Value, built_in, resolve,
+    Declarations, Effect, Layers, Policy, Setting, Value, built_in, resolve,
 };
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, read};
 use toml_edit::{Table, value};
@@ -34,6 +34,38 @@ fn main() -> io::Result<()> {
     assert_eq!(current()["editor.undo-limit-mib"], Value::Limit(64));
     bench::measure("settings.resolve.built_in", 100_000, current)?;
 
+    let policy = Policy {
+        effect: Effect::Ordinary,
+        workbench: true,
+        project: true,
+    };
+    let limit = || {
+        Setting::limit("key".into(), black_box(3), black_box(1..=10), policy)
+            .expect("default in range")
+    };
+    let text =
+        |key| Setting::text(key, "default".into(), black_box(policy)).expect("ordinary text");
+    let defaults = resolve(&declare(vec![limit(), text("color".into())]), &layers);
+    assert_eq!(defaults["key"], Value::Limit(3));
+    assert_eq!(defaults["color"], Value::Text("default".into()));
+    bench::measure("settings.construct.limit", 100_000, limit)?;
+    bench::measure("settings.construct.text", 100_000, || text("key".into()))?;
+
+    let inert = Policy {
+        effect: Effect::Inert,
+        ..policy
+    };
+    let rejected = || {
+        [
+            Setting::limit("key".into(), 3, black_box(4)..=2, policy),
+            Setting::limit("key".into(), black_box(11), 1..=10, policy),
+            Setting::text("key".into(), "default".into(), black_box(inert)),
+        ]
+        .map(|result| result.expect_err("invalid setting").to_string())
+    };
+    assert!(rejected().iter().all(|message| message.contains("key")));
+    bench::measure("settings.construct.rejected", 100_000, rejected)?;
+
     let mut settings = Vec::new();
     let mut workbench = Table::new();
     let mut yours = Table::new();
@@ -43,15 +75,7 @@ fn main() -> io::Result<()> {
         workbench.insert(&key, value("workbench"));
         yours.insert(&key, value("yours"));
         project.insert(&key, value("project"));
-        settings.push(Setting {
-            key,
-            kind: Kind::Text {
-                default: "default".into(),
-            },
-            effect: Effect::Ordinary,
-            workbench: true,
-            project: true,
-        });
+        settings.push(text(key));
     }
     let layers = Layers {
         workbench: &workbench,

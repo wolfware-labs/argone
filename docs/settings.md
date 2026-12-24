@@ -29,12 +29,22 @@ If you change that workbench's limit to 32 and a project sets it to 80,
 the result is 80 MiB. If the project supplies `"80"` instead, the string
 is skipped and your 32 MiB wins.
 
-## Trust and approval
+## Declaring settings
+
+Argone checks each setting when it is created. `Setting::limit` rejects
+an empty range, including one with reversed bounds. The default must
+fall within the range and may equal either bound. Only values from
+the workbench, your changes and the project are clamped.
+
+`Setting::text` rejects an inert declaration because text could name a
+program or a host. Both constructors return a `SettingError` with the
+key if the declaration is invalid.
 
 Argone looks up only declared keys. Each key can be declared only once.
 If a batch repeats a key from an earlier batch or uses the same key twice,
-Argone refuses the entire batch. It also refuses the batch if a text
-setting is declared inert, because text could name a program or a host.
+`Declarations::add` refuses the entire batch.
+
+## Trust and approval
 
 Each declaration says whether the workbench or project can set the key.
 You can change any setting. The setting's effect further restricts what

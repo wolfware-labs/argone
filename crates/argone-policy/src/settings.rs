@@ -2,16 +2,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use toml_edit::{Item, Table};
 
-/// A setting declared by the core or editor.
+/// A checked declaration for a dotted key in the settings tables.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Setting {
-    /// Dotted path of the key in each TOML table.
-    pub key: String,
-    /// Accepted type, default and any bounds.
-    pub kind: Kind,
+    key: String,
+    kind: Kind,
+    policy: Policy,
+}
+
+/// Which layers may supply a value and what applying it can do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Policy {
     /// What applying the setting can do.
     pub effect: Effect,
     /// Whether a workbench may set this key, subject to approval.
@@ -19,6 +24,29 @@ pub struct Setting {
     /// Whether a project may set this key, subject to trust and effect.
     pub project: bool,
 }
+
+/// Why a setting could not be constructed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SettingError {
+    /// The limit has no allowed values.
+    EmptyRange(String),
+    /// The limit's default falls outside its inclusive bounds.
+    DefaultOutOfRange(String),
+    /// A text setting was declared inert.
+    InertText(String),
+}
+
+impl fmt::Display for SettingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyRange(key) => write!(f, "limit {key:?} has an empty range"),
+            Self::DefaultOutOfRange(key) => write!(f, "default for limit {key:?} is out of range"),
+            Self::InertText(key) => write!(f, "text setting {key:?} cannot be inert"),
+        }
+    }
+}
+
+impl std::error::Error for SettingError {}
 
 /// Settings declared so far, with one declaration per key.
 #[derive(Clone, Debug, Default)]
@@ -31,15 +59,12 @@ pub struct Declarations {
 pub enum DeclarationError {
     /// The key was already declared or appears twice in this batch.
     RepeatedKey(String),
-    /// A text setting was declared inert.
-    InertText(String),
 }
 
 impl fmt::Display for DeclarationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RepeatedKey(key) => write!(f, "repeated setting key {key:?}"),
-            Self::InertText(key) => write!(f, "text setting {key:?} cannot be inert"),
         }
     }
 }
@@ -51,20 +76,12 @@ impl Declarations {
     ///
     /// # Errors
     /// Returns [`DeclarationError::RepeatedKey`] if a key was already declared
-    /// or appears twice in this batch, or [`DeclarationError::InertText`] for
-    /// a text setting declared inert. Either error leaves all declarations unchanged.
+    /// or appears twice in this batch. All declarations stay unchanged on error.
     pub fn add(&mut self, batch: Vec<Setting>) -> Result<(), DeclarationError> {
         let mut keys = BTreeSet::new();
         for setting in &batch {
             if self.settings.contains_key(&setting.key) || !keys.insert(&setting.key) {
                 return Err(DeclarationError::RepeatedKey(setting.key.clone()));
-            }
-            let may_be_inert = match setting.kind {
-                Kind::Limit { .. } => true,
-                Kind::Text { .. } => false,
-            };
-            if setting.effect == Effect::Inert && !may_be_inert {
-                return Err(DeclarationError::InertText(setting.key.clone()));
             }
         }
         for setting in batch {
@@ -76,7 +93,7 @@ impl Declarations {
 
 /// The type and fallback for a setting.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Kind {
+enum Kind {
     /// A nonnegative integer in the units of the declared key.
     Limit {
         /// Used if no layer supplies a usable value.
@@ -131,18 +148,19 @@ pub struct Layers<'a> {
 }
 
 /// Interim home of the editor's declarations until it supplies them through the ABI.
+///
+/// # Panics
+/// Panics if the built-in undo limit has an invalid range or default.
 pub fn built_in() -> Vec<Setting> {
-    vec![Setting {
-        key: "editor.undo-limit-mib".into(),
-        kind: Kind::Limit {
-            default: 16,
-            min: 1,
-            max: 256,
-        },
+    let policy = Policy {
         effect: Effect::Inert,
         workbench: true,
         project: true,
-    }]
+    };
+    vec![
+        Setting::limit("editor.undo-limit-mib".into(), 16, 1..=256, policy)
+            .expect("the built-in undo limit is within its bounds"),
+    ]
 }
 
 /// Resolve each declared key. Later usable values win in the order
@@ -156,13 +174,53 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
 }
 
 impl Setting {
+    /// Declare a numeric limit. Only values from layers are clamped.
+    ///
+    /// # Errors
+    /// Returns [`SettingError::EmptyRange`] for an empty range or
+    /// [`SettingError::DefaultOutOfRange`] if the default lies outside it.
+    pub fn limit(
+        key: String,
+        default: u64,
+        bounds: RangeInclusive<u64>,
+        policy: Policy,
+    ) -> Result<Self, SettingError> {
+        if bounds.is_empty() {
+            return Err(SettingError::EmptyRange(key));
+        }
+        if !bounds.contains(&default) {
+            return Err(SettingError::DefaultOutOfRange(key));
+        }
+        let (min, max) = bounds.into_inner();
+        Ok(Self {
+            key,
+            kind: Kind::Limit { default, min, max },
+            policy,
+        })
+    }
+
+    /// Declare a text setting.
+    ///
+    /// # Errors
+    /// Returns [`SettingError::InertText`] for [`Effect::Inert`].
+    pub fn text(key: String, default: String, policy: Policy) -> Result<Self, SettingError> {
+        if policy.effect == Effect::Inert {
+            return Err(SettingError::InertText(key));
+        }
+        Ok(Self {
+            key,
+            kind: Kind::Text { default },
+            policy,
+        })
+    }
+
     fn resolve(&self, layers: &Layers<'_>) -> Value {
-        let permitted = match self.effect {
+        let permitted = match self.policy.effect {
             Effect::Inert => true,
             Effect::Ordinary => layers.trusted,
             Effect::Access => false,
         };
-        if self.project
+        if self.policy.project
             && permitted
             && let Some(value) = self.value(layers.project, None)
         {
@@ -171,11 +229,11 @@ impl Setting {
         if let Some(value) = self.value(layers.yours, None) {
             return value;
         }
-        let approval = match self.effect {
+        let approval = match self.policy.effect {
             Effect::Inert | Effect::Ordinary => None,
             Effect::Access => Some(layers.approved),
         };
-        if self.workbench
+        if self.policy.workbench
             && let Some(value) = self.value(layers.workbench, approval)
         {
             return value;

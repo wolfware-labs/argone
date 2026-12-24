@@ -1,6 +1,5 @@
 //! Resolve the declared keys of the current workbench, user and project.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
@@ -8,7 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use argone_policy::settings::{
-    DeclarationError, Declarations, Effect, Kind, Layers, Setting, Value, built_in, resolve,
+    DeclarationError, Declarations, Effect, Layers, Policy, Setting, SettingError, Value, built_in,
+    resolve,
 };
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, Store, read};
 use toml_edit::{Table, value};
@@ -119,30 +119,20 @@ fn skips_values_it_cannot_use() {
     }
 }
 
-fn text_setting(effect: Effect) -> Setting {
-    Setting {
-        key: "key".into(),
-        kind: Kind::Text {
-            default: "default".into(),
-        },
+fn policy(effect: Effect) -> Policy {
+    Policy {
         effect,
         workbench: true,
         project: true,
     }
 }
 
+fn text_setting(effect: Effect) -> Setting {
+    Setting::text("key".into(), "default".into(), policy(effect)).unwrap()
+}
+
 fn limit_setting(effect: Effect) -> Setting {
-    Setting {
-        key: "key".into(),
-        kind: Kind::Limit {
-            default: 3,
-            min: 1,
-            max: 10,
-        },
-        effect,
-        workbench: true,
-        project: true,
-    }
+    Setting::limit("key".into(), 3, 1..=10, policy(effect)).unwrap()
 }
 
 fn declarations(batch: Vec<Setting>) -> Declarations {
@@ -152,7 +142,29 @@ fn declarations(batch: Vec<Setting>) -> Declarations {
 }
 
 #[test]
-fn refuses_inert_text() {
+fn refuses_empty_limit_ranges() {
+    let mut exhausted = 3..=3;
+    assert_eq!(exhausted.next(), Some(3));
+    let min = 3;
+    for bounds in [min..=2, exhausted] {
+        let error = Setting::limit("key".into(), 3, bounds, policy(Effect::Inert)).unwrap_err();
+        assert_eq!(error, SettingError::EmptyRange("key".into()));
+        assert!(error.to_string().contains(r#""key""#));
+    }
+}
+
+#[test]
+fn refuses_defaults_outside_the_limit() {
+    for default in [1, 4] {
+        let error =
+            Setting::limit("key".into(), default, 2..=3, policy(Effect::Ordinary)).unwrap_err();
+        assert_eq!(error, SettingError::DefaultOutOfRange("key".into()));
+        assert!(error.to_string().contains(r#""key""#));
+    }
+}
+
+#[test]
+fn accepts_both_endpoints_as_defaults() {
     let empty = Table::new();
     let layers = Layers {
         workbench: &empty,
@@ -161,21 +173,31 @@ fn refuses_inert_text() {
         project: &empty,
         trusted: false,
     };
+    for (default, bounds) in [
+        (2, 2..=3),
+        (3, 2..=3),
+        (7, 7..=7),
+        (0, 0..=u64::MAX),
+        (u64::MAX, 0..=u64::MAX),
+    ] {
+        let setting =
+            Setting::limit("key".into(), default, bounds, policy(Effect::Access)).unwrap();
+        let settings = declarations(vec![setting]);
+        assert_eq!(resolve(&settings, &layers)["key"], Value::Limit(default));
+    }
+}
+
+#[test]
+fn refuses_inert_text() {
     for (project, workbench) in [(true, true), (true, false), (false, true), (false, false)] {
-        let mut declared = Declarations::default();
-        let color = Setting {
-            key: "color".into(),
-            ..text_setting(Effect::Ordinary)
-        };
-        let key = Setting {
+        let policy = Policy {
+            effect: Effect::Inert,
             project,
             workbench,
-            ..text_setting(Effect::Inert)
         };
-        let error = declared.add(vec![color, key]).unwrap_err();
-        assert_eq!(error, DeclarationError::InertText("key".into()));
+        let error = Setting::text("key".into(), "default".into(), policy).unwrap_err();
+        assert_eq!(error, SettingError::InertText("key".into()));
         assert!(error.to_string().contains(r#""key""#));
-        assert!(resolve(&declared, &layers).is_empty());
     }
 }
 
@@ -218,10 +240,7 @@ fn refuses_a_repeated_key_in_one_batch() {
 #[test]
 fn refuses_the_whole_batch_on_a_repeated_key() {
     let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
-    let new = Setting {
-        key: "color".into(),
-        ..text_setting(Effect::Ordinary)
-    };
+    let new = Setting::text("color".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
     let error = declared
         .add(vec![new, text_setting(Effect::Ordinary)])
         .unwrap_err();
@@ -243,10 +262,7 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
 #[test]
 fn distinct_batches_match_keys_exactly() {
     let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
-    let other = Setting {
-        key: "Key".into(),
-        ..text_setting(Effect::Ordinary)
-    };
+    let other = Setting::text("Key".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
     declared.add(vec![other]).unwrap();
     let empty = Table::new();
     let layers = Layers {
@@ -272,10 +288,9 @@ fn resolved_keys_outlive_their_declarations() {
         trusted: false,
     };
     let result = {
-        let settings = declarations(vec![Setting {
-            key: format!("{}.color", "editor"),
-            ..text_setting(Effect::Ordinary)
-        }]);
+        let key = format!("{}.color", "editor");
+        let setting = Setting::text(key, "default".into(), policy(Effect::Ordinary)).unwrap();
+        let settings = declarations(vec![setting]);
         resolve(&settings, &layers)
     };
     assert_eq!(result["editor.color"], Value::Text("blue".into()));
@@ -296,12 +311,16 @@ fn untrusted_projects_set_only_inert_settings() {
                 project: &table("key = 5"),
                 trusted,
             };
-            let mut setting = limit_setting(effect);
+            let setting = limit_setting(effect);
             assert_eq!(
-                resolve(&declarations(vec![setting.clone()]), &layers)["key"],
+                resolve(&declarations(vec![setting]), &layers)["key"],
                 Value::Limit(expected)
             );
-            setting.project = false;
+            let restricted = Policy {
+                project: false,
+                ..policy(effect)
+            };
+            let setting = Setting::limit("key".into(), 3, 1..=10, restricted).unwrap();
             assert_eq!(
                 resolve(&declarations(vec![setting]), &layers)["key"],
                 Value::Limit(4)
@@ -354,12 +373,16 @@ fn workbench_access_waits_for_approval() {
             project: &Table::new(),
             trusted: false,
         };
-        let mut setting = text_setting(Effect::Access);
+        let setting = text_setting(Effect::Access);
         assert_eq!(
-            resolve(&declarations(vec![setting.clone()]), &layers)["key"],
+            resolve(&declarations(vec![setting]), &layers)["key"],
             Value::Text(expected.into())
         );
-        setting.workbench = false;
+        let restricted = Policy {
+            workbench: false,
+            ..policy(Effect::Access)
+        };
+        let setting = Setting::text("key".into(), "default".into(), restricted).unwrap();
         assert_eq!(
             resolve(&declarations(vec![setting]), &layers)["key"],
             Value::Text("default".into())
@@ -445,22 +468,7 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
 #[test]
 fn built_in_settings_are_valid() {
     let settings = built_in();
-    let mut keys = BTreeSet::new();
-    for setting in &settings {
-        assert!(keys.insert(&setting.key));
-        if let Kind::Limit { default, min, max } = setting.kind {
-            assert!((min..=max).contains(&default));
-        }
-    }
-    let undo = settings.iter().find(|s| s.key == UNDO).unwrap();
-    assert_eq!(
-        undo.kind,
-        Kind::Limit {
-            default: 16,
-            min: 1,
-            max: 256
-        }
-    );
-    assert_eq!(undo.effect, Effect::Inert);
-    assert!(undo.workbench && undo.project);
+    let undo = Setting::limit(UNDO.into(), 16, 1..=256, policy(Effect::Inert)).unwrap();
+    assert!(settings.contains(&undo));
+    Declarations::default().add(settings).unwrap();
 }
