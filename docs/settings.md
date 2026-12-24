@@ -31,9 +31,13 @@ is skipped and your 32 MiB wins.
 
 ## Trust and approval
 
-Argone looks up only declared keys. Each declaration says whether the
-workbench or project can set it. You can change any setting. The setting's
-effect further restricts what those two layers can do.
+Argone looks up only declared keys. Each key can be declared only once.
+If a batch repeats a key from an earlier batch or uses the same key twice,
+Argone refuses the entire batch.
+
+Each declaration says whether the workbench or project can set the key.
+You can change any setting. The setting's effect further restricts what
+those two layers can do.
 
 | Effect | What it can change | Workbench | Project |
 |---|---|---|---|

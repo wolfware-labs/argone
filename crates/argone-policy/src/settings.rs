@@ -1,6 +1,7 @@
 //! Resolve declared settings without reading files or starting programs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use toml_edit::{Item, Table};
 
@@ -17,6 +18,44 @@ pub struct Setting {
     pub workbench: bool,
     /// Whether a project may set this key, subject to trust and effect.
     pub project: bool,
+}
+
+/// Settings declared so far, with one declaration per key.
+#[derive(Clone, Debug, Default)]
+pub struct Declarations {
+    settings: BTreeMap<String, Setting>,
+}
+
+/// The first repeated key in a batch of setting declarations.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RepeatedKey(pub String);
+
+impl fmt::Display for RepeatedKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "repeated setting key {:?}", self.0)
+    }
+}
+
+impl std::error::Error for RepeatedKey {}
+
+impl Declarations {
+    /// Add one batch of settings. Keys match exactly.
+    ///
+    /// # Errors
+    /// Returns [`RepeatedKey`] if a key was already declared or appears twice
+    /// in this batch. In either case the declarations stay unchanged.
+    pub fn add(&mut self, batch: Vec<Setting>) -> Result<(), RepeatedKey> {
+        let mut keys = BTreeSet::new();
+        for setting in &batch {
+            if self.settings.contains_key(&setting.key) || !keys.insert(&setting.key) {
+                return Err(RepeatedKey(setting.key.clone()));
+            }
+        }
+        for setting in batch {
+            self.settings.insert(setting.key.clone(), setting);
+        }
+        Ok(())
+    }
 }
 
 /// The type and fallback for a setting.
@@ -90,12 +129,13 @@ pub fn built_in() -> Vec<Setting> {
     }]
 }
 
-/// Resolve each distinct declared key. Later usable values win in the order
+/// Resolve each declared key. Later usable values win in the order
 /// default, workbench, your changes, project. Undeclared keys have no effect.
-pub fn resolve(settings: &[Setting], layers: &Layers<'_>) -> BTreeMap<String, Value> {
-    settings
+pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<String, Value> {
+    declarations
+        .settings
         .iter()
-        .map(|setting| (setting.key.clone(), setting.resolve(layers)))
+        .map(|(key, setting)| (key.clone(), setting.resolve(layers)))
         .collect()
 }
 

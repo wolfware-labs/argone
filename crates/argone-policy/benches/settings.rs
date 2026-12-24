@@ -3,7 +3,9 @@
 use std::hint::black_box;
 use std::io;
 
-use argone_policy::settings::{Effect, Kind, Layers, Setting, Value, built_in, resolve};
+use argone_policy::settings::{
+    Declarations, Effect, Kind, Layers, Setting, Value, built_in, resolve,
+};
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, read};
 use toml_edit::{Table, value};
 
@@ -23,7 +25,12 @@ fn main() -> io::Result<()> {
         project: project.as_table(),
         trusted: false,
     };
-    let current = || resolve(black_box(&built_in()), black_box(&layers));
+    let declare = |batch| {
+        let mut declarations = Declarations::default();
+        declarations.add(black_box(batch)).expect("distinct keys");
+        declarations
+    };
+    let current = || resolve(black_box(&declare(built_in())), black_box(&layers));
     assert_eq!(current()["editor.undo-limit-mib"], Value::Limit(64));
     bench::measure("settings.resolve.built_in", 100_000, current)?;
 
@@ -53,10 +60,15 @@ fn main() -> io::Result<()> {
         project: &project,
         trusted: true,
     };
-    let many = || resolve(black_box(&settings), black_box(&layers));
+    let mut batches = vec![settings.clone(); 100].into_iter();
+    let declarations = declare(settings);
+    let many = || resolve(black_box(&declarations), black_box(&layers));
     let result = many();
     assert_eq!(result.len(), 1000);
     let expected = Value::Text("project".into());
     assert!(result.values().all(|v| *v == expected));
+    bench::measure("settings.declare.1000", 100, || {
+        declare(batches.next().expect("one batch per declaration"))
+    })?;
     bench::measure("settings.resolve.1000", 1000, many)
 }
