@@ -55,7 +55,12 @@ fn read_signature(path: &Path) -> Result<[u8; 64], String> {
         .map_err(|_| format!("{path:?}: expected a 64-byte signature"))
 }
 
-fn sign(module: &Path, key: &Path, signature: &Path, output: &Path) -> Result<(), String> {
+fn attach_signature(
+    module: &Path,
+    key: &Path,
+    signature: &Path,
+    output: &Path,
+) -> Result<(), String> {
     let file = fs::read(module).map_err(|error| format!("{module:?}: {error}"))?;
     let public_key = read_key(key)?;
     let bytes = read_signature(signature)?;
@@ -71,7 +76,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [cmd, module, output] if cmd.as_os_str() == "message" => message(module, output),
         [cmd, module, key, signature, output] if cmd.as_os_str() == "attach" => {
-            sign(module, key, signature, output)
+            attach_signature(module, key, signature, output)
         }
         _ => {
             eprintln!(
@@ -91,16 +96,17 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::process;
 
     #[test]
     fn removes_partial_output_on_write_failure() {
-        let dir = env::current_exe()
-            .unwrap()
-            .with_file_name(format!("partial-{}", process::id()));
-        fs::create_dir(&dir).unwrap();
+        let exe = env::current_exe().unwrap();
+        let dir = support::directory(exe.parent().unwrap(), "partial");
         let output = dir.join("out");
         let result = write_new(&output, |file| {
             file.write_all(b"partial")?;

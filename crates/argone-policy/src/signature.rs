@@ -12,22 +12,29 @@ const SECTION: &[u8] = b"\0\x72\x10argone:signature\x01";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PublicKey(pub [u8; 32]);
 
+const fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
 impl PublicKey {
     /// Decodes exactly 64 lowercase hexadecimal digits.
     pub const fn from_hex(text: &str) -> Result<Self, SignatureError> {
-        let bytes = text.as_bytes();
+        let mut bytes = text.as_bytes();
         if bytes.len() != 64 {
             return Err(SignatureError::InvalidKey);
         }
         let mut key = [0; 32];
         let mut i = 0;
-        while i < bytes.len() {
-            let digit = match bytes[i] {
-                b'0'..=b'9' => bytes[i] - b'0',
-                b'a'..=b'f' => bytes[i] - b'a' + 10,
-                _ => return Err(SignatureError::InvalidKey),
+        while let [high, low, rest @ ..] = bytes {
+            let (Some(high), Some(low)) = (hex_digit(*high), hex_digit(*low)) else {
+                return Err(SignatureError::InvalidKey);
             };
-            key[i / 2] = (key[i / 2] << 4) | digit;
+            key[i] = high * 16 + low;
+            bytes = rest;
             i += 1;
         }
         Ok(Self(key))
@@ -66,10 +73,11 @@ fn read_length(bytes: &mut &[u8]) -> Result<usize, SignatureError> {
     for shift in (0..=28).step_by(7) {
         let (&byte, rest) = bytes.split_first().ok_or(SignatureError::NotAComponent)?;
         *bytes = rest;
-        if shift == 28 && byte > 0x0f {
+        let payload = byte & 0x7f;
+        if shift == 28 && payload > 0x0f {
             return Err(SignatureError::NotAComponent);
         }
-        value |= u32::from(byte & 0x7f) << shift;
+        value |= u32::from(payload) << shift;
         if byte & 0x80 == 0 {
             return Ok(value as usize);
         }
@@ -150,4 +158,16 @@ pub fn attach(
         return Err(SignatureError::Invalid);
     }
     Ok(signed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_largest_section_length() {
+        let mut bytes = &b"\xff\xff\xff\xff\x0f!"[..];
+        assert_eq!(read_length(&mut bytes), Ok(u32::MAX as usize));
+        assert_eq!(bytes, b"!");
+    }
 }

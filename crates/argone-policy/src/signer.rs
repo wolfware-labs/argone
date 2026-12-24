@@ -20,6 +20,7 @@ const fn test_key(value: Option<&str>, debug: bool) -> Option<PublicKey> {
 }
 
 /// The signing keys this build recognizes as Argone's.
+#[derive(Clone, Copy, Debug)]
 pub struct TrustedKeys<'a> {
     keys: &'a [PublicKey],
 }

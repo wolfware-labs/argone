@@ -43,6 +43,7 @@ fn reports_an_unsigned_module() {
         &b"\0\x11\x10Argone:signature"[..],
         b"\0\x12\x11argone:signature ",
         b"\0\x81\0\0",
+        b"\x01\x11\x10argone:signature",
         b"\x01\x13\0\x11\x10argone:signature",
     ] {
         assert_eq!(verify(&[COMPONENT, section].concat()), Ok(None));
@@ -78,6 +79,17 @@ fn refuses_a_misplaced_or_second_signature() {
     assert_eq!(
         attach(&file, PublicKey([0; 32]), &[0; 64]),
         Err(SignatureError::Misplaced)
+    );
+}
+
+#[test]
+fn refuses_to_attach_inside_an_unfinished_section() {
+    let unfinished = [COMPONENT, b"\0\x76\x01x"].concat();
+    let section = [SECTION, &[0; 96]].concat();
+    assert_eq!(verify(&[&unfinished[..], &section].concat()), Ok(None));
+    assert_eq!(
+        attach(&unfinished, PublicKey([0; 32]), &[0; 64]),
+        Err(SignatureError::Invalid)
     );
 }
 
@@ -148,7 +160,9 @@ fn refuses_a_message_for_another_purpose() {
 
 #[test]
 fn refuses_a_weak_key() {
-    let file = [MODULE, SECTION, &[0; 96]].concat();
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let file = [MODULE, SECTION, &identity, &identity, &[0; 32]].concat();
     assert_eq!(verify(&file), Err(SignatureError::Invalid));
 }
 

@@ -3,21 +3,20 @@
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::Command;
 
 use argone_policy::signature::{PublicKey, signed_message, verify};
 use ed25519_dalek::{Signer, SigningKey};
 
+mod support;
+
 const MODULE: &[u8] = b"\0asm\x0d\0\x01\0";
 
 fn directory(name: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let dir = root.join(format!("{name}-{}", process::id()));
-    fs::create_dir(&dir).unwrap();
-    dir
+    support::directory(Path::new(env!("CARGO_TARGET_TMPDIR")), name)
 }
 
-fn run(dir: &Path, args: &[&str], code: i32, file: &str) {
+fn run(dir: &Path, args: &[&str], code: i32, expected: &str) {
     let output = Command::new(env!("CARGO_BIN_EXE_argone-sign"))
         .current_dir(dir)
         .args(args)
@@ -30,7 +29,7 @@ fn run(dir: &Path, args: &[&str], code: i32, file: &str) {
         assert!(stderr.is_empty());
     } else {
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
-        assert!(stderr.contains(file), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
     }
 }
 
@@ -40,6 +39,14 @@ fn public_hex(key: &SigningKey) -> String {
         write!(hex, "{byte:02x}").unwrap();
     }
     hex
+}
+
+#[test]
+fn reuses_a_test_directory_after_interruption() {
+    let dir = directory("interrupted");
+    fs::write(dir.join("partial"), b"unfinished").unwrap();
+    assert_eq!(directory("interrupted"), dir);
+    fs::remove_dir(dir).unwrap();
 }
 
 #[test]
@@ -84,22 +91,33 @@ fn refuses_bad_inputs_without_creating_an_output() {
     let attach = ["attach", "module", "key", "sig", "out"];
     run(&dir, &["message", "missing", "out"], 1, "missing");
     run(&dir, &attach, 1, "key");
-    for invalid in [public_hex(&key) + "\n\n", "00".repeat(31), "AA".repeat(32)] {
+    for invalid in [
+        public_hex(&key) + "\n\n",
+        public_hex(&key) + "\r\nx",
+        "00".repeat(31),
+        "AA".repeat(32),
+    ] {
         fs::write(dir.join("key"), invalid).unwrap();
         run(&dir, &attach, 1, "key");
     }
     fs::write(dir.join("key"), public_hex(&other)).unwrap();
-    run(&dir, &attach, 1, "sig");
+    run(&dir, &attach, 1, r#""sig": invalid module signature"#);
     fs::write(dir.join("key"), public_hex(&key)).unwrap();
     for invalid in [
         other.sign(&message).to_bytes().to_vec(),
         vec![0; 63],
-        vec![0; 65],
+        [&signature[..], &[0]].concat(),
     ] {
         fs::write(dir.join("sig"), invalid).unwrap();
-        run(&dir, &attach, 1, "sig");
+        run(&dir, &attach, 1, r#""sig":"#);
     }
     run(&dir, &["unknown", "module", "out"], 2, "usage");
+    run(
+        &dir,
+        &["unknown", "module", "key", "sig", "out"],
+        2,
+        "usage",
+    );
     run(&dir, &["attach", "module", "out"], 2, "usage");
     run(&dir, &["message", "module", "out", "extra"], 2, "usage");
     assert!(!dir.join("out").try_exists().unwrap());

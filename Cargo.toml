@@ -27,3 +27,5 @@ argone-core = { path = "crates/argone-core" }
 argone-plugin = { path = "sdk/argone-plugin" }
 argone-policy = { path = "crates/argone-policy" }
 artic = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast"] }
+sha2 = { version = "0.11.3", default-features = false }
