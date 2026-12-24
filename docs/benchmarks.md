@@ -73,3 +73,24 @@ passes or fails. The launcher currently exits without opening a window.
    Record spike results in `docs/spikes/<capability id>.md`. Publish each
    result as it is. When one is clearly worse than the last
    published result, say why.
+
+## Module signature verification
+
+```sh
+cargo bench --locked -p argone-policy --bench signature --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/signature.rs) prepares
+signed components in memory and checks their sizes and signatures before
+timing. Each row measures ten calls to verify and identify a signer for
+one component or ten passes over a batch.
+
+| Row | One operation |
+|---|---|
+| `signature.verify.1mib` | One 1 MiB component |
+| `signature.verify.3mib` | One 3 MiB component |
+| `signature.verify.16mib` | One 16 MiB component |
+| `signature.verify.eight.3mib` | Eight distinct 3 MiB components in sequence on one thread |
+
+Use the cost of the whole batch when comparing verification with the
+startup aim. Timings are pending a run on a quiet machine.
