@@ -4,10 +4,12 @@ mod document;
 mod editor;
 mod input;
 mod pairs;
+mod window;
 
 pub use document::Document;
 pub use input::Input;
 pub use pairs::{Pairs, Row};
+pub use window::Window;
 
 use artic::Report;
 use artic::core::error::Chain;

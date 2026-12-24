@@ -1,6 +1,6 @@
 use artic::Report;
 use artic::render::{RenderError, Renderer, Scene, SurfaceId, SurfaceView, Target, TargetKind};
-use artic_draw::{Document, Input, Pairs, Row, run};
+use artic_draw::{Document, Input, Pairs, Row, Window, run};
 use artic_platform::{
     AppHandler, Clock, Code, HostContext, HostEvent, Key, KeyState, KeyValue, NamedKey,
     PointerWheel, StageTimes, SurfaceInfo, SurfaceLoss, TextInput, Waker, WheelDelta,
@@ -17,6 +17,7 @@ mod memory;
 
 const EVENTS: usize = 500;
 const INTERVAL: Duration = Duration::from_millis(37);
+const SETTLE: Duration = Duration::from_secs(2);
 const LIMIT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
@@ -48,7 +49,7 @@ struct Script {
     input: Input<Shared>,
     renderer: Shared,
     stages: Rc<Cell<Option<StageTimes>>>,
-    window: Option<(SurfaceId, SurfaceInfo)>,
+    window: Window,
     deadline: Duration,
     next: Option<Duration>,
     sent: usize,
@@ -73,7 +74,7 @@ impl Script {
             input,
             renderer,
             stages,
-            window: None,
+            window: Window::default(),
             deadline: LIMIT,
             next: None,
             sent: 0,
@@ -150,7 +151,10 @@ impl Script {
     }
 
     fn step(&mut self, cx: &mut dyn HostContext) -> io::Result<()> {
-        let (surface, _) = self.window.ok_or_else(|| io::Error::other("no window"))?;
+        let (surface, info) = self
+            .window
+            .current()
+            .ok_or_else(|| io::Error::other("no window"))?;
         if self.sent == 0 {
             self.memory("artic-draw.open")?;
         } else if self.sent == EVENTS {
@@ -170,6 +174,13 @@ impl Script {
             }
             let rows = std::mem::take(&mut self.pairs).finish()?;
             self.memory("artic-draw.used")?;
+            println!(
+                "v1\twindow\t{}\t{}\t{}\t{}",
+                info.size.width,
+                info.size.height,
+                info.scale,
+                info.refresh_rate.map(|v| v.to_string()).unwrap_or_default()
+            );
             self.result.replace(Some(rows));
             self.next = None;
             cx.exit();
@@ -274,20 +285,13 @@ impl AppHandler for Script {
     }
 
     fn surface_changed(&mut self, cx: &mut dyn HostContext, surface: SurfaceId, info: SurfaceInfo) {
-        if let Some((id, old)) = self.window {
-            if id != surface || info.size != old.size || info.scale != old.scale {
-                self.input.fail("window size or scale changed");
+        match self.window.changed(surface, info, self.sent > 0) {
+            Ok(true) if self.next.is_some() => self.next = Some(cx.clock().now() + SETTLE),
+            Ok(_) => {}
+            Err(error) => {
+                self.input.fail(error);
                 cx.exit();
             }
-        } else {
-            self.window = Some((surface, info));
-            println!(
-                "v1\twindow\t{}\t{}\t{}\t{}",
-                info.size.width,
-                info.size.height,
-                info.scale,
-                info.refresh_rate.map(|v| v.to_string()).unwrap_or_default()
-            );
         }
         self.input.surface_changed(cx, surface, info);
     }
@@ -332,7 +336,7 @@ impl AppHandler for Script {
             row.stages = stages;
             row.wait = wait;
         }
-        self.next.get_or_insert(end + Duration::from_secs(2));
+        self.next.get_or_insert(end + SETTLE);
     }
 }
 
