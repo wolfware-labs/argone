@@ -26,29 +26,45 @@ pub struct Declarations {
     settings: BTreeMap<String, Setting>,
 }
 
-/// The first repeated key in a batch of setting declarations.
+/// Why a batch of setting declarations was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RepeatedKey(pub String);
+pub enum DeclarationError {
+    /// The key was already declared or appears twice in this batch.
+    RepeatedKey(String),
+    /// A text setting was declared inert.
+    InertText(String),
+}
 
-impl fmt::Display for RepeatedKey {
+impl fmt::Display for DeclarationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "repeated setting key {:?}", self.0)
+        match self {
+            Self::RepeatedKey(key) => write!(f, "repeated setting key {key:?}"),
+            Self::InertText(key) => write!(f, "text setting {key:?} cannot be inert"),
+        }
     }
 }
 
-impl std::error::Error for RepeatedKey {}
+impl std::error::Error for DeclarationError {}
 
 impl Declarations {
     /// Add one batch of settings. Keys match exactly.
     ///
     /// # Errors
-    /// Returns [`RepeatedKey`] if a key was already declared or appears twice
-    /// in this batch. In either case the declarations stay unchanged.
-    pub fn add(&mut self, batch: Vec<Setting>) -> Result<(), RepeatedKey> {
+    /// Returns [`DeclarationError::RepeatedKey`] if a key was already declared
+    /// or appears twice in this batch, or [`DeclarationError::InertText`] for
+    /// a text setting declared inert. Either error leaves all declarations unchanged.
+    pub fn add(&mut self, batch: Vec<Setting>) -> Result<(), DeclarationError> {
         let mut keys = BTreeSet::new();
         for setting in &batch {
             if self.settings.contains_key(&setting.key) || !keys.insert(&setting.key) {
-                return Err(RepeatedKey(setting.key.clone()));
+                return Err(DeclarationError::RepeatedKey(setting.key.clone()));
+            }
+            let may_be_inert = match setting.kind {
+                Kind::Limit { .. } => true,
+                Kind::Text { .. } => false,
+            };
+            if setting.effect == Effect::Inert && !may_be_inert {
+                return Err(DeclarationError::InertText(setting.key.clone()));
             }
         }
         for setting in batch {
@@ -80,7 +96,7 @@ pub enum Kind {
 /// Rules for accepting values from workbenches and projects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
-    /// Starts nothing and reaches nothing outside the editor.
+    /// Starts nothing and reaches nothing outside the editor. Only a limit may be inert.
     Inert,
     /// Requires project trust.
     Ordinary,

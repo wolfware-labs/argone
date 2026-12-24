@@ -33,7 +33,8 @@ is skipped and your 32 MiB wins.
 
 Argone looks up only declared keys. Each key can be declared only once.
 If a batch repeats a key from an earlier batch or uses the same key twice,
-Argone refuses the entire batch.
+Argone refuses the entire batch. It also refuses the batch if a text
+setting is declared inert, because text could name a program or a host.
 
 Each declaration says whether the workbench or project can set the key.
 You can change any setting. The setting's effect further restricts what
@@ -41,7 +42,7 @@ those two layers can do.
 
 | Effect | What it can change | Workbench | Project |
 |---|---|---|---|
-| Inert | Editor behavior that starts nothing and reaches nothing outside the editor | Allowed | Allowed even before trust |
+| Inert | Only a bounded number that starts nothing and affects only the editor | Allowed | Allowed even before trust |
 | Ordinary | Any behavior outside the other two categories | Allowed | Requires trust |
 | Access | A program, its arguments, its environment or a network host | Requires approval | Never allowed |
 

@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use argone_policy::settings::{
-    Declarations, Effect, Kind, Layers, RepeatedKey, Setting, Value, built_in, resolve,
+    DeclarationError, Declarations, Effect, Kind, Layers, Setting, Value, built_in, resolve,
 };
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, Store, read};
 use toml_edit::{Table, value};
@@ -131,10 +131,52 @@ fn text_setting(effect: Effect) -> Setting {
     }
 }
 
+fn limit_setting(effect: Effect) -> Setting {
+    Setting {
+        key: "key".into(),
+        kind: Kind::Limit {
+            default: 3,
+            min: 1,
+            max: 10,
+        },
+        effect,
+        workbench: true,
+        project: true,
+    }
+}
+
 fn declarations(batch: Vec<Setting>) -> Declarations {
     let mut declarations = Declarations::default();
     declarations.add(batch).unwrap();
     declarations
+}
+
+#[test]
+fn refuses_inert_text() {
+    let empty = Table::new();
+    let layers = Layers {
+        workbench: &empty,
+        approved: &empty,
+        yours: &empty,
+        project: &empty,
+        trusted: false,
+    };
+    for (project, workbench) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut declared = Declarations::default();
+        let color = Setting {
+            key: "color".into(),
+            ..text_setting(Effect::Ordinary)
+        };
+        let key = Setting {
+            project,
+            workbench,
+            ..text_setting(Effect::Inert)
+        };
+        let error = declared.add(vec![color, key]).unwrap_err();
+        assert_eq!(error, DeclarationError::InertText("key".into()));
+        assert!(error.to_string().contains(r#""key""#));
+        assert!(resolve(&declared, &layers).is_empty());
+    }
 }
 
 #[test]
@@ -145,15 +187,15 @@ fn refuses_a_repeated_key_across_batches_in_either_order() {
         approved: &empty,
         yours: &empty,
         project: &table("key = 'project'"),
-        trusted: false,
+        trusted: true,
     };
     for (first, second, expected) in [
-        (Effect::Inert, Effect::Ordinary, "project"),
-        (Effect::Ordinary, Effect::Inert, "default"),
+        (Effect::Ordinary, Effect::Access, "project"),
+        (Effect::Access, Effect::Ordinary, "default"),
     ] {
         let mut declared = declarations(vec![text_setting(first)]);
         let error = declared.add(vec![text_setting(second)]).unwrap_err();
-        assert_eq!(error, RepeatedKey("key".into()));
+        assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
         assert_eq!(
             resolve(&declared, &layers)["key"],
             Value::Text(expected.into())
@@ -164,18 +206,18 @@ fn refuses_a_repeated_key_across_batches_in_either_order() {
 #[test]
 fn refuses_a_repeated_key_in_one_batch() {
     let mut declared = Declarations::default();
-    let setting = text_setting(Effect::Inert);
+    let setting = text_setting(Effect::Ordinary);
     let error = declared
         .add(vec![setting.clone(), setting.clone()])
         .unwrap_err();
-    assert_eq!(error, RepeatedKey("key".into()));
+    assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
     assert!(error.to_string().contains(r#""key""#));
     declared.add(vec![setting]).unwrap();
 }
 
 #[test]
 fn refuses_the_whole_batch_on_a_repeated_key() {
-    let mut declared = declarations(vec![text_setting(Effect::Inert)]);
+    let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
     let new = Setting {
         key: "color".into(),
         ..text_setting(Effect::Ordinary)
@@ -183,7 +225,7 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
     let error = declared
         .add(vec![new, text_setting(Effect::Ordinary)])
         .unwrap_err();
-    assert_eq!(error, RepeatedKey("key".into()));
+    assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
 
     let empty = Table::new();
     let layers = Layers {
@@ -200,10 +242,10 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
 
 #[test]
 fn distinct_batches_match_keys_exactly() {
-    let mut declared = declarations(vec![text_setting(Effect::Inert)]);
+    let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
     let other = Setting {
         key: "Key".into(),
-        ..text_setting(Effect::Inert)
+        ..text_setting(Effect::Ordinary)
     };
     declared.add(vec![other]).unwrap();
     let empty = Table::new();
@@ -242,27 +284,27 @@ fn resolved_keys_outlive_their_declarations() {
 #[test]
 fn untrusted_projects_set_only_inert_settings() {
     for (effect, untrusted, trusted) in [
-        (Effect::Inert, "project", "project"),
-        (Effect::Ordinary, "yours", "project"),
-        (Effect::Access, "yours", "yours"),
+        (Effect::Inert, 5, 5),
+        (Effect::Ordinary, 4, 5),
+        (Effect::Access, 4, 4),
     ] {
         for (trusted, expected) in [(false, untrusted), (true, trusted)] {
             let layers = Layers {
                 workbench: &Table::new(),
                 approved: &Table::new(),
-                yours: &table("key = 'yours'"),
-                project: &table("key = 'project'"),
+                yours: &table("key = 4"),
+                project: &table("key = 5"),
                 trusted,
             };
-            let mut setting = text_setting(effect);
+            let mut setting = limit_setting(effect);
             assert_eq!(
                 resolve(&declarations(vec![setting.clone()]), &layers)["key"],
-                Value::Text(expected.into())
+                Value::Limit(expected)
             );
             setting.project = false;
             assert_eq!(
                 resolve(&declarations(vec![setting]), &layers)["key"],
-                Value::Text("yours".into())
+                Value::Limit(4)
             );
         }
     }
@@ -285,19 +327,19 @@ fn projects_never_set_access() {
 
 #[test]
 fn workbench_access_waits_for_approval() {
-    for effect in [Effect::Ordinary, Effect::Inert] {
-        let layers = Layers {
-            workbench: &table("key = 'one'"),
-            approved: &Table::new(),
-            yours: &Table::new(),
-            project: &Table::new(),
-            trusted: false,
-        };
-        assert_eq!(
-            resolve(&declarations(vec![text_setting(effect)]), &layers)["key"],
-            Value::Text("one".into())
-        );
-    }
+    let layers = Layers {
+        workbench: &table("key = 'one'"),
+        approved: &Table::new(),
+        yours: &Table::new(),
+        project: &Table::new(),
+        trusted: false,
+    };
+    let ordinary = declarations(vec![text_setting(Effect::Ordinary)]);
+    assert_eq!(
+        resolve(&ordinary, &layers)["key"],
+        Value::Text("one".into())
+    );
+
     for (workbench, approved, expected) in [
         ("key = 'one'", "", "default"),
         ("key = 'one'", "key = 'one'", "one"),
@@ -327,13 +369,7 @@ fn workbench_access_waits_for_approval() {
 
 #[test]
 fn approval_compares_the_value_before_applying_bounds() {
-    let mut setting = text_setting(Effect::Access);
-    setting.kind = Kind::Limit {
-        default: 3,
-        min: 1,
-        max: 10,
-    };
-    let settings = declarations(vec![setting]);
+    let settings = declarations(vec![limit_setting(Effect::Access)]);
     for (approved, expected) in [("", 3), ("key = 12", 3), ("key = 11", 10)] {
         let layers = Layers {
             workbench: &table("key = 11"),
