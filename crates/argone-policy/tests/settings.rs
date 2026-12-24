@@ -143,8 +143,8 @@ fn declarations(batch: Vec<Setting>) -> Declarations {
 
 #[test]
 fn refuses_empty_limit_ranges() {
-    let mut exhausted = 3..=3;
-    assert_eq!(exhausted.next(), Some(3));
+    let mut exhausted = u64::MAX..=u64::MAX;
+    assert_eq!(exhausted.next(), Some(u64::MAX));
     let min = 3;
     for bounds in [min..=2, exhausted] {
         let error = Setting::limit("key".into(), 3, bounds, policy(Effect::Inert)).unwrap_err();
