@@ -6,8 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+same-file.workspace = true
+toml_edit.workspace = true
+
 [[bench]]
 name = "module_registry"
+harness = false
+
+[[bench]]
+name = "store"
 harness = false
 
 [lints]

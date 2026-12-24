@@ -1,0 +1,219 @@
+//! Windows share one TOML file.
+
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use argone_policy::store::{MAX_BYTES, Store, read};
+use toml_edit::value;
+
+fn store_path(test: &str) -> io::Result<PathBuf> {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    if folder.try_exists()? {
+        fs::remove_dir_all(&folder)?;
+    }
+    fs::create_dir_all(&folder)?;
+    Ok(folder.join("settings.toml"))
+}
+
+#[test]
+fn reads_again_after_an_error() -> io::Result<()> {
+    let path = store_path("reads_again_after_an_error")?;
+    let mut store = Store::new(path.clone());
+    assert!(!store.refresh()?);
+    fs::write(&path, "k = 1")?;
+    assert!(store.refresh()?);
+
+    let saved = path.with_added_extension("saved");
+    fs::rename(&path, &saved)?;
+    fs::create_dir(&path)?;
+    assert!(store.refresh().is_err());
+    assert!(store.document().is_empty());
+
+    fs::remove_dir(&path)?;
+    fs::rename(&saved, &path)?;
+    assert!(store.refresh()?);
+    assert_eq!(store.document()["k"].as_integer(), Some(1));
+    fs::remove_file(path)?;
+    assert!(store.refresh()?);
+    assert!(store.document().is_empty());
+    assert!(!store.refresh()?);
+    Ok(())
+}
+
+#[test]
+fn keeps_changes_of_every_window() -> io::Result<()> {
+    let path = store_path("keeps_changes_of_every_window")?;
+    thread::scope(|scope| {
+        for window in 0..4 {
+            let mut store = Store::new(path.clone());
+            scope.spawn(move || {
+                for i in 0..20 {
+                    let key = format!("window{window}_{i}");
+                    store.update(|doc| doc[&key] = value(i)).unwrap();
+                }
+            });
+        }
+    });
+    let doc = read(File::open(path)?)?;
+    assert_eq!(doc.len(), 80);
+    for window in 0..4 {
+        for i in 0..20 {
+            assert_eq!(doc[&format!("window{window}_{i}")].as_integer(), Some(i));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn keeps_a_removed_key_gone() -> io::Result<()> {
+    let path = store_path("keeps_a_removed_key_gone")?;
+    let mut first = Store::new(path.clone());
+    let mut second = Store::new(path.clone());
+    assert!(!first.update(|doc| doc["old"] = value(true))?);
+    assert!(second.refresh()?);
+    assert!(!first.update(|doc| {
+        doc.remove("old");
+    })?);
+    assert!(second.update(|doc| doc["new"] = value(true))?);
+    let doc = read(File::open(path)?)?;
+    assert!(doc.get("old").is_none());
+    assert_eq!(doc["new"].as_bool(), Some(true));
+    Ok(())
+}
+
+#[test]
+fn notices_two_quick_replacements() -> io::Result<()> {
+    let path = store_path("notices_two_quick_replacements")?;
+    let mut writer = Store::new(path.clone());
+    let mut reader = Store::new(path.clone());
+    writer.update(|doc| doc["k"] = value(1))?;
+    assert!(reader.refresh()?);
+    for _ in 0..20 {
+        let time = fs::metadata(&path)?.modified()?;
+        writer.update(|doc| doc["k"] = value(2))?;
+        writer.update(|doc| doc["k"] = value(1))?;
+        assert!(!writer.refresh()?);
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(time)?;
+        assert!(reader.refresh()?);
+        assert!(!reader.refresh()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn notices_an_edit_in_place() -> io::Result<()> {
+    let path = store_path("notices_an_edit_in_place")?;
+    fs::write(&path, "k = 1")?;
+    let mut store = Store::new(path.clone());
+    store.refresh()?;
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&path, "k = 2")?;
+    assert!(store.refresh()?);
+    assert_eq!(store.document()["k"].as_integer(), Some(2));
+
+    let time = fs::metadata(&path)?.modified()?;
+    fs::write(&path, "k = 22")?;
+    File::options().write(true).open(path)?.set_modified(time)?;
+    assert!(store.refresh()?);
+    assert_eq!(store.document()["k"].as_integer(), Some(22));
+    Ok(())
+}
+
+#[test]
+fn update_keeps_an_edit_in_place() -> io::Result<()> {
+    let path = store_path("update_keeps_an_edit_in_place")?;
+    fs::write(&path, "k = 1\n")?;
+    let mut store = Store::new(path.clone());
+    store.refresh()?;
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&path, "k = 2\n")?;
+    assert!(store.update(|doc| doc["x"] = value(4))?);
+    let doc = read(File::open(&path)?)?;
+    assert_eq!(doc["k"].as_integer(), Some(2));
+    assert_eq!(doc["x"].as_integer(), Some(4));
+
+    let time = fs::metadata(&path)?.modified()?;
+    fs::write(&path, "k = 3\nx = 4\n")?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(time)?;
+    assert!(!store.update(|doc| doc["x"] = value(5))?);
+    let doc = read(File::open(path)?)?;
+    assert_eq!(doc["k"].as_integer(), Some(3));
+    assert_eq!(doc["x"].as_integer(), Some(5));
+    Ok(())
+}
+
+#[test]
+fn keeps_comments_and_unknown_keys() -> io::Result<()> {
+    let path = store_path("keeps_comments_and_unknown_keys")?;
+    let text = "# keep this\nfuture = 42 # extra\n";
+    fs::write(&path, text)?;
+    fs::write(path.with_added_extension("new"), "unfinished")?;
+    Store::new(path.clone()).update(|doc| doc["k"] = value(2))?;
+    assert_eq!(fs::read_to_string(path)?, format!("{text}k = 2\n"));
+    Ok(())
+}
+
+#[test]
+fn reports_a_replacement_after_a_failed_update() -> io::Result<()> {
+    let path = store_path("reports_a_replacement_after_a_failed_update")?;
+    let mut first = Store::new(path.clone());
+    let mut second = Store::new(path.clone());
+    first.update(|doc| doc["k"] = value(1))?;
+    second.refresh()?;
+    first.update(|doc| doc["k"] = value(2))?;
+    let error = second
+        .update(|doc| doc["k"] = value("a".repeat(MAX_BYTES as usize)))
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::FileTooLarge);
+    assert_eq!(second.document()["k"].as_integer(), Some(1));
+    assert!(second.refresh()?);
+    assert_eq!(second.document()["k"].as_integer(), Some(2));
+    assert_eq!(read(File::open(path)?)?["k"].as_integer(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn unreadable_stores_are_empty() -> io::Result<()> {
+    assert_eq!(MAX_BYTES, 1024 * 1024);
+    let path = store_path("unreadable_stores_are_empty")?;
+    let mut store = Store::new(path.clone());
+    let mut exact = b"k = 1\n#".to_vec();
+    exact.resize(MAX_BYTES as usize, b'a');
+    let oversized = vec![b' '; MAX_BYTES as usize + 2];
+    let mut input = oversized.as_slice();
+    assert_eq!(
+        read(&mut input).unwrap_err().kind(),
+        ErrorKind::FileTooLarge
+    );
+    assert_eq!(input.len(), 1);
+    for (bytes, kind) in [
+        (&b"k = ["[..], ErrorKind::InvalidData),
+        (&b"#\xff"[..], ErrorKind::InvalidData),
+        (&oversized[1..], ErrorKind::FileTooLarge),
+    ] {
+        fs::write(&path, &exact)?;
+        assert!(store.refresh()?);
+        assert_eq!(store.document()["k"].as_integer(), Some(1));
+        fs::write(&path, bytes)?;
+        for _ in 0..2 {
+            assert_eq!(store.refresh().unwrap_err().kind(), kind);
+            assert!(store.document().is_empty());
+        }
+        fs::write(&path, "k = 2")?;
+        assert!(store.refresh()?);
+        fs::write(&path, bytes)?;
+        assert_eq!(store.update(|_| panic!()).unwrap_err().kind(), kind);
+        assert!(store.document().is_empty());
+        assert_eq!(fs::read(&path)?, bytes);
+    }
+    Ok(())
+}
