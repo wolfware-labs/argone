@@ -57,19 +57,43 @@ A [store](../crates/argone-policy/src/store.rs) holds one TOML file in a
 private folder outside the project. Each window runs in a separate process
 and keeps its own copy. Read and update stores off the UI thread.
 
+### Choosing a folder and file
+
+Use an absolute path under your home folder. Argone accepts a symbolic
+link to the folder. The store can be a regular file or a symbolic link
+to one. Argone reads through a linked store. The first update replaces
+that link with a regular file and leaves the target alone.
+
+On Linux and macOS you must own the folder. You or root must own the
+file. For a link, the checks apply to its target. If the owner is
+wrong, move the store to a folder you own and use your own copy of
+the file. If the group or others can write to either one, run
+`chmod go-w` on the folder or file named in the message.
+
+Argone checks the folder that holds the store. It relies on you to
+choose its parent folders and any link targets. It does not check
+access control lists on macOS. On Windows, keep stores in your profile.
+Argone relies on the profile's permissions and does not check ownership
+or access control lists there.
+
+### Saving a change
+
 `Store::update` takes an exclusive lock on a separate `.lock` file that
-stays in place. It rereads the document under the lock and passes it to
-your callback. Change only the relevant keys to preserve comments and
-unknown settings. If the reader rejects the changed text, the update
-returns an error and writes nothing. Otherwise, the store writes and
-syncs a `.new` file beside the original, renames it over the original
-and syncs the folder on Unix. After an update on Unix, only the owner
-can read or write the store. A second window builds on the first window's
-changes, including removals.
+stays in place. An existing lock must be a regular file. Argone refuses
+a link, even if its target is missing. It rereads the document under
+the lock and passes it to your callback. Change only the relevant keys
+to preserve comments and unknown settings. If the reader rejects the
+changed text, the update returns an error and writes nothing.
+
+Argone removes any leftover `.new` file beside the original. If removal
+fails, the update stops. Argone creates a fresh `.new` file, writes
+and syncs it, then renames it over the original. On Unix it also syncs
+the folder and creates both the draft and lock with mode `0600`, so
+only the owner can read or write the saved store. A second window
+builds on the first window's changes, including removals.
 
 A hand edit can race with this sequence if the editor ignores the lock.
-One of the edits may be lost. Updating a store through a symbolic link
-replaces the link with a regular file. Updates on ReFS are untested.
+One of the edits may be lost. Updates on ReFS are untested.
 
 ### Checking for changes
 
@@ -94,9 +118,12 @@ A window must act on withdrawals it learns about either way.
 
 ### Missing files and errors
 
-A missing file counts as empty. A read error clears the window's copy.
-Treat permissions as withdrawn until the store can be read again. An
-update refuses to overwrite a file it cannot read.
+A missing file or folder counts as empty on refresh. Create the folder
+before the first update. A failed folder or lock check before an update
+leaves the window's copy alone. A failed refresh or a read error during
+an update clears the copy. Treat permissions as withdrawn until the
+store can be read again. An update refuses to overwrite a file it cannot
+read.
 
 The reader accepts up to 1 MiB of UTF-8 TOML per shared store, including
 your settings. Each project or workbench file has a 64 KiB limit.

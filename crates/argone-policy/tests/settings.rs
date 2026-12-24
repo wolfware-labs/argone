@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use argone_policy::settings::{
@@ -376,6 +378,8 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
         fs::remove_dir_all(&folder)?;
     }
     fs::create_dir_all(&folder)?;
+    #[cfg(unix)]
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
     let path = folder.join("settings.toml");
     let mut first = Store::new(path.clone());
     let mut second = Store::new(path);

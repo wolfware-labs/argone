@@ -3,8 +3,8 @@
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,7 +20,16 @@ fn store_path(test: &str) -> io::Result<PathBuf> {
         fs::remove_dir_all(&folder)?;
     }
     fs::create_dir_all(&folder)?;
+    #[cfg(unix)]
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
     Ok(folder.join("settings.toml"))
+}
+
+fn write_store(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
+    fs::write(path, text)?;
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -42,8 +51,7 @@ fn creates_owner_only_store_and_lock() -> io::Result<()> {
 #[test]
 fn keeps_an_existing_store_owner_only() -> io::Result<()> {
     let path = store_path("keeps_an_existing_store_owner_only")?;
-    fs::write(&path, "k = 1")?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    write_store(&path, "k = 1")?;
     Store::new(path.clone()).update(|doc| doc["k"] = value(2))?;
     assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
     Ok(())
@@ -64,35 +72,151 @@ fn makes_a_leftover_draft_owner_only() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn updates_a_bare_file_name() -> io::Result<()> {
-    let path = PathBuf::from(format!("bare-store-{}.toml", std::process::id()));
-    let cleanup = || -> io::Result<()> {
-        for file in [&path, &path.with_added_extension("lock")] {
-            if file.try_exists()? {
-                fs::remove_file(file)?;
-            }
-        }
-        Ok(())
-    };
-    cleanup()?;
-    let result = Store::new(path.clone()).update(|doc| doc["k"] = value(1));
-    let contents = fs::read_to_string(&path);
-    cleanup()?;
-    result?;
-    assert_eq!(contents?, "k = 1\n");
+fn replaces_a_linked_draft_without_following_it() -> io::Result<()> {
+    let path = store_path("replaces_a_linked_draft_without_following_it")?;
+    let draft = path.with_added_extension("new");
+    let other = path.with_file_name("other");
+    write_store(&other, "original")?;
+    for link in [symlink, fs::hard_link] {
+        link(&other, &draft)?;
+        Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+        assert_eq!(fs::read_to_string(&other)?, "original");
+        assert!(fs::symlink_metadata(&path)?.is_file());
+        assert_eq!(fs::read_to_string(&path)?, "k = 1\n");
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_lock_that_is_a_link() -> io::Result<()> {
+    let path = store_path("refuses_a_lock_that_is_a_link")?;
+    let target = path.with_file_name("missing");
+    symlink(&target, path.with_added_extension("lock"))?;
+    let error = Store::new(path.clone()).update(|_| {}).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(!target.try_exists()?);
+    assert!(!path.try_exists()?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_store_that_is_a_device() -> io::Result<()> {
+    let path = store_path("refuses_a_store_that_is_a_device")?;
+    symlink("/dev/null", &path)?;
+    let mut store = Store::new(path);
+    assert_eq!(store.refresh().unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        store.update(|_| {}).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn reads_a_linked_store() -> io::Result<()> {
+    let path = store_path("reads_a_linked_store")?;
+    let target = path.with_file_name("original");
+    write_store(&target, "k = 1\n")?;
+    symlink(&target, &path)?;
+    let mut store = Store::new(path.clone());
+    assert!(store.refresh()?);
+    assert_eq!(store.document()["k"].as_integer(), Some(1));
+    store.update(|doc| doc["k"] = value(2))?;
+    assert_eq!(fs::read_to_string(target)?, "k = 1\n");
+    assert!(fs::symlink_metadata(&path)?.is_file());
+    assert_eq!(fs::read_to_string(path)?, "k = 2\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_folder_others_can_change() -> io::Result<()> {
+    let path = store_path("refuses_a_folder_others_can_change")?;
+    let folder = path.parent().unwrap();
+    write_store(&path, "k = 1")?;
+    for (allowed, refused) in [(0o700, 0o720), (0o755, 0o702)] {
+        let mut store = Store::new(path.clone());
+        fs::set_permissions(folder, fs::Permissions::from_mode(allowed))?;
+        assert!(store.refresh()?);
+        fs::set_permissions(folder, fs::Permissions::from_mode(refused))?;
+        let error = store.update(|_| {}).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains(&folder.display().to_string()));
+        assert!(error.to_string().contains("chmod go-w"));
+        assert!(!path.with_added_extension("lock").try_exists()?);
+        assert_eq!(store.document()["k"].as_integer(), Some(1));
+        assert_eq!(
+            store.refresh().unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert!(store.document().is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_folder_of_another_user() {
+    if nix::unistd::geteuid().is_root() {
+        eprintln!("Skipping the owner check because root owns /");
+        return;
+    }
+    let mut store = Store::new(PathBuf::from("/settings.toml"));
+    let error = store.refresh().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains('/'));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_store_others_can_change() -> io::Result<()> {
+    let path = store_path("refuses_a_store_others_can_change")?;
+    let link = path.with_file_name("link");
+    write_store(&path, "k = 1")?;
+    symlink(&path, &link)?;
+    for name in [&path, &link] {
+        for (allowed, refused) in [(0o600, 0o620), (0o644, 0o602)] {
+            let mut store = Store::new(name.clone());
+            fs::set_permissions(&path, fs::Permissions::from_mode(allowed))?;
+            assert!(store.refresh()?);
+            fs::set_permissions(&path, fs::Permissions::from_mode(refused))?;
+            let error = store.refresh().unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains(&name.display().to_string()));
+            assert!(error.to_string().contains("chmod go-w"));
+            assert!(store.document().is_empty());
+            let error = store.update(|_| panic!()).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(fs::read_to_string(name)?, "k = 1");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn refuses_a_relative_path() {
+    for path in ["settings.toml", "folder/settings.toml"] {
+        let mut store = Store::new(PathBuf::from(path));
+        assert_eq!(store.refresh().unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            store.update(|_| {}).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
 }
 
 #[cfg(unix)]
 #[test]
 fn reports_a_parent_that_is_not_a_directory() -> io::Result<()> {
     let parent = store_path("reports_a_parent_that_is_not_a_directory")?;
-    fs::write(&parent, "")?;
+    write_store(&parent, "")?;
     let mut store = Store::new(parent.join("settings.toml"));
-    assert_eq!(
-        store.refresh().unwrap_err().kind(),
-        ErrorKind::NotADirectory
-    );
+    let error = store.refresh().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotADirectory);
+    assert!(error.to_string().contains(&parent.display().to_string()));
     assert!(store.document().is_empty());
     Ok(())
 }
@@ -111,13 +235,13 @@ fn reads_again_after_an_error() -> io::Result<()> {
     let path = store_path("reads_again_after_an_error")?;
     let mut store = Store::new(path.clone());
     assert!(!store.refresh()?);
-    fs::write(&path, "k = 1")?;
+    write_store(&path, "k = 1")?;
     assert!(store.refresh()?);
 
     let saved = path.with_added_extension("saved");
     fs::rename(&path, &saved)?;
     fs::create_dir(&path)?;
-    assert!(store.refresh().is_err());
+    assert_eq!(store.refresh().unwrap_err().kind(), ErrorKind::InvalidInput);
     assert!(store.document().is_empty());
 
     fs::remove_dir(&path)?;
@@ -197,16 +321,16 @@ fn notices_two_quick_replacements() -> io::Result<()> {
 #[test]
 fn notices_an_edit_in_place() -> io::Result<()> {
     let path = store_path("notices_an_edit_in_place")?;
-    fs::write(&path, "k = 1")?;
+    write_store(&path, "k = 1")?;
     let mut store = Store::new(path.clone());
     store.refresh()?;
     thread::sleep(Duration::from_millis(20));
-    fs::write(&path, "k = 2")?;
+    write_store(&path, "k = 2")?;
     assert!(store.refresh()?);
     assert_eq!(store.document()["k"].as_integer(), Some(2));
 
     let time = fs::metadata(&path)?.modified()?;
-    fs::write(&path, "k = 22")?;
+    write_store(&path, "k = 22")?;
     File::options().write(true).open(path)?.set_modified(time)?;
     assert!(store.refresh()?);
     assert_eq!(store.document()["k"].as_integer(), Some(22));
@@ -216,18 +340,18 @@ fn notices_an_edit_in_place() -> io::Result<()> {
 #[test]
 fn update_keeps_an_edit_in_place() -> io::Result<()> {
     let path = store_path("update_keeps_an_edit_in_place")?;
-    fs::write(&path, "k = 1\n")?;
+    write_store(&path, "k = 1\n")?;
     let mut store = Store::new(path.clone());
     store.refresh()?;
     thread::sleep(Duration::from_millis(20));
-    fs::write(&path, "k = 2\n")?;
+    write_store(&path, "k = 2\n")?;
     assert!(store.update(|doc| doc["x"] = value(4))?);
     let doc = read(File::open(&path)?, MAX_BYTES)?;
     assert_eq!(doc["k"].as_integer(), Some(2));
     assert_eq!(doc["x"].as_integer(), Some(4));
 
     let time = fs::metadata(&path)?.modified()?;
-    fs::write(&path, "k = 3\nx = 4\n")?;
+    write_store(&path, "k = 3\nx = 4\n")?;
     File::options()
         .write(true)
         .open(&path)?
@@ -243,7 +367,7 @@ fn update_keeps_an_edit_in_place() -> io::Result<()> {
 fn keeps_comments_and_unknown_keys() -> io::Result<()> {
     let path = store_path("keeps_comments_and_unknown_keys")?;
     let text = "# keep this\nfuture = 42 # extra\n";
-    fs::write(&path, text)?;
+    write_store(&path, text)?;
     fs::write(path.with_added_extension("new"), "unfinished")?;
     Store::new(path.clone()).update(|doc| doc["k"] = value(2))?;
     assert_eq!(fs::read_to_string(path)?, format!("{text}k = 2\n"));
@@ -361,17 +485,17 @@ fn unreadable_stores_are_empty() -> io::Result<()> {
         (&b"#\xff"[..], ErrorKind::InvalidData),
         (&oversized[1..], ErrorKind::FileTooLarge),
     ] {
-        fs::write(&path, &exact)?;
+        write_store(&path, &exact)?;
         assert!(store.refresh()?);
         assert_eq!(store.document()["k"].as_integer(), Some(1));
-        fs::write(&path, bytes)?;
+        write_store(&path, bytes)?;
         for _ in 0..2 {
             assert_eq!(store.refresh().unwrap_err().kind(), kind);
             assert!(store.document().is_empty());
         }
-        fs::write(&path, "k = 2")?;
+        write_store(&path, "k = 2")?;
         assert!(store.refresh()?);
-        fs::write(&path, bytes)?;
+        write_store(&path, bytes)?;
         assert_eq!(store.update(|_| panic!()).unwrap_err().kind(), kind);
         assert!(store.document().is_empty());
         assert_eq!(fs::read(&path)?, bytes);
@@ -406,6 +530,8 @@ fn wakes_after_a_replacement() -> io::Result<()> {
     let first = store_path("wakes_after_a_replacement")?;
     let other = first.with_file_name("other");
     fs::create_dir(&other)?;
+    #[cfg(unix)]
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
     let second = other.join("trust.toml");
     let missing = first.with_file_name("missing").join("grants.toml");
     let paths = [first, missing, second];
@@ -418,7 +544,7 @@ fn wakes_after_a_replacement() -> io::Result<()> {
         wait_for_quiet(&events);
     }
 
-    fs::write(&paths[0], "k = 2")?;
+    write_store(&paths[0], "k = 2")?;
     events
         .recv_timeout(WAIT)
         .expect("an edit in place should wake the window");

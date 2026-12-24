@@ -3,7 +3,9 @@
 use std::fs;
 use std::hint::black_box;
 use std::io;
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -13,12 +15,21 @@ use toml_edit::value;
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
 
+fn prepare_store(folder: &Path, text: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    #[cfg(unix)]
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    let path = folder.join("settings.toml");
+    fs::write(&path, text)?;
+    #[cfg(unix)]
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(path)
+}
+
 fn main() -> io::Result<()> {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("store-bench");
-    fs::create_dir_all(&folder)?;
-    let path = folder.join("settings.toml");
     let text: String = (0..200).map(|i| format!("k{i} = {i}\n")).collect();
-    fs::write(&path, &text)?;
+    let path = prepare_store(&folder, &text)?;
 
     let first = || {
         let mut store = Store::new(black_box(path.clone()));
@@ -56,10 +67,7 @@ fn main() -> io::Result<()> {
 
     let mut windows = Vec::new();
     for i in 0..=20 {
-        let directory = folder.join(format!("window{i}"));
-        fs::create_dir_all(&directory)?;
-        let path = directory.join("settings.toml");
-        fs::write(&path, &text)?;
+        let path = prepare_store(&folder.join(format!("window{i}")), &text)?;
         let (send, receive) = mpsc::channel();
         let guard = watch(
             std::slice::from_ref(&path),

@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+use nix::unistd::geteuid;
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use same_file::Handle;
 use toml_edit::DocumentMut;
@@ -37,6 +39,62 @@ enum Reread {
     Always,
 }
 
+fn refused(path: &Path, kind: ErrorKind, rule: &str) -> Error {
+    Error::new(kind, format!("{}: {rule}", path.display()))
+}
+
+fn private_folder(path: &Path) -> io::Result<&Path> {
+    let Some(folder) = path.parent().filter(|_| path.is_absolute()) else {
+        return Err(refused(
+            path,
+            ErrorKind::InvalidInput,
+            "expected an absolute file path",
+        ));
+    };
+    let metadata = fs::metadata(folder)?;
+    if !metadata.is_dir() {
+        return Err(refused(
+            folder,
+            ErrorKind::NotADirectory,
+            "expected a folder",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        if metadata.uid() != geteuid().as_raw() {
+            return Err(refused(
+                folder,
+                ErrorKind::PermissionDenied,
+                "you must own the folder",
+            ));
+        }
+        if metadata.mode() & 0o022 != 0 {
+            return Err(refused(
+                folder,
+                ErrorKind::PermissionDenied,
+                "only you may write to the folder (chmod go-w)",
+            ));
+        }
+    }
+    Ok(folder)
+}
+
+fn regular(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+    if !metadata.is_file() {
+        return Err(refused(
+            path,
+            ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn trusted_file(owner: u32, mode: u32, user: u32) -> bool {
+    (owner == user || owner == 0) && mode & 0o022 == 0
+}
+
 /// Keeping the file open prevents its identity from being reused between checks.
 #[derive(PartialEq, Eq)]
 struct Seen {
@@ -51,10 +109,19 @@ impl Seen {
     /// Read the Windows ID first. A replacement between opens then pairs
     /// an older ID with newer text, triggering another read on the next check.
     fn open(path: &Path) -> io::Result<Self> {
+        regular(path, &fs::metadata(path)?)?;
         #[cfg(windows)]
         let id = file_id::get_file_id(path)?;
         let file = File::open(path)?;
         let metadata = file.metadata()?;
+        #[cfg(unix)]
+        if !trusted_file(metadata.uid(), metadata.mode(), geteuid().as_raw()) {
+            return Err(refused(
+                path,
+                ErrorKind::PermissionDenied,
+                "you or root must own the file and only its owner may write to it (chmod go-w)",
+            ));
+        }
         Ok(Self {
             #[cfg(windows)]
             id,
@@ -66,7 +133,9 @@ impl Seen {
 }
 
 impl Store {
-    /// Start empty. Call [`Self::refresh`] for the first read.
+    /// Start empty. Supply an absolute file path in a private folder.
+    /// On Unix you must own the folder and only you may write to it.
+    /// Call [`Self::refresh`] for the first read.
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -82,10 +151,13 @@ impl Store {
 
     /// Check for changes without locking. Refresh before relying on the contents.
     /// Returns true for a replacement, a change in length or modification time,
-    /// or a deletion. A missing store counts as empty.
+    /// or a deletion. A missing store or folder counts as empty.
     ///
     /// # Errors
-    /// A failed read clears the store. Treat it as a withdrawal of all permissions.
+    /// Checks the path and folder described in [`Self::new`]. The store must be
+    /// a regular file or a link to one. On Unix you or root must own the file
+    /// and only its owner may write to it. A failed check or read clears the
+    /// store. Treat it as a withdrawal of all permissions.
     pub fn refresh(&mut self) -> io::Result<bool> {
         let (seen, document) = self.load(Reread::IfChanged)?;
         let changed = self.seen != seen;
@@ -99,20 +171,31 @@ impl Store {
     /// Run off the UI thread. Updating the same path inside the callback would deadlock.
     ///
     /// # Errors
+    /// Requires an existing folder as in [`Self::new`] and checks the store
+    /// as in [`Self::refresh`]. An existing lock must be a regular file.
+    /// A folder or lock error leaves this copy alone.
     /// A failed read clears the store and skips the callback. If the reader
     /// rejects the changed text, the update returns an error and writes nothing.
-    /// A lock or write error leaves this copy alone. If syncing the folder failed,
+    /// A write error leaves this copy alone. If syncing the folder failed,
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
+        private_folder(&self.path)?;
+        let lock_path = self.path.with_added_extension("lock");
+        match fs::symlink_metadata(&lock_path) {
+            Ok(metadata) => regular(&lock_path, &metadata)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut options = File::options();
-        options.write(true).create(true);
+        options.write(true);
         #[cfg(unix)]
         options.mode(0o600);
         let lock = options
             .clone()
             .read(true)
+            .create(true)
             .truncate(false)
-            .open(self.path.with_added_extension("lock"))?;
+            .open(lock_path)?;
         lock.lock()?;
         let (seen, mut document) = self.load(Reread::Always)?;
         let changed = self.seen != seen;
@@ -121,20 +204,20 @@ impl Store {
         let document = read(text.as_bytes(), MAX_BYTES)?;
 
         let draft = self.path.with_added_extension("new");
+        if let Err(error) = fs::remove_file(&draft)
+            && error.kind() != ErrorKind::NotFound
         {
-            let mut file = options.truncate(true).open(&draft)?;
-            #[cfg(unix)]
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            return Err(error);
+        }
+        {
+            let mut file = options.create_new(true).open(&draft)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }
         let written = Seen::open(&draft)?;
         fs::rename(&draft, &self.path)?;
         #[cfg(unix)]
-        {
-            let parent = self.path.parent().filter(|p| !p.as_os_str().is_empty());
-            File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
-        }
+        File::open(private_folder(&self.path)?)?.sync_all()?;
         self.seen = Some(written);
         self.document = document;
         Ok(changed)
@@ -142,7 +225,8 @@ impl Store {
 
     fn load(&mut self, reread: Reread) -> io::Result<(Option<Seen>, DocumentMut)> {
         let result = (|| {
-            let seen = match Seen::open(&self.path) {
+            let opened = private_folder(&self.path).and_then(|_| Seen::open(&self.path));
+            let seen = match opened {
                 Ok(seen) => seen,
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     return Ok((None, DocumentMut::new()));
@@ -259,15 +343,36 @@ pub fn watch(
 
 #[cfg(test)]
 mod tests {
-    use std::io;
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    #[cfg(windows)]
     use std::path::Path;
+    use std::{fs, io};
 
     use super::{Reread, Store};
 
+    #[cfg(unix)]
+    #[test]
+    fn trusts_only_your_files_and_roots() {
+        use super::trusted_file;
+
+        assert!(trusted_file(1000, 0o600, 1000));
+        assert!(trusted_file(0, 0o644, 1000));
+        assert!(!trusted_file(1001, 0o600, 1000));
+        assert!(!trusted_file(0, 0o620, 1000));
+        assert!(!trusted_file(0, 0o602, 1000));
+    }
+
     #[test]
     fn rereads_an_unchanged_file_only_when_forced() -> io::Result<()> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let mut store = Store::new(path);
+        let folder =
+            std::env::current_exe()?.with_file_name(format!("argone-store-{}", std::process::id()));
+        #[cfg(unix)]
+        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&folder)?;
+        let mut store = Store::new(folder.join("settings.toml"));
+        store.update(|doc| doc["k"] = toml_edit::value(1))?;
         store.refresh()?;
         let original = store.document.to_string();
         assert!(!original.is_empty());
@@ -277,6 +382,8 @@ mod tests {
         assert!(cached.is_empty());
         let (_, latest) = store.load(Reread::Always)?;
         assert_eq!(latest.to_string(), original);
+        drop(store);
+        fs::remove_dir_all(folder)?;
         Ok(())
     }
 
