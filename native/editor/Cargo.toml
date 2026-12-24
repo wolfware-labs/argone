@@ -6,11 +6,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lib]
-crate-type = ["cdylib"]
-
 [dependencies]
 argone-abi.workspace = true
+ropey.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[[bench]]
+name = "text"
+harness = false
 
 [lints]
 workspace = true

@@ -55,7 +55,7 @@ package installs.
 
 Done when: You can open a folder and edit its files comfortably.
 
-- [ ] **C2.1 Text buffer:** a rope with byte offsets, undo and redo.
+- [x] **C2.1 Text buffer:** a rope with byte offsets, undo and redo.
 - [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling.
 - [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
