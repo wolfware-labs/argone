@@ -161,7 +161,8 @@ Rules, each checked in CI once the part it covers is built:
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
 not loaded, and the editor, which is part of the program, is not started. Turning off a running module stops
 it after the [lifecycle hook](#lifecycle-hook). An enabled WASM module starts on first use and is then
-**running**. Until then the core draws its menus, toolbar buttons and tool window buttons from its manifest.
+**running**. Until then the shell (#23) draws its menus, toolbar buttons and tool window buttons
+from its manifest.
 First use is opening one of its views, running one of its commands, calling one of its services, or an event
 it subscribes to. A module receives only the events its manifest lists.
 
@@ -177,8 +178,8 @@ deferred until there is a second native module, or a server to fetch updates fro
 **WASM** uses the component model with native async (WASI 0.3) on wasmtime. Preview features are allowed when
 they earn their place. Shared-memory threads are not available, so a module cannot share memory with the
 core. Every WASM call runs off the UI thread with time and memory limits. The core stops and reports a
-module that fails or overruns, and the IDE carries on. The [lifecycle hook](#lifecycle-hook) has a different
-rule for a slow answer. The interface is version 0.x in the MVP and may change.
+module that fails or overruns, and the IDE carries on. The limits apply during the
+[lifecycle hook](#lifecycle-hook) too. The interface is version 0.x in the MVP and may change.
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
 terminals (PTY), network, private storage for each module, and read-only access to toolchain and
@@ -257,19 +258,26 @@ close. For a document backed by a file, the tab's module gets the answer from `f
 Otherwise the tab's module reports unsaved changes itself.
 
 If work changes after a reply, the module tells the core and the core asks again. The core limits the
-number of repeat rounds for the entire action. #28 sets and tests that limit. At the limit the core
+number of repeat rounds for the entire action. C1.22 sets and tests that limit. At the limit the core
 treats any module whose work still changes as unresponsive. Your choice to cancel or continue is final.
 No later change or reply starts another round for that action.
 
-The core stops nothing until it has all the replies or reports of failure and any decision from you.
+The core waits for all replies or failure reports and any decision from you before carrying out
+the requested change or exit.
 It proceeds without asking you only if everyone is ready and no module is unresponsive. Otherwise
 it shows one dialog listing unsaved items by module and naming any module that crashed, took too
 long, gave an unreadable answer or kept changing work at the limit.
 That includes a module that crashed earlier and has not restarted. The core treats these modules as
-unresponsive. A module that times out during the hook, even during a save, keeps running.
-You can keep waiting for a slow answer, cancel, or continue and lose unsaved work.
-Only that last choice lets the core stop an unresponsive module. Cancel leaves the
-current window, tabs and workbench in place and tells the modules to resume. It does not undo completed saves.
+unresponsive.
+
+A module waiting on disk or the network keeps running while you decide, even during a save.
+You can keep waiting for a slow answer, cancel, or continue and risk losing unsaved work.
+The hook can stop a module for being unresponsive only if you choose to continue.
+
+The WASM host still stops a module that computes without pause for about 5 seconds. The dialog
+names it as crashed and warns that its unsaved work can be lost. Cancel keeps the current window,
+tabs and workbench in place and tells the modules still running to resume. It cannot recover work
+lost in a crash or undo completed saves.
 
 The core shows tab titles and item names as one line of plain text. It shortens long names and titles and
 replaces control, line-break and text-direction characters. It supplies the module name itself from the
@@ -563,7 +571,7 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
   for the tab strip. The shell adds the close button and C2.6 adds reordering. C1.8 needs the desktop
   dialogs in [artic #172](https://github.com/wolfware-labs/artic/issues/172) and a way to pick a save
   path without writing any bytes.
-- **M1 also needs close and Quit requests.** C1.6 needs time to answer a close request before artic
+- **M1 also needs close and Quit requests.** C1.22 needs time to answer a close request before artic
   closes a window on each system. On macOS the application must be able to intercept or replace Quit,
   including Command+Q, before termination.
 - **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
