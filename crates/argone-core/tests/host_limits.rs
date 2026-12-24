@@ -1,0 +1,81 @@
+use argone_core::host::{Limits, engine};
+use wasmtime::Result;
+use wasmtime::component::{Component, Linker};
+
+fn instantiate(text: &str, limits: Limits) -> Result<()> {
+    let engine = engine()?;
+    let component = Component::from_binary(&engine, &wat::parse_str(text).unwrap())?;
+    let mut store = limits.store(&engine);
+    Linker::new(&engine).instantiate(&mut store, &component)?;
+    Ok(())
+}
+
+#[test]
+fn memories_and_tables_share_one_budget() -> Result<()> {
+    let limits = Limits {
+        memory: 3 * 65536 + 2 * 16,
+        ..Limits::default()
+    };
+    instantiate(
+        r#"(component
+            (core module $m
+                (memory $a 1 1)
+                (memory $b 1)
+                (table 1 funcref)
+                (func $check
+                    (if (i32.ne (memory.grow $a (i32.const 1)) (i32.const -1)) (then unreachable))
+                    (if (i32.ne (memory.grow $b (i32.const 1)) (i32.const 1)) (then unreachable))
+                    (if (i32.ne (table.grow (ref.null func) (i32.const 2)) (i32.const -1)) (then unreachable))
+                    (if (i32.ne (table.grow (ref.null func) (i32.const 1)) (i32.const 1)) (then unreachable))
+                    (if (i32.ne (memory.grow $b (i32.const 1)) (i32.const -1)) (then unreachable)))
+                (start $check))
+            (core instance (instantiate $m)))"#,
+        limits,
+    )
+}
+
+#[test]
+fn refuses_too_many_memories() -> Result<()> {
+    let memories = |n| {
+        format!(
+            "(component (core module $m {}) (core instance (instantiate $m)))",
+            "(memory 0)".repeat(n)
+        )
+    };
+    instantiate(&memories(16), Limits::default())?;
+    let error = instantiate(&memories(17), Limits::default()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("memory count too high"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn refuses_too_many_handles() -> Result<()> {
+    let handles = |total: u32| {
+        const START_THREAD_HANDLES: u32 = 1;
+        let n = total - START_THREAD_HANDLES;
+        format!(
+            r#"(component
+            (type $r (resource (rep i32)))
+            (core func $new (canon resource.new $r))
+            (core module $m
+                (import "host" "new" (func $new (param i32) (result i32)))
+                (func $fill (local $i i32)
+                    (loop $again
+                        (drop (call $new (local.get $i)))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br_if $again (i32.lt_u (local.get $i) (i32.const {n})))))
+                (start $fill))
+            (core instance (instantiate $m (with "host" (instance (export "new" (func $new)))))))"#
+        )
+    };
+    instantiate(&handles(4096), Limits::default())?;
+    let error = instantiate(&handles(4097), Limits::default()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("store handle limit exceeded"),
+        "{error:#}"
+    );
+    Ok(())
+}

@@ -10,6 +10,10 @@ publish.workspace = true
 argone-abi.workspace = true
 argone-policy.workspace = true
 artic.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+wat.workspace = true
 
 [lints]
 workspace = true
