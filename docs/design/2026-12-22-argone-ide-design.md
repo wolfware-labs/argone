@@ -359,11 +359,11 @@ against that module alone, because no other module can hold a grant for them.
 
 **Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
 the module that published it, so a subscriber always sees whose event it received. The core checks an event's
-declaration against the chain that publishes it and against the chain that subscribed. A subscriber that acts on
-an event does so in the publisher's chain, as for any other request. The editor announces that a document was
-opened, changed, saved or closed as its own work, because the request behind it was checked when it was made.
-That chain begins with the editor, and each subscriber is still checked against the owner
-of the document's content.
+declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
+on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
+gains access it lacks. The editor announces that a document was opened, changed, saved or closed as its own
+work, because the request behind it was checked when it was made. That chain begins with the editor, and each
+subscriber is still checked against the owner of the document's content.
 
 **Content.** Content is what a file or a document holds, whole or in part. Every piece of content in a message has
 an owner that the core records: a file, or the module that created the document. A message is a request, its
