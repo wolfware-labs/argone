@@ -31,9 +31,14 @@ Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
 another module.
 
-`features/minimal` exists only to check the component build. Remove it and
-switch the build check to the first real WebAssembly module in the same change
-that adds that module.
+The editor is a crate of its own that becomes part of the `argone` program.
+The editing view work (#42) links it in. Until then the launcher does not use
+it, and the workspace build only checks that it compiles.
+
+`features/minimal` checks the component build, and stands in for Argone's
+own WebAssembly modules when M1 tests packaging, signing and updates. Remove
+it and switch those checks to the first real WebAssembly module in the same
+change that adds that module.
 
 ## Check module dependencies
 
