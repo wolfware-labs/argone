@@ -25,7 +25,7 @@ the results of the WASM call spike (#18).
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
-| `tools/bench` | No package | Benchmarks and tests include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
+| `tools/bench` | No package | Benchmarks, tests and the `results` example include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
@@ -77,5 +77,6 @@ The check does not cover patches in Cargo configuration files.
 
 Put each experiment under `spikes/`, with its own Cargo workspace and lockfile.
 The product workspace excludes that directory. Keep experiments out of product
-CI. Shipped crates must not depend on them. Record results in
-`docs/spikes/<capability id>.md`, for example `docs/spikes/C0.5.md`.
+CI. Shipped crates must not depend on them. Keep the records and generated
+tables beside `docs/spikes/<capability id>.md`, as in [C0.6](spikes/C0.6.md).
+See [Publishing results](benchmarks.md#publishing-results).
