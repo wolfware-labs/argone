@@ -100,6 +100,7 @@ pub struct Identity {
 
 impl Identity {
     /// Construct an identity for a linked-in module or a test.
+    /// For a module file, use [`crate::manifest::identify`].
     ///
     /// # Errors
     /// Returns [`ModuleError::ReservedId`] if a plugin claims an ID without a dot.

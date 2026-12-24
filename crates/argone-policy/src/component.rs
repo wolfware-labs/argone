@@ -7,6 +7,7 @@ pub(crate) struct Malformed;
 
 pub(crate) struct Custom<'a> {
     pub(crate) name: &'a [u8],
+    pub(crate) data: &'a [u8],
     pub(crate) start: usize,
     pub(crate) end: usize,
 }
@@ -56,8 +57,13 @@ impl<'a> CustomSections<'a> {
             return Ok(None);
         }
         let len = read_length(&mut section)?;
-        let (name, _) = section.split_at_checked(len).ok_or(Malformed)?;
-        Ok(Some(Custom { name, start, end }))
+        let (name, data) = section.split_at_checked(len).ok_or(Malformed)?;
+        Ok(Some(Custom {
+            name,
+            data,
+            start,
+            end,
+        }))
     }
 }
 
@@ -79,6 +85,15 @@ fn read_length(bytes: &mut &[u8]) -> Result<usize, Malformed> {
     Err(Malformed)
 }
 
+/// Writes the shortest encoding of an unsigned WebAssembly length.
+pub(crate) fn write_length(bytes: &mut Vec<u8>, mut value: u32) {
+    while value >= 0x80 {
+        bytes.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +103,29 @@ mod tests {
         let mut bytes = &b"\xff\xff\xff\xff\x0f!"[..];
         assert_eq!(read_length(&mut bytes), Ok(u32::MAX as usize));
         assert_eq!(bytes, b"!");
+    }
+
+    #[test]
+    fn reads_back_every_length_width() {
+        for (value, width) in [
+            (0, 1),
+            (0x7f, 1),
+            (0x80, 2),
+            (0x3fff, 2),
+            (0x4000, 3),
+            (0x1f_ffff, 3),
+            (0x20_0000, 4),
+            (0x0fff_ffff, 4),
+            (0x1000_0000, 5),
+            (u32::MAX, 5),
+        ] {
+            let mut bytes = Vec::new();
+            write_length(&mut bytes, value);
+            assert_eq!(bytes.len(), width, "{value}");
+            let mut remaining = &bytes[..];
+            assert_eq!(read_length(&mut remaining), Ok(value as usize), "{value}");
+            assert!(remaining.is_empty());
+        }
     }
 
     #[test]

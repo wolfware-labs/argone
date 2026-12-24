@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 ed25519-dalek.workspace = true
 notify.workspace = true
+serde.workspace = true
 sha2.workspace = true
 toml_edit.workspace = true
 
