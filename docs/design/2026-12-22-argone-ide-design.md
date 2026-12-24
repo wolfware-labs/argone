@@ -355,8 +355,9 @@ reveals; an empty declaration must be explicit. A request has only the access th
 shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
 does so before it starts a module to answer. What a host service then touches must also fit the declaration and
 the grants of every module in the chain. A module's own storage and settings are the exception: they are checked
-against that module alone, because no other module can hold a grant for them. What a module answers a caller
-with from its own storage or settings is its own choice: the core cannot stop a module repeating what it has read.
+against that module alone, because no other module can hold a grant for them. The rules on declarations and content still apply to
+what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own
+choice: the core cannot tell when a module repeats what it has read.
 
 **Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
 the module that published it, so a subscriber always sees whose event it received. The core checks an event's
