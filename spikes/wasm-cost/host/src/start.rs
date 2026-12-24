@@ -54,15 +54,17 @@ impl Formatter {
 mod tests {
     use super::*;
     use crate::engine;
-    use std::fs::{self, OpenOptions};
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
 
     const MODULE: &[u8] = include_bytes!(env!("WASM_COST_MODULE"));
     const SOURCE: &str = include_str!("../../guest/src/lib.rs");
 
+    #[cfg(unix)]
     #[test]
     fn formats_after_load() -> Result<()> {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
         let engine = engine()?;
         let component = Component::new(&engine, MODULE)?;
         let linker = linker(&engine, &component)?;
