@@ -155,6 +155,8 @@ Rules, each checked in CI once the part it covers is built:
   provides the gutter, inlay and diagnostics. The core draws every popup; the editor's
   contract lets a module place one at a position in the text. A module that needs editable text (a commit
   message, merge panes) asks for an embedded editor.
+- The core shows text a running module supplies for it to draw, such as tab titles and unsaved item
+  names, on one line with control, line-break and text-direction characters replaced.
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
@@ -263,9 +265,7 @@ For example, the editor keeps up to 16 MiB of undo history
 for each open document. A workbench, your layer and a project can each change that, from 1 MiB to 256 MiB.
 A value outside this range becomes the nearest bound. A setting that names a program, its arguments, its
 environment or a network host is never inert, and takes effect from a workbench only after you approve it
-("Trust and safety"). A module can read the settings its own manifest declares and those that another module, or
-the core, marks as readable by others. It can change only the settings its own manifest declares, and never one
-that names a program, its arguments, its environment or a network host. Its changes go to your layer. A run
+("Trust and safety"). The [access rules](#access-rules) say which settings a module can read or change. A run
 configuration names a program too, so a module can only fill in a form that the core draws, and the core keeps
 the configuration once you confirm it.
 
@@ -371,8 +371,9 @@ It is separate from the caller chain handle on a request.
 | Argone's editor when chosen for that file | Read and write | You choose the editor | With the outside pick |
 | A plugin view when chosen for that file | Read on open, write if approved | You choose the plugin. Writing requires a separate yes for that plugin, shown as **full access**. | With the outside pick or on removal |
 | The creator of a private draft | Every participant in a message carrying the draft must be that module. | Creation | When the file becomes the owner |
-| Your account alone | Local history, including its index and temporary copies | The core keeps them private | When the copies are deleted |
-| No module, including the editor | Argone's [stores](#workbenches) and their current files, even through links | No file grant or pick reaches them | Never granted |
+| A module | Its own storage. It can read settings its manifest declares and those another module or the core marks as readable by others. | Only through the core's storage and settings services. It can change only its own settings in your layer, never one that names a program, its arguments, its environment or a network host. | When the module identity or applicable declaration no longer matches |
+| Your account alone | Local history, including its index and temporary copies | The core keeps them private. Reading an earlier version requires the read right on its file. | When the copies are deleted |
+| No file grant, pick or document handle | Argone's [stores](#workbenches) and their current files, even through links | Never granted | Always excluded |
 
 Starting a process also needs an approved program and a trusted project, whoever asks; only a clone
 that you start needs no trusted project ("Project trust").
@@ -403,8 +404,8 @@ it for a caller that lacks it.
 reveals; an empty declaration must be explicit. A request has only the access that every module in its chain
 shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
 does so before it starts a module to answer. What a host service then touches must also fit the declaration and
-the grants of every module in the chain. A module's own storage and settings are the exception: they are checked
-against that module alone, because no other module can hold a grant for them. The rules on declarations and content still apply to
+the grants of every module in the chain. The core checks [a module's own storage and settings](#access-rules)
+against that module alone. The rules on declarations and content still apply to
 what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own
 choice: the core cannot tell when a module repeats what it has read.
 
