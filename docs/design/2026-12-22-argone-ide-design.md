@@ -178,7 +178,8 @@ Rules, each checked in CI:
   message, merge panes) asks for an embedded editor.
 - The IDE builds and its tests pass with each WASM module absent.
 
-A module is **enabled** when the workbench turns it on; a module that is not enabled is never loaded. An enabled
+A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
+not loaded, and the editor, which is part of the program, is not started. An enabled
 WASM module starts on first use, and from then on it is **running**. Until then the core draws its menus, toolbar
 buttons and tool window buttons from its manifest. First use is opening one of its views, running one of its
 commands, calling one of its services, or an event it subscribes to. A module receives only the events its
