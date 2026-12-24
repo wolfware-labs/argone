@@ -40,6 +40,10 @@ fn time(total: u64, count: u64) -> String {
     format!("{value:.2} s")
 }
 
+/// Render exactly four records per kind and name as result tables.
+/// The first record is the first round and the next three are warm.
+/// Each timing must keep the same count across rounds. Empty input,
+/// malformed lines or any violation of these rules return `InvalidData`.
 pub(crate) fn render(records: &str) -> io::Result<String> {
     if records.is_empty() {
         return Err(Error::new(InvalidData, "line 1: no records"));

@@ -9,15 +9,16 @@ mod results;
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os();
-    let Some(input) = args.nth(1).map(PathBuf::from) else {
-        return Err(Error::new(ErrorKind::InvalidInput, "expected a .tsv file"));
-    };
-    if input.extension().is_none_or(|ext| ext != "tsv") || args.next().is_some() {
+    let input = args
+        .nth(1)
+        .map(PathBuf::from)
+        .filter(|path| path.extension().is_some_and(|ext| ext == "tsv"));
+    let (Some(input), None) = (input, args.next()) else {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             "expected one .tsv file",
         ));
-    }
+    };
     let tables = results::render(&fs::read_to_string(&input)?)?;
     fs::write(input.with_extension("results.md"), tables)
 }

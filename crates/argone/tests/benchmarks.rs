@@ -1,4 +1,4 @@
-//! Check the benchmark records, timing loop and memory samples.
+//! Check the benchmark records, result tables, timing loop and memory samples.
 
 use std::fs;
 use std::io::ErrorKind;
