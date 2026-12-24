@@ -20,6 +20,10 @@ name = "chain"
 harness = false
 
 [[bench]]
+name = "manifest"
+harness = false
+
+[[bench]]
 name = "module_registry"
 harness = false
 
