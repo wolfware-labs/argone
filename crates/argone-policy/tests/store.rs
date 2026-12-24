@@ -57,6 +57,7 @@ fn makes_a_leftover_draft_owner_only() -> io::Result<()> {
     fs::write(&draft, "unfinished")?;
     fs::set_permissions(&draft, fs::Permissions::from_mode(0o644))?;
     Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+    assert_eq!(fs::read_to_string(&path)?, "k = 1\n");
     assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
     Ok(())
 }
