@@ -215,21 +215,24 @@ it has changed. Its module declares the file types the view opens in its manifes
 The `files` module proposes a view by type. You can change that choice in the core's file dialog before
 the view gets access. How to rank matching views is open.
 
-The core's file service holds a handle to the content and moves it between the file and the view under the
-[access rules](#access-rules). The handle lets `files` direct the transfer without receiving the bytes.
-Each use requires the grants for that operation. On Linux, macOS and Windows the service replaces a
-file atomically and keeps its original permissions. Even while writing, it never gives anyone more
-access to the replacement than to the original. It writes each history version atomically under a new
-name. Only your account can read local history, including its index and any temporary copies.
+The core's file service keeps the path and gives `files` and the chosen view a handle to the open
+document. Neither sees or supplies a path to work on the document. The core does every read and write
+under the [access rules](#access-rules). It transfers content directly between the file and the view.
+The `files` module directs the transfer through the handle without receiving the bytes.
+
+On Linux, macOS and Windows the service replaces a file atomically and keeps its original permissions.
+Even while writing, it never gives anyone more access to the replacement than to the original.
+It writes each history version atomically under a new name. Only your account can read local history,
+including its index and any temporary copies.
 If the service cannot meet these rules, it refuses the write. A failed save leaves the work marked as
 changed. The [shared store rule](#workbenches) applies to the history index. The service never copies
 a file over 10 MB whole to a module. A view can work on parts of it.
 
-For example, a spreadsheet plugin can declare a file type and fill a tab without the text editor. When you
-open a sheet, you confirm that view. After you edit a cell the view reports a change. On save, `files`
-asks the service to write the current sheet and keep a history version. If you switch workbenches after
-another edit, `files` tries to save it while the view is still running. If the save fails, you see the
-sheet's name and can cancel the switch.
+For example, a spreadsheet plugin can declare a file type and fill a tab without the text editor. In
+the file dialog you can choose that view for a sheet. After you edit a cell the view reports a change.
+If the view has write access, `files` asks the service to save the sheet and keep a history version.
+If you switch workbenches after another edit, `files` tries to save it while the view is still
+running. If the save fails, you see the sheet's name and can cancel the switch.
 
 ### Lifecycle hook
 
@@ -240,13 +243,13 @@ version alone. The core starts no module just to ask. It pauses input to views, 
 to each other and asks them whether they are ready.
 
 Each module saves what it can and replies ready or lists the names of the items still unsaved.
-While `files` is running, it answers for documents with a path, even when only their view is stopping.
-If `files` is not running, each view's module lists its changed documents with paths instead. When
-`files` restarts, it asks each open view which documents it holds and which have changed. The creator
-answers for items without a path, such as a commit message. Each item appears once.
+While `files` is running, it answers for documents backed by files, even when only their view is stopping.
+If `files` is not running, each view's module lists its unsaved files instead. When `files` restarts,
+it asks each open view which documents it holds and which have changed. The creator
+answers for private drafts, such as a commit message. Each item appears once.
 
 When you close one tab, the core asks only that tab's module and uses the same dialog as for a window
-close. For a document with a path, the tab's module gets the answer from `files` if it is running.
+close. For a document backed by a file, the tab's module gets the answer from `files` if it is running.
 Otherwise the tab's module reports unsaved changes itself.
 
 If work changes after a reply, the module tells the core and the core asks again. The core limits the
@@ -385,7 +388,7 @@ publisher changes.
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
 - **Reading and writing files** are separate grants. Project grants cover only paths under the project root
-  with symlinks resolved. The [access rules](#access-rules) cover picking a single file outside it.
+  with symlinks resolved. The [access rules](#access-rules) cover open documents inside and outside it.
   Writing files is shown as full access too, because settings and build files can name code that runs
   later. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
@@ -407,10 +410,10 @@ on picked files and Argone's stores still apply when the editor is the view. Sta
 also needs an approved program and a trusted project, whoever asks; only a clone that you start needs no trusted
 project ("Project trust").
 
-**Who is asking.** A service call, a command, an event subscription and an event publication are requests. Each
-carries a handle that the core issued to the module making it. The handle stands for a chain the core has
-verified: the module that began the work, and every module it has passed through since. The core refuses a request
-without a handle, or with one it issued to another module. A chain begins in one of four ways:
+**Who is asking.** A service call, a command, an event subscription and an event publication are requests.
+Each carries a caller chain handle that the core issued to the module making it. The core verifies the
+chain, from the module that began the work through every module it has passed through since. It refuses
+a request without that handle or with one it issued to another module. A chain begins in one of four ways:
 
 - A module starts work itself: when it is loaded, on a timer, on a file change or on output from a language
   server. It asks the core for a handle of its own, and the chain begins with that module. An event subscription
@@ -446,19 +449,19 @@ on an event, the core adds that subscriber to the publisher's chain for the acti
 gains access it lacks. After the original request passes its checks, `files` announces that the document
 opened, changed, was saved or closed. That chain begins with `files`. Its change event carries no text.
 Before starting or notifying a subscriber for any document event, the core checks that subscriber
-against the document owner, even for an event without content. A path counts as data belonging to that
-owner. A missing owner or missing read access prevents delivery. The editor publishes text edits
+against the document owner, even for an event without content. Document events identify the document
+without its path. A missing owner or missing read access prevents delivery. The editor publishes text edits
 separately through its own contract, with the same checks, so a language client can follow the changes.
 
 **Content.** Content includes a file's path and what a file or a document holds, whole or in part.
 The core records an owner for each piece of content in a message, either a file or the module that
-created the document. A message is a request, its answer, an event or one item of a stream. A new
-document without a path belongs to the module that created it. For example, a commit message belongs
-to the Git module even in an embedded editor. Only its creator answers for it during the hook.
+created the document. A message is a request, its answer, an event or one item of a stream. A draft
+belongs to its creator. For example, a commit message belongs to the Git module even in an embedded
+editor. Only its creator answers for it during the hook.
 
-For a first save, pick a path in the core's file dialog. Once the core checks the path and the
-required grants, the file becomes the content owner. Only then can `files` direct the save.
-An earlier version of a file counts as that file.
+For a first save, choose a file in the core's file dialog. Once the core checks the destination and
+the required grants, the file becomes the content owner. Only then can `files` direct the save
+through the document handle. An earlier version of a file counts as that file.
 
 Each contract and host service says which parts of its messages are content. Each such part names its file
 or document in a field the core defines and reads. The core checks the sender, the receiver and every
@@ -471,31 +474,35 @@ module in the chain against the owner.
 
 The core refuses the message when any module fails this check, or when content names no owner.
 
-**Picking a file.** On Linux, macOS and Windows the core opens a dialog to pick a file for opening
-or saving, including a first save. The picker returns the path without writing. Before you confirm,
-the core resolves links and shows the resolved path if it differs. For a new file it resolves the
-parent and checks the proposed name. The dialog names the proposed view and its publisher, says
-when the publisher is unknown and lets you choose another view.
+**Picking a file.** On Linux, macOS and Windows you can pick a file to open or save in the core's
+dialog. The picker returns a path to the core without writing. The core resolves the pick once
+and shows you the resolved path if it differs. For a new file it resolves the parent and checks the
+proposed name. The dialog names the proposed view and its publisher, says when the publisher is unknown
+and lets you choose another view before you confirm. The core keeps the resolved path for the open
+document, so saving through a link leaves the link intact. Neither a project grant nor a pick can reach
+any of Argone's [stores](#workbenches), even through a link or inside a project. The core refuses such a pick.
 
-Outside the project, only `files` and the chosen view gain access to the one resolved file you pick.
-Requesting the dialog or embedding the view gives no access. The grant covers neither the folder nor
-neighboring files. The `files` module can direct reads and saves only as far as the chosen view's
-access allows. Argone's editor gets read and write access. A plugin view gets read access when
-you open the file. Writing requires a separate yes for that plugin, shown as **full access**.
-This applies to the first save and autosave too. Without that yes, `files` cannot write for the plugin.
+**Open documents.** A document handle identifies one open document in one window. Closing the
+document invalidates the handle. On each use the core checks the holder and the rights on the
+handle. Read and write are separate rights. A request still needs its own caller chain handle
+and must pass the checks above. The `files` module can direct only operations the view is allowed
+to perform. Requesting the dialog or embedding the view gives no access.
 
-The core lists this grant with your other grants and lets you withdraw it. It keeps the grant only
-in memory in that window while the document is open. Closing the document ends the grant and anything
-that depends on it. Reopening requires a new pick. The core never stores the grant on disk.
+For a project file, the handle carries only the rights the existing project grants allow. The core
+checks those grants on each use. Closing the document leaves the project grants in place.
 
-At every use the core checks that the operation still targets the file you chose. If it cannot verify
-the target or a link now leads elsewhere, it refuses the operation. A save replaces the resolved file
-and leaves the link intact. Neither a project grant nor a file pick can reach any of Argone's
-[stores](#workbenches), even through a link or inside a project. The core refuses such a pick.
+Outside the project, the handle itself is the grant. Only `files` and the chosen view get it. It gives
+no access to the folder or neighboring files. Argone's editor gets read and write access. A plugin
+view gets read access on open. Writing requires a separate yes for that plugin, shown as **full access**.
+Without it, the core refuses every write, including a first save or autosave through `files`.
+
+The core lists this grant with your other grants and lets you withdraw it. It keeps the handle
+only in memory in that window. Closing the document ends the grant and anything that depends on it.
+Reopening requires a new pick.
 
 **Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin. Every window
-applies the change. A grant for one picked file belongs only to its window and ends there immediately
-on withdrawal. Before relying on a stored decision, a window checks for a change to the store and
+applies the change. Withdrawing access to a picked file outside the project invalidates its handle
+immediately in its window. Before relying on a stored decision, a window checks for a change to the store and
 rereads it if it changed. If the window cannot read the store, it refuses access. Every check after replacement
 sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
@@ -507,7 +514,7 @@ grant when you click a menu item the plugin contributed for it. When a module wi
 plugin, the core refuses the plugin's own call to a service that requires that grant.
 
 C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and
-C1.8 the file dialog, grants for picked files, checks, withdrawal and access test.
+C1.8 the file dialog, document handles, checks, withdrawal and access test.
 
 ## Updates
 

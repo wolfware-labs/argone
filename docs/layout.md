@@ -39,8 +39,10 @@ The shell will provide plain tabs for any module and ask about unsaved
 work through one [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 The planned [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
 in `features/files` will propose a view, direct opening and saving and
-keep local history. The core's file service checks grants and transfers
-content between the file and the view. The text editor is one such view.
+keep local history. The core's file service keeps the path and gives
+`files` and the view a handle to the open document. It checks access and
+transfers content between the file and the view. The text editor is one
+such view.
 
 `features/minimal` checks the component build, and stands in for Argone's
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
