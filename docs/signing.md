@@ -36,7 +36,7 @@ WebAssembly separately and compile the same bytes it checked.
 
 Each workspace member under `features/` becomes one signed file named after
 its Cargo package, such as `argone-minimal.wasm`. File names are unsigned.
-The host must check the ID in the signed manifest before loading a module.
+Once modules embed a manifest (#29), the host must check the signed ID in it before loading a module.
 
 Run the [packaging tool](../tools/package_modules.py) from the workspace
 root in Bash on Linux with Python 3.11 or newer. Both commands require a
