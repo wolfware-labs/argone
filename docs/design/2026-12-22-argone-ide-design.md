@@ -208,17 +208,21 @@ file from disk; installing from and publishing to a registry comes in M9.
 ### Files and views
 
 The `files` module decides when to open a file, save it and keep a version in local history. It handles
-autosave after a pause in typing and notices changes on disk. Local history starts with the first save.
+autosave after a pause in typing and responds to changes on disk. Local history starts with the first save.
 `files` owns a separate `wit/` package for its contract. Any view can implement the document view service
 in that contract. The view opens content, supplies the current content for saving and reports whether
 it has changed. Its module declares the file types the view opens in its manifest.
-The `files` module proposes a view by type. You can change that choice in the core's file dialog before
-the view gets access. How to rank matching views is open.
+The core supplies the file type so `files` can propose a view. You can change that choice in the core's
+file dialog before the view gets access. How to rank matching views is open.
 
-The core's file service keeps the path and gives `files` and the chosen view a handle to the open
-document. Neither sees or supplies a path to work on the document. The core does every read and write
+The core's file service keeps the path. It gives `files` and the chosen view a handle to the open
+document, the file name and type, and notices of changes on disk. The core does every read and write
 under the [access rules](#access-rules). It transfers content directly between the file and the view.
 The `files` module directs the transfer through the handle without receiving the bytes.
+
+When the core renames or moves an open file, it updates the path it keeps for that document.
+If another program changes or replaces the file at that path, `files` reloads it unless you have
+unsaved edits. In that case it asks you first. If the file is gone, `files` asks you before saving.
 
 On Linux, macOS and Windows the service replaces a file atomically and keeps its original permissions.
 Even while writing, it never gives anyone more access to the replacement than to the original.
@@ -242,11 +246,15 @@ update and when a new module version replaces a running one. Staging an update f
 version alone. The core starts no module just to ask. It pauses input to views, keeps the modules available
 to each other and asks them whether they are ready.
 
-Each module saves what it can and replies ready or lists the names of the items still unsaved.
+Each module saves what it can and replies ready or lists its unsaved items. The core fills in file
+names in the dialog from its record of each open document. Modules supply names for other items.
+Listing an item gives no access and never restores a withdrawn grant.
+
 While `files` is running, it answers for documents backed by files, even when only their view is stopping.
 If `files` is not running, each view's module lists its unsaved files instead. When `files` restarts,
-it asks each open view which documents it holds and which have changed. The creator
-answers for private drafts, such as a commit message. Each item appears once.
+the core restores its handles for documents that are still open and accessible. The `files` module
+asks each view which documents it holds and which have changed. The creator answers for private
+drafts, such as a commit message. Each item appears once.
 
 When you close one tab, the core asks only that tab's module and uses the same dialog as for a window
 close. For a document backed by a file, the tab's module gets the answer from `files` if it is running.
@@ -449,9 +457,9 @@ on an event, the core adds that subscriber to the publisher's chain for the acti
 gains access it lacks. After the original request passes its checks, `files` announces that the document
 opened, changed, was saved or closed. That chain begins with `files`. Its change event carries no text.
 Before starting or notifying a subscriber for any document event, the core checks that subscriber
-against the document owner, even for an event without content. Document events identify the document
-without its path. A missing owner or missing read access prevents delivery. The editor publishes text edits
-separately through its own contract, with the same checks, so a language client can follow the changes.
+against the document owner, even for an event without content. A missing owner or missing read access
+prevents delivery. The editor publishes text edits through its own contract, with the same checks, so
+a language client can follow the changes. Both kinds of event identify the document without a path.
 
 **Content.** Content includes a file's path and what a file or a document holds, whole or in part.
 The core records an owner for each piece of content in a message, either a file or the module that
@@ -490,6 +498,9 @@ to perform. Requesting the dialog or embedding the view gives no access.
 
 For a project file, the handle carries only the rights the existing project grants allow. The core
 checks those grants on each use. Closing the document leaves the project grants in place.
+A module can ask the core for the path of an open project document or for the open document at a
+project path. Both lookups require a read grant covering that file. The core refuses both for a
+file picked outside the project and never gives a module its path.
 
 Outside the project, the handle itself is the grant. Only `files` and the chosen view get it. It gives
 no access to the folder or neighboring files. Argone's editor gets read and write access. A plugin
@@ -499,6 +510,10 @@ Without it, the core refuses every write, including a first save or autosave thr
 The core lists this grant with your other grants and lets you withdraw it. It keeps the handle
 only in memory in that window. Closing the document ends the grant and anything that depends on it.
 Reopening requires a new pick.
+
+On every read and write of an open document, the core opens the path it kept without following
+links. It refuses the operation if any part of the path, including the file itself, is now a link
+or if the path reaches an Argone store. This applies inside and outside the project.
 
 **Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin. Every window
 applies the change. Withdrawing access to a picked file outside the project invalidates its handle
