@@ -1,0 +1,24 @@
+[package]
+name = "artic-draw"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+artic = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+artic-platform = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+artic-text = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+artic-vello = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+artic-winit = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
+
+[[bench]]
+name = "latency"
+harness = false
