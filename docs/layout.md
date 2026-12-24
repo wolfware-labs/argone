@@ -35,14 +35,11 @@ The editor is a crate of its own that becomes part of the `argone` program.
 The editing view work (#42) links it in. Until then the launcher does not use
 it, and the workspace build only checks that it compiles.
 
-The shell will provide tabs for any module. The [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook)
-will ask before discarding unsaved work, including when removal stops a
-plugin in every window.
-The [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
-in `features/files` will propose a view, direct opening and saving and
-keep local history. The core owns paths. Modules never get the path of an
-outside pick. No file grant or pick reaches Argone's current store files,
-even through a link.
+The planned [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
+in `features/files` will use the core's file service under the
+[access rules](design/2026-12-22-argone-ide-design.md#access-rules).
+The shell will provide tabs and the dialog for the
+[lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 
 `features/minimal` checks the component build, and stands in for Argone's
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
