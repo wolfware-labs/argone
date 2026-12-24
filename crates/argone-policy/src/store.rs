@@ -31,6 +31,12 @@ pub struct Store {
     document: DocumentMut,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Reread {
+    IfChanged,
+    Always,
+}
+
 /// Keeping the file open prevents its identity from being reused between checks.
 #[derive(PartialEq, Eq)]
 struct Seen {
@@ -81,7 +87,7 @@ impl Store {
     /// # Errors
     /// A failed read clears the store. Treat it as a withdrawal of all permissions.
     pub fn refresh(&mut self) -> io::Result<bool> {
-        let (seen, document) = self.load(false)?;
+        let (seen, document) = self.load(Reread::IfChanged)?;
         let changed = self.seen != seen;
         self.seen = seen;
         self.document = document;
@@ -108,7 +114,7 @@ impl Store {
             .truncate(false)
             .open(self.path.with_added_extension("lock"))?;
         lock.lock()?;
-        let (seen, mut document) = self.load(true)?;
+        let (seen, mut document) = self.load(Reread::Always)?;
         let changed = self.seen != seen;
         change(&mut document);
         let text = document.to_string();
@@ -134,7 +140,7 @@ impl Store {
         Ok(changed)
     }
 
-    fn load(&mut self, force: bool) -> io::Result<(Option<Seen>, DocumentMut)> {
+    fn load(&mut self, reread: Reread) -> io::Result<(Option<Seen>, DocumentMut)> {
         let result = (|| {
             let seen = match Seen::open(&self.path) {
                 Ok(seen) => seen,
@@ -143,7 +149,7 @@ impl Store {
                 }
                 Err(error) => return Err(error),
             };
-            let document = if !force && self.seen.as_ref() == Some(&seen) {
+            let document = if reread == Reread::IfChanged && self.seen.as_ref() == Some(&seen) {
                 std::mem::take(&mut self.document)
             } else {
                 read(seen.file.as_file(), MAX_BYTES)?
@@ -252,17 +258,35 @@ pub fn watch(
 }
 
 #[cfg(test)]
-#[cfg(windows)]
 mod tests {
     use std::io;
     use std::path::Path;
 
-    use file_id::FileId;
-
-    use super::Seen;
+    use super::{Reread, Store};
 
     #[test]
+    fn rereads_an_unchanged_file_only_when_forced() -> io::Result<()> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut store = Store::new(path);
+        store.refresh()?;
+        let original = store.document.to_string();
+        assert!(!original.is_empty());
+        store.document = toml_edit::DocumentMut::new();
+
+        let (_, cached) = store.load(Reread::IfChanged)?;
+        assert!(cached.is_empty());
+        let (_, latest) = store.load(Reread::Always)?;
+        assert_eq!(latest.to_string(), original);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn compares_all_128_bits_of_the_file_id() -> io::Result<()> {
+        use file_id::FileId;
+
+        use super::Seen;
+
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let first = Seen::open(&path)?;
         let mut second = Seen::open(&path)?;
