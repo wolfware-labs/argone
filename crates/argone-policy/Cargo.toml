@@ -7,8 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ed25519-dalek.workspace = true
 notify.workspace = true
 same-file.workspace = true
+sha2.workspace = true
 toml_edit.workspace = true
 
 [target."cfg(unix)".dependencies]
@@ -23,6 +25,10 @@ harness = false
 
 [[bench]]
 name = "settings"
+harness = false
+
+[[bench]]
+name = "signature"
 harness = false
 
 [[bench]]

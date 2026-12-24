@@ -4,4 +4,6 @@
 
 pub mod registry;
 pub mod settings;
+pub mod signature;
+pub mod signer;
 pub mod store;
