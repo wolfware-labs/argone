@@ -466,7 +466,8 @@ editor. Only its creator answers for it during the hook.
 
 For a first save, choose a file in the core's file dialog. Once the core checks the destination and
 the required grants, the file becomes the content owner. Only then can `files` direct the save
-through the document handle. An earlier version of a file counts as that file.
+through the document handle. Content written to a file belongs to that file from then on.
+An earlier version of a file counts as that file.
 
 Each contract and host service says which parts of its messages are content. Each such part names its file
 or document in a field the core defines and reads. The core checks the sender, the receiver and every
