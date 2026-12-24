@@ -28,10 +28,10 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 ## M1: Core and module system
 
 Done when: A sample plugin written with the SDK installs from disk and works after you approve what it
-asks for, a signed WASM module of Argone's updates from a file, an untrusted project starts no process,
-the IDE builds and passes with each WASM module left out, a sample module fills the main area without the
-editor, and the Linux package installs. Argone's first real WASM modules come in M2, so until then the minimal
-module (`features/minimal`) takes their place in these checks.
+asks for, a signed update file replaces one of Argone's WASM modules, an untrusted project starts no
+process, the IDE builds and passes with each WASM module left out, a sample module fills the main area
+without the editor, and the Linux package installs. Argone's first real WASM modules come in M2, so until
+then the minimal module (`features/minimal`) takes their place in these checks.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [x] **C1.2 Module registry and activation:** a workbench decides which modules are enabled; a module that is not enabled never runs, and a WASM one is not loaded.
