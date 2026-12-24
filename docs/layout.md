@@ -35,6 +35,13 @@ The editor is a crate of its own that becomes part of the `argone` program.
 The editing view work (#42) links it in. Until then the launcher does not use
 it, and the workspace build only checks that it compiles.
 
+The shell will provide plain tabs for any module and ask about unsaved
+work through one [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
+The planned [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
+in `features/files` will choose a view, direct opening and saving and
+keep local history. The core's file service checks grants and transfers
+content between the file and the view. The text editor is one such view.
+
 `features/minimal` checks the component build, and stands in for Argone's
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
 it and switch those checks to the first real WebAssembly module in the same
