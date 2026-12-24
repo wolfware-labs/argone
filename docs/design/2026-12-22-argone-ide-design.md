@@ -500,8 +500,9 @@ project grant. Outside the project the handle itself grants access only to `file
 you choose in the file dialog, until you close the document or withdraw access.
 
 The dialog names the proposed view and its publisher or says the publisher is unknown.
-For an outside pick, Argone's editor gets read and write access. A plugin view gets read access
-on open. Writing requires a separate yes for that plugin, shown as **full access**.
+When the view you choose for an outside pick is Argone's editor, it gets read and write access.
+A plugin view gets read access on open. Writing requires a separate yes for that plugin,
+shown as **full access**.
 
 **Withdrawing access.** You can withdraw trust, a grant or an approval. Every window
 applies the change. Withdrawing access to a picked file outside the project invalidates its handle
