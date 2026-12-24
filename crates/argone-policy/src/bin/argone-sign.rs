@@ -99,12 +99,19 @@ fn require_argone(signer: Signer) -> Result<(), &'static str> {
     }
 }
 
+fn require_packaged(signer: Signer, file: &[u8]) -> Result<(), String> {
+    require_argone(signer)?;
+    manifest::read(file)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 fn check(module: &Path) -> Result<(), String> {
     let file = read_module(module)?;
     let signer = TrustedKeys::built_in()
         .signer(&file)
         .map_err(|error| format!("{module:?}: {error}"))?;
-    require_argone(signer).map_err(|error| format!("{module:?}: {error}"))
+    require_packaged(signer, &file).map_err(|error| format!("{module:?}: {error}"))
 }
 
 fn main() -> ExitCode {
@@ -144,6 +151,22 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packaged_module_needs_a_manifest() {
+        let component = b"\0asm\x0d\0\x01\0";
+        let text = b"id='git'\nname='Git'\nversion='1.2.3'\ninterface='0.1.0'\n";
+        let packed = manifest::embed(component, text).unwrap();
+        assert_eq!(require_packaged(Signer::Argone, &packed), Ok(()));
+        assert_eq!(
+            require_packaged(Signer::Argone, component).unwrap_err(),
+            "no manifest section"
+        );
+        assert_eq!(
+            require_packaged(Signer::Unsigned, component).unwrap_err(),
+            "not signed"
+        );
+    }
 
     #[test]
     fn accepts_only_argone() {
