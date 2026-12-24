@@ -34,7 +34,7 @@ fn loads_only_enabled_modules() {
 #[test]
 fn ignores_a_finish_without_a_begin() {
     let catalog = BTreeMap::from([
-        ("editor".into(), BTreeSet::new()),
+        ("editor".into(), BTreeSet::from(["text".into()])),
         ("git".into(), BTreeSet::new()),
     ]);
     let mut registry = Registry::new(catalog, &BTreeSet::from(["editor".into()]));
@@ -42,15 +42,19 @@ fn ignores_a_finish_without_a_begin() {
         registry.finish_load(id, true);
         assert!(!registry.is_active(id), "{id}");
     }
+    registry.finish_load("editor", false);
+    assert!(registry.has_provider("text"));
 
     assert_eq!(registry.begin_load("editor"), Start::Load);
     registry.finish_load("editor", false);
     registry.finish_load("editor", true);
     assert!(!registry.is_active("editor"));
+    assert!(!registry.has_provider("text"));
     assert_eq!(registry.begin_load("editor"), Start::Load);
     registry.finish_load("editor", true);
     registry.finish_load("editor", false);
     assert!(registry.is_active("editor"));
+    assert!(registry.has_provider("text"));
 }
 
 #[test]
@@ -74,18 +78,22 @@ fn keeps_the_consumer_working() {
     for current in [&mut absent, &mut disabled, &mut registry] {
         assert_eq!(current.begin_load("editor"), Start::Load);
         current.finish_load("editor", true);
-        assert_eq!(render(current), ("document", None));
     }
+    assert_eq!(render(&absent), ("document", None));
+    assert_eq!(render(&disabled), ("document", None));
+    assert_eq!(render(&registry), ("document", Some('+')));
 
     assert_eq!(registry.begin_load("git"), Start::Load);
     assert!(!registry.is_active("git"));
-    assert!(!registry.has_provider("changes"));
-    assert!(!registry.has_provider("blame"));
-    assert_eq!(render(&registry), ("document", None));
+    assert_eq!(render(&registry), ("document", Some('+')));
+    assert!(registry.has_provider("blame"));
     registry.finish_load("git", false);
     assert!(!registry.is_active("git"));
     assert_eq!(render(&registry), ("document", None));
+    assert!(!registry.has_provider("blame"));
     assert_eq!(registry.begin_load("git"), Start::Load);
+    assert!(registry.has_provider("changes"));
+    assert!(registry.has_provider("blame"));
     registry.finish_load("git", true);
     assert!(registry.has_provider("changes"));
     assert!(registry.has_provider("blame"));
@@ -100,9 +108,10 @@ fn keeps_the_consumer_working() {
     let mut multiple = Registry::new(providers, &BTreeSet::from(["a".into(), "b".into()]));
     assert_eq!(multiple.begin_load("a"), Start::Load);
     multiple.finish_load("a", false);
-    assert_eq!(multiple.begin_load("b"), Start::Load);
-    multiple.finish_load("b", true);
     assert!(multiple.has_provider("changes"));
+    assert_eq!(multiple.begin_load("b"), Start::Load);
+    multiple.finish_load("b", false);
+    assert!(!multiple.has_provider("changes"));
 }
 
 #[test]
@@ -125,7 +134,7 @@ fn answers_while_a_module_loads() {
         {
             let mut current = registry.try_lock().unwrap();
             assert!(!current.is_active("git"));
-            assert!(!current.has_provider("changes"));
+            assert!(current.has_provider("changes"));
             assert_eq!(current.begin_load("git"), Start::Loading);
         }
         resume.send(()).unwrap();

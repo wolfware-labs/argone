@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
     let create = || Registry::new(black_box(&catalog).clone(), black_box(&enabled));
     let mut registry = create();
     assert!(!registry.is_active("editor"));
-    assert!(!registry.has_provider("text"));
+    assert!(registry.has_provider("text"));
     assert_eq!(registry.begin_load("editor"), Start::Load);
     registry.finish_load("editor", true);
     assert_eq!(registry.begin_load("editor"), Start::Active);
