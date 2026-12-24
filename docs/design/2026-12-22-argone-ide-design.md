@@ -155,8 +155,8 @@ Rules, each checked in CI once the part it covers is built:
   provides the gutter, inlay and diagnostics. The core draws every popup; the editor's
   contract lets a module place one at a position in the text. A module that needs editable text (a commit
   message, merge panes) asks for an embedded editor.
-- The core shows text a running module supplies for it to draw, such as tab titles and unsaved item
-  names, on one line with control, line-break and text-direction characters replaced.
+- The core shows tab titles and unsaved item names on one line, with control, line-break and
+  text-direction characters replaced.
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
