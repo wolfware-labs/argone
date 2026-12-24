@@ -6,13 +6,15 @@ use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
 use argone_policy::settings::{Effect, Kind, Layers, Setting, Value, built_in, resolve};
-use argone_policy::store::{Store, read};
+use argone_policy::store::{MAX_UNTRUSTED_BYTES, Store, read};
 use toml_edit::{Table, value};
 
 const UNDO: &str = "editor.undo-limit-mib";
 
 fn table(text: &str) -> Table {
-    read(text.as_bytes()).unwrap().into_table()
+    read(text.as_bytes(), MAX_UNTRUSTED_BYTES)
+        .unwrap()
+        .into_table()
 }
 
 fn undo(workbench: &str, yours: &str, project: &str) -> Value {
@@ -103,7 +105,9 @@ fn skips_values_it_cannot_use() {
         "editor.undo-limit-mib = 9223372036854775808",
     ] {
         assert_eq!(
-            read(invalid.as_bytes()).unwrap_err().kind(),
+            read(invalid.as_bytes(), MAX_UNTRUSTED_BYTES)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidData
         );
     }

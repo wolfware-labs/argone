@@ -13,8 +13,11 @@ use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use same_file::Handle;
 use toml_edit::DocumentMut;
 
-/// A store or a settings layer may contain at most 1 MiB of TOML.
+/// Shared stores, including your settings, may contain up to 1 MiB of TOML.
 pub const MAX_BYTES: u64 = 1024 * 1024;
+
+/// Project and workbench files may each contain up to 64 KiB of TOML.
+pub const MAX_UNTRUSTED_BYTES: u64 = 64 * 1024;
 
 /// Check every shared store at least once every two seconds.
 pub const REREAD_INTERVAL: Duration = Duration::from_secs(2);
@@ -137,7 +140,7 @@ impl Store {
             let document = if !force && self.seen.as_ref() == Some(&seen) {
                 std::mem::take(&mut self.document)
             } else {
-                read(seen.file.as_file())?
+                read(seen.file.as_file(), MAX_BYTES)?
             };
             Ok((Some(seen), document))
         })();
@@ -148,15 +151,19 @@ impl Store {
     }
 }
 
-/// Read a TOML document off the UI thread, consuming at most [MAX_BYTES] plus one byte.
+/// Read TOML off the UI thread. Pass [MAX_BYTES] for a shared store or
+/// [MAX_UNTRUSTED_BYTES] for project or workbench text. The reader consumes
+/// at most one byte beyond `max_bytes` to detect oversized files.
 ///
 /// # Errors
 /// Propagates I/O errors. Returns [ErrorKind::FileTooLarge] above the bound
 /// and [ErrorKind::InvalidData] for invalid UTF-8 or TOML.
-pub fn read(source: impl Read) -> io::Result<DocumentMut> {
+pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
     let mut bytes = Vec::new();
-    source.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    source
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
         return Err(ErrorKind::FileTooLarge.into());
     }
     let text = str::from_utf8(&bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;

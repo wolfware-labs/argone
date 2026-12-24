@@ -7,7 +7,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use argone_policy::store::{MAX_BYTES, REREAD_INTERVAL, Store, Watch, read, watch};
+use argone_policy::store::{
+    MAX_BYTES, MAX_UNTRUSTED_BYTES, REREAD_INTERVAL, Store, Watch, read, watch,
+};
 use toml_edit::value;
 
 fn store_path(test: &str) -> io::Result<PathBuf> {
@@ -102,7 +104,7 @@ fn keeps_changes_of_every_window() -> io::Result<()> {
             });
         }
     });
-    let doc = read(File::open(path)?)?;
+    let doc = read(File::open(path)?, MAX_BYTES)?;
     assert_eq!(doc.len(), 80);
     for window in 0..4 {
         for i in 0..20 {
@@ -123,7 +125,7 @@ fn keeps_a_removed_key_gone() -> io::Result<()> {
         doc.remove("old");
     })?);
     assert!(second.update(|doc| doc["new"] = value(true))?);
-    let doc = read(File::open(path)?)?;
+    let doc = read(File::open(path)?, MAX_BYTES)?;
     assert!(doc.get("old").is_none());
     assert_eq!(doc["new"].as_bool(), Some(true));
     Ok(())
@@ -179,7 +181,7 @@ fn update_keeps_an_edit_in_place() -> io::Result<()> {
     thread::sleep(Duration::from_millis(20));
     fs::write(&path, "k = 2\n")?;
     assert!(store.update(|doc| doc["x"] = value(4))?);
-    let doc = read(File::open(&path)?)?;
+    let doc = read(File::open(&path)?, MAX_BYTES)?;
     assert_eq!(doc["k"].as_integer(), Some(2));
     assert_eq!(doc["x"].as_integer(), Some(4));
 
@@ -190,7 +192,7 @@ fn update_keeps_an_edit_in_place() -> io::Result<()> {
         .open(&path)?
         .set_modified(time)?;
     assert!(!store.update(|doc| doc["x"] = value(5))?);
-    let doc = read(File::open(path)?)?;
+    let doc = read(File::open(path)?, MAX_BYTES)?;
     assert_eq!(doc["k"].as_integer(), Some(3));
     assert_eq!(doc["x"].as_integer(), Some(5));
     Ok(())
@@ -222,7 +224,31 @@ fn reports_a_replacement_after_a_failed_update() -> io::Result<()> {
     assert_eq!(second.document()["k"].as_integer(), Some(1));
     assert!(second.refresh()?);
     assert_eq!(second.document()["k"].as_integer(), Some(2));
-    assert_eq!(read(File::open(path)?)?["k"].as_integer(), Some(2));
+    assert_eq!(
+        read(File::open(path)?, MAX_BYTES)?["k"].as_integer(),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[test]
+fn limits_project_and_workbench_text() -> io::Result<()> {
+    assert_eq!(MAX_UNTRUSTED_BYTES, 65_536);
+    let mut text = b"k = 1\n#".to_vec();
+    text.resize(65_536, b'a');
+    let doc = read(text.as_slice(), MAX_UNTRUSTED_BYTES)?;
+    assert_eq!(doc["k"].as_integer(), Some(1));
+
+    text.push(b'a');
+    let error = read(text.as_slice(), MAX_UNTRUSTED_BYTES).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::FileTooLarge);
+    text.push(b'a');
+    let mut source = text.as_slice();
+    let error = read(&mut source, MAX_UNTRUSTED_BYTES).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::FileTooLarge);
+    assert_eq!(source.len(), 1);
+    let doc = read(text.as_slice(), u64::MAX)?;
+    assert_eq!(doc["k"].as_integer(), Some(1));
     Ok(())
 }
 
@@ -236,7 +262,7 @@ fn unreadable_stores_are_empty() -> io::Result<()> {
     let oversized = vec![b' '; MAX_BYTES as usize + 2];
     let mut input = oversized.as_slice();
     assert_eq!(
-        read(&mut input).unwrap_err().kind(),
+        read(&mut input, MAX_BYTES).unwrap_err().kind(),
         ErrorKind::FileTooLarge
     );
     assert_eq!(input.len(), 1);

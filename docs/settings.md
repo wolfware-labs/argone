@@ -91,9 +91,10 @@ A missing file counts as empty. A read error clears the window's copy.
 Treat permissions as withdrawn until the store can be read again. An
 update refuses to overwrite a file it cannot read.
 
-The reader accepts at most 1 MiB of UTF-8 TOML per file. Invalid TOML,
-including a repeated key, invalidates the entire layer. Pass an empty
-table for an unreadable settings layer.
+The reader accepts up to 1 MiB of UTF-8 TOML per shared store, including
+your settings. Each project or workbench file has a 64 KiB limit.
+Invalid TOML, including a repeated key, invalidates the entire layer.
+Pass an empty table for an unreadable settings layer.
 
 A write error leaves the window's copy alone. If the folder sync failed,
 the replacement may already be on disk. Refresh before relying on the

@@ -84,7 +84,7 @@ fn main() -> io::Result<()> {
 
     let large: String = (0..65_536).map(|i| format!("k{i:05} = 100000\n")).collect();
     assert_eq!(large.len() as u64, MAX_BYTES);
-    let parse = || read(black_box(large.as_bytes())).expect("read 1 MiB of TOML");
+    let parse = || read(black_box(large.as_bytes()), MAX_BYTES).expect("read 1 MiB of TOML");
     assert_eq!(parse().len(), 65_536);
     bench::measure("store.read.1mib", 10, parse)
 }

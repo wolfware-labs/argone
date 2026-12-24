@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::io;
 
 use argone_policy::settings::{Effect, Kind, Layers, Setting, Value, built_in, resolve};
-use argone_policy::store::read;
+use argone_policy::store::{MAX_UNTRUSTED_BYTES, read};
 use toml_edit::{Table, value};
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -12,7 +12,10 @@ mod bench;
 
 fn main() -> io::Result<()> {
     let empty = Table::new();
-    let project = read(b"editor.undo-limit-mib = 64".as_slice())?;
+    let project = read(
+        b"editor.undo-limit-mib = 64".as_slice(),
+        MAX_UNTRUSTED_BYTES,
+    )?;
     let layers = Layers {
         workbench: &empty,
         approved: &empty,
