@@ -27,6 +27,7 @@ name = "argone-core"
 version = "0.1.0"
 dependencies = [
  "argone-abi",
+ "argone-policy",
  "artic",
 ]
 
@@ -46,6 +47,10 @@ dependencies = [
 
 [[package]]
 name = "argone-plugin"
+version = "0.1.0"
+
+[[package]]
+name = "argone-policy"
 version = "0.1.0"
 
 [[package]]
