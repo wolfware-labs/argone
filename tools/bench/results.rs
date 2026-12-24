@@ -31,7 +31,8 @@ fn sorted(mut warm: [u64; 3]) -> [u64; 3] {
 fn time(total: u64, count: u64) -> String {
     let mut value = total as f64 / count as f64;
     for unit in ["ns", "µs", "ms"] {
-        if value < 1000.0 {
+        let hundredths = (value * 100.0).round();
+        if hundredths < 100_000.0 {
             return format!("{value:.2} {unit}");
         }
         value /= 1000.0;
