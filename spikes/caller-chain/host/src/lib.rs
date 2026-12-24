@@ -10,7 +10,6 @@ use wasmtime::{Config, Engine, Error, Result, Store};
 use argone::caller_chain::core::{Host, HostCaller, HostWithStore};
 use chain::Chain;
 
-#[path = "../../../../crates/argone-policy/src/chain.rs"]
 pub mod chain;
 
 bindgen!({
