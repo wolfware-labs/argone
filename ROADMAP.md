@@ -57,7 +57,7 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 
 Done when: You can open a folder and edit its files comfortably.
 
-- [ ] **C2.1 Text buffer:** a rope with byte offsets, undo and redo, and a limit on the undo history that its caller sets.
+- [x] **C2.1 Text buffer:** a rope with byte offsets, undo and redo, and a limit on the undo history that its caller sets.
 - [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps, and the undo history limit comes from the settings. The program links the editor in through `argone-abi`, and still runs when a workbench leaves it out.
 - [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
