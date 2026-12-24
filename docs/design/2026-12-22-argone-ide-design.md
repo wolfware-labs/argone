@@ -284,7 +284,7 @@ instructions tell you to verify.
 **Signing keys.** The core holds a fixed list of trusted public keys, one in use and an offline spare, and
 no module or setting can add to it. A signature from any other key never counts as Argone's; a plugin's publisher key only identifies its plugin and skips no prompt. To replace or revoke a key,
 a new Argone release ships a new list; Argone's modules signed by a removed key no longer load, and the copy shipped
-with that release loads in their place.
+with that release loads in their place. See [Signing WebAssembly modules](../signing.md).
 
 ## External programs
 

@@ -41,13 +41,46 @@ jobs:
       - name: Check module dependencies
         if: matrix.platform == 'Linux'
         run: python3 -I -B tools/check_modules.py
+      - name: Check that the policy crate uses neither artic nor wasmtime
+        if: matrix.platform == 'Linux'
+        run: |
+          pattern='^(artic|wasmtime)(-[a-z0-9-]+)? '
+          for package in argone-core argone-policy; do
+            cargo tree --locked -p "$package" -e all --target all --all-features \
+              --prefix none --format '{p}' > "$RUNNER_TEMP/$package.txt"
+          done
+          if ! grep -Eq "$pattern" "$RUNNER_TEMP/argone-core.txt"; then
+            echo "The dependency check did not find artic in argone-core."
+            exit 1
+          fi
+          grep -q '^argone-policy ' "$RUNNER_TEMP/argone-policy.txt"
+          if grep -E "$pattern" "$RUNNER_TEMP/argone-policy.txt"; then
+            echo "argone-policy must not use artic or wasmtime."
+            exit 1
+          fi
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the workspace
         run: cargo test --locked --workspace
+      - name: Test the signer with a debug key
+        if: matrix.platform == 'Linux'
+        env:
+          ARGONE_TEST_PUBLIC_KEY: "0707070707070707070707070707070707070707070707070707070707070707"
+        run: cargo test --locked -p argone-policy --lib signer
       - name: Build the workspace
         run: cargo build --locked --workspace
+      - name: Check that a release build refuses a test key
+        if: matrix.platform == 'Linux'
+        env:
+          ARGONE_TEST_PUBLIC_KEY: "0707070707070707070707070707070707070707070707070707070707070707"
+        run: |
+          if cargo check --locked -p argone-policy --release 2> "$RUNNER_TEMP/refusal.txt"; then
+            echo "A release build accepted a test key."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/refusal.txt" >&2
+          grep -F 'evaluation panicked: ARGONE_TEST_PUBLIC_KEY is for debug builds only' "$RUNNER_TEMP/refusal.txt"
       - name: Build the WASI component
         run: cargo build --locked -p argone-minimal --target wasm32-wasip2
