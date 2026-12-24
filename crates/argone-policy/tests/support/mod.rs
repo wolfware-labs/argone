@@ -1,4 +1,4 @@
-//! Give each test a fresh directory of its own.
+//! Create fresh test directories even after an interrupted run.
 
 use std::fs;
 use std::io::ErrorKind;
