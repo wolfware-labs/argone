@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Tracks which enabled modules have loaded successfully.
+/// Tracks enabled modules, their load state and the services they provide.
 #[derive(Debug)]
 pub struct Registry {
     modules: BTreeMap<String, Module>,
@@ -19,6 +19,7 @@ enum State {
     Inactive,
     Loading,
     Active,
+    Failed,
 }
 
 /// Tells the caller how to handle a request to load a module.
@@ -57,7 +58,7 @@ impl Registry {
         Self { modules }
     }
 
-    /// Reserves an enabled module for loading if it is inactive.
+    /// Reserves an enabled module for loading if it is inactive or its last load failed.
     ///
     /// Load only on [`Start::Load`], outside any lock on the registry.
     /// Call [`Self::finish_load`] for every such load, even on failure.
@@ -67,7 +68,7 @@ impl Registry {
             return Start::NotEnabled;
         };
         match module.state {
-            State::Inactive => {
+            State::Inactive | State::Failed => {
                 module.state = State::Loading;
                 Start::Load
             }
@@ -76,17 +77,14 @@ impl Registry {
         }
     }
 
-    /// Records a load result. A failed load can be retried with [`Self::begin_load`].
+    /// Records a load result. After a failed load the module provides
+    /// no services until [`Self::begin_load`] starts it again.
     /// Ignores the result if there is no load in progress.
     pub fn finish_load(&mut self, id: &str, loaded: bool) {
         if let Some(module) = self.modules.get_mut(id)
             && module.state == State::Loading
         {
-            module.state = if loaded {
-                State::Active
-            } else {
-                State::Inactive
-            };
+            module.state = if loaded { State::Active } else { State::Failed };
         }
     }
 
@@ -97,11 +95,13 @@ impl Registry {
             .is_some_and(|module| module.state == State::Active)
     }
 
-    /// Returns whether any active module declares this service.
+    /// Returns whether an enabled module declares this service and has not failed.
+    /// A module provides its services even before it starts. On the first
+    /// call, the caller starts the module and waits for it to load.
     /// Availability grants no permission to call the service.
     pub fn has_provider(&self, service: &str) -> bool {
         self.modules
             .values()
-            .any(|module| module.state == State::Active && module.services.contains(service))
+            .any(|module| module.state != State::Failed && module.services.contains(service))
     }
 }

@@ -15,6 +15,7 @@ OTHER = "features/other"
 ABI = "crates/argone-abi"
 SDK = "sdk/argone-plugin"
 CORE = "crates/argone-core"
+POLICY = "crates/argone-policy"
 LAUNCHER = "crates/argone"
 
 
@@ -22,7 +23,7 @@ class BoundaryTests(unittest.TestCase):
     def run_fixture(self, additions=None, *, omit=(), exclude=(), workspace="", prepare=None):
         additions = additions or {}
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))) / "app"
-        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, CORE, LAUNCHER, *additions} - set(omit)
+        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, CORE, POLICY, LAUNCHER, *additions} - set(omit)
         members = sorted(p for p in packages if p not in exclude and not p.startswith("../"))
         for directory in packages:
             package = root / directory
@@ -61,6 +62,10 @@ class BoundaryTests(unittest.TestCase):
                 '[dependencies]\nargone-plugin = { path = "../../sdk/argone-plugin" }\nserde = "1"\n'
                 'outside = { git = "https://example.com/outside" }\n'
             ),
+            CORE: (
+                '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
+                'argone-policy = { path = "../argone-policy" }\n'
+            ),
             LAUNCHER: '[dependencies]\nargone-core = { path = "../argone-core" }\n',
         })
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -72,6 +77,7 @@ class BoundaryTests(unittest.TestCase):
             (SDK, OTHER), (EDITOR, SDK), (EXAMPLE, ABI), (EDITOR, CORE),
             (EXAMPLE, LAUNCHER), (EDITOR, "helper"), (EXAMPLE, "../app-helper"),
             (ABI, SDK), (SDK, ABI),
+            (CORE, EDITOR), (CORE, EXAMPLE), (POLICY, CORE), (POLICY, ABI),
         ]:
             with self.subTest(source=source, target=target):
                 dependency = f'{Path(target).name} = {{ path = "../../{target}" }}'
@@ -167,7 +173,7 @@ class BoundaryTests(unittest.TestCase):
                 result = self.run_fixture({missing: ""}, exclude=[missing])
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(missing, result.stderr)
-        for missing in (EDITOR, ABI, SDK):
+        for missing in (EDITOR, ABI, SDK, CORE, POLICY):
             with self.subTest(missing=missing):
                 result = self.run_fixture(omit=[missing])
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -214,10 +220,10 @@ class BoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing rule for features"):
             checker["check_members"](root, metadata, {**allowed, "native": {"features"}})
 
-        rules = {**allowed, "native": {ABI, CORE}}
+        rules = {**allowed, "native": {ABI, LAUNCHER}}
         with self.assertRaisesRegex(ValueError, "missing rule"):
             checker["check_members"](Path.cwd(), metadata, rules)
-        rules[CORE] = set()
+        rules[LAUNCHER] = set()
         checker["check_members"](Path.cwd(), metadata, rules)
 
 

@@ -1,1 +1,1 @@
-//! Binary interface between the core and native modules.
+//! Rust interface between the core and native modules.
