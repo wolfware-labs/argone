@@ -144,23 +144,10 @@ impl Renderer for Blank {
     }
 }
 
-#[test]
-fn typing_is_drawn() {
-    let _app = APP.lock().unwrap_or_else(|e| e.into_inner());
-    let mut input = Input::new(Blank { fail: false }, Document::default());
-    let mut cx = Context::start(&mut input);
-    cx.text(&mut input, "x");
-    cx.text(&mut input, "é");
-    assert_eq!(
-        input.document().lines()[0],
-        "xé// step 00000: read the next record and keep its offset"
-    );
-    assert_eq!(input.document().drawn(), 0);
-    let scene = cx.draw(&mut input);
-    assert_eq!(input.document().drawn(), 2);
+fn caret_x(scene: &[SceneItem]) -> f32 {
     let mut lines = 0;
     let mut caret = None;
-    for item in &scene {
+    for item in scene {
         let SceneItem::Fragment(fragment) = item else {
             continue;
         };
@@ -177,12 +164,43 @@ fn typing_is_drawn() {
             }
         }
     }
+    assert_eq!(lines, 40);
     let caret = caret.expect("the edited line should show the caret");
     assert_eq!(caret.y, 0.0);
-    if input.document().has_glyphs() {
-        assert_eq!(lines, 40);
-        assert!(caret.x > 0.0);
-    }
+    caret.x
+}
+
+#[test]
+fn typing_is_drawn() {
+    let _app = APP.lock().unwrap_or_else(|e| e.into_inner());
+    let mut input = Input::new(Blank { fail: false }, Document::default());
+    let mut cx = Context::start(&mut input);
+    let mut type_and_draw = |text: &str, expected: &str, revision: u64| {
+        cx.text(&mut input, text);
+        assert_eq!(input.document().lines()[0], expected);
+        assert_eq!(input.document().drawn(), revision - 1);
+        let scene = cx.draw(&mut input);
+        assert_eq!(input.document().drawn(), revision);
+        assert_eq!(input.document().lines()[0], expected);
+        assert!(
+            input.document().has_glyphs(),
+            "install a monospace font for the drawing test"
+        );
+        caret_x(&scene)
+    };
+
+    let first = type_and_draw(
+        "x",
+        "x// step 00000: read the next record and keep its offset",
+        1,
+    );
+    assert!(first > 0.0);
+    let second = type_and_draw(
+        "é",
+        "xé// step 00000: read the next record and keep its offset",
+        2,
+    );
+    assert_eq!(second, 2.0 * first);
 }
 
 #[test]
