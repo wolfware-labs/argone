@@ -286,16 +286,17 @@ fn notices_two_quick_replacements() -> io::Result<()> {
     let mut reader = Store::new(path.clone());
     writer.update(|doc| doc["k"] = value(1))?;
     assert!(reader.refresh()?);
-    for _ in 0..20 {
+    for latest in 3..=8 {
         let time = fs::metadata(&path)?.modified()?;
         writer.update(|doc| doc["k"] = value(2))?;
-        writer.update(|doc| doc["k"] = value(1))?;
+        writer.update(|doc| doc["k"] = value(latest))?;
         assert!(!writer.refresh()?);
         File::options()
             .write(true)
             .open(&path)?
             .set_modified(time)?;
         assert!(reader.refresh()?);
+        assert_eq!(reader.document()["k"].as_integer(), Some(latest));
         assert!(!reader.refresh()?);
     }
     Ok(())
@@ -313,10 +314,10 @@ fn notices_an_edit_in_place() -> io::Result<()> {
     assert_eq!(store.document()["k"].as_integer(), Some(2));
 
     let time = fs::metadata(&path)?.modified()?;
-    write_store(&path, "k = 22")?;
+    write_store(&path, "k = 3")?;
     File::options().write(true).open(path)?.set_modified(time)?;
     assert!(store.refresh()?);
-    assert_eq!(store.document()["k"].as_integer(), Some(22));
+    assert_eq!(store.document()["k"].as_integer(), Some(3));
     Ok(())
 }
 
@@ -339,7 +340,7 @@ fn update_keeps_an_edit_in_place() -> io::Result<()> {
         .write(true)
         .open(&path)?
         .set_modified(time)?;
-    assert!(!store.update(|doc| doc["x"] = value(5))?);
+    assert!(store.update(|doc| doc["x"] = value(5))?);
     let doc = read(File::open(path)?, MAX_BYTES)?;
     assert_eq!(doc["k"].as_integer(), Some(3));
     assert_eq!(doc["x"].as_integer(), Some(5));

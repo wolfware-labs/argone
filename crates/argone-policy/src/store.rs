@@ -9,12 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 #[cfg(unix)]
 use nix::unistd::geteuid;
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
-use same_file::Handle;
 use toml_edit::DocumentMut;
 
 /// Shared stores, including your settings, may contain up to 1 MiB of TOML.
@@ -29,14 +28,8 @@ pub const REREAD_INTERVAL: Duration = Duration::from_secs(2);
 /// One window's copy of a file in a private folder outside the project.
 pub struct Store {
     path: PathBuf,
-    seen: Option<Seen>,
+    text: Vec<u8>,
     document: DocumentMut,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Reread {
-    IfChanged,
-    Always,
 }
 
 #[cfg(unix)]
@@ -71,34 +64,6 @@ fn check_folder(_folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Keeping the file open prevents its identity from being reused between checks.
-#[derive(PartialEq, Eq)]
-struct Seen {
-    #[cfg(windows)]
-    id: file_id::FileId,
-    file: Handle,
-    len: u64,
-    modified: SystemTime,
-}
-
-impl Seen {
-    /// Read the Windows ID first. A replacement between opens then pairs
-    /// an older ID with newer text, triggering another read on the next check.
-    fn open(path: &Path) -> io::Result<Self> {
-        #[cfg(windows)]
-        let id = file_id::get_file_id(path)?;
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
-        Ok(Self {
-            #[cfg(windows)]
-            id,
-            file: Handle::from_file(file)?,
-            len: metadata.len(),
-            modified: metadata.modified()?,
-        })
-    }
-}
-
 impl Store {
     /// Start empty. Supply an absolute file path in a private folder.
     /// On Unix you must own the folder and only you may write to it.
@@ -106,7 +71,7 @@ impl Store {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            seen: None,
+            text: Vec::new(),
             document: DocumentMut::new(),
         }
     }
@@ -138,11 +103,12 @@ impl Store {
     /// and only its owner may write to it. A failed check or read clears the
     /// store. Treat it as a withdrawal of all permissions.
     pub fn refresh(&mut self) -> io::Result<bool> {
-        let (seen, document) = self.load(Reread::IfChanged)?;
-        let changed = self.seen != seen;
-        self.seen = seen;
+        let Some((text, document)) = self.load()? else {
+            return Ok(false);
+        };
+        self.text = text;
         self.document = document;
-        Ok(changed)
+        Ok(true)
     }
 
     /// Apply a change to the latest contents under an exclusive lock.
@@ -171,8 +137,10 @@ impl Store {
             .truncate(false)
             .open(self.path.with_added_extension("lock"))?;
         lock.lock()?;
-        let (seen, mut document) = self.load(Reread::Always)?;
-        let changed = self.seen != seen;
+        let (changed, mut document) = match self.load()? {
+            Some((_, document)) => (true, document),
+            None => (false, self.document.clone()),
+        };
         change(&mut document);
         let text = document.to_string();
         let document = read(text.as_bytes(), MAX_BYTES)?;
@@ -192,34 +160,30 @@ impl Store {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }
-        let written = Seen::open(&draft)?;
         fs::rename(&draft, &self.path)?;
         #[cfg(unix)]
         File::open(self.folder()?)?.sync_all()?;
-        self.seen = Some(written);
+        self.text = text.into_bytes();
         self.document = document;
         Ok(changed)
     }
 
-    fn load(&mut self, reread: Reread) -> io::Result<(Option<Seen>, DocumentMut)> {
+    fn load(&mut self) -> io::Result<Option<(Vec<u8>, DocumentMut)>> {
         let result = (|| {
-            let opened = check_folder(self.folder()?).and_then(|_| Seen::open(&self.path));
-            let seen = match opened {
-                Ok(seen) => seen,
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    return Ok((None, DocumentMut::new()));
-                }
+            let opened = check_folder(self.folder()?).and_then(|_| File::open(&self.path));
+            let text = match opened {
+                Ok(file) => read_bytes(file, MAX_BYTES)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error),
             };
-            let document = if reread == Reread::IfChanged && self.seen.as_ref() == Some(&seen) {
-                std::mem::take(&mut self.document)
-            } else {
-                read(seen.file.as_file(), MAX_BYTES)?
-            };
-            Ok((Some(seen), document))
+            if text == self.text {
+                return Ok(None);
+            }
+            let document = parse(&text)?;
+            Ok(Some((text, document)))
         })();
         result.inspect_err(|_| {
-            self.seen = None;
+            self.text.clear();
             self.document = DocumentMut::new();
         })
     }
@@ -233,6 +197,10 @@ impl Store {
 /// Propagates I/O errors. Returns [`ErrorKind::FileTooLarge`] above the bound
 /// and [`ErrorKind::InvalidData`] for invalid UTF-8 or TOML.
 pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
+    parse(&read_bytes(source, max_bytes)?)
+}
+
+fn read_bytes(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source
         .take(max_bytes.saturating_add(1))
@@ -240,7 +208,11 @@ pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
     if bytes.len() as u64 > max_bytes {
         return Err(ErrorKind::FileTooLarge.into());
     }
-    let text = str::from_utf8(&bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
+    Ok(bytes)
+}
+
+fn parse(bytes: &[u8]) -> io::Result<DocumentMut> {
+    let text = str::from_utf8(bytes).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
     text.parse()
         .map_err(|error| Error::new(ErrorKind::InvalidData, error))
 }
@@ -317,62 +289,4 @@ pub fn watch(
         _keep_alive: keep_alive,
         _watcher: watcher,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    use std::os::unix::fs::DirBuilderExt;
-    #[cfg(windows)]
-    use std::path::Path;
-    use std::{fs, io};
-
-    use super::{Reread, Store};
-
-    #[test]
-    fn rereads_an_unchanged_file_only_when_forced() -> io::Result<()> {
-        let folder =
-            std::env::current_exe()?.with_file_name(format!("argone-store-{}", std::process::id()));
-        #[cfg(unix)]
-        fs::DirBuilder::new().mode(0o700).create(&folder)?;
-        #[cfg(not(unix))]
-        fs::create_dir(&folder)?;
-        let mut store = Store::new(folder.join("settings.toml"));
-        store.update(|doc| doc["k"] = toml_edit::value(1))?;
-        store.refresh()?;
-        let original = store.document.to_string();
-        assert!(!original.is_empty());
-        store.document = toml_edit::DocumentMut::new();
-
-        let (_, cached) = store.load(Reread::IfChanged)?;
-        assert!(cached.is_empty());
-        let (_, latest) = store.load(Reread::Always)?;
-        assert_eq!(latest.to_string(), original);
-        drop(store);
-        fs::remove_dir_all(folder)?;
-        Ok(())
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn compares_all_128_bits_of_the_file_id() -> io::Result<()> {
-        use file_id::FileId;
-
-        use super::Seen;
-
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let first = Seen::open(&path)?;
-        let mut second = Seen::open(&path)?;
-        assert!(first == second);
-        let FileId::HighRes {
-            volume_serial_number,
-            file_id,
-        } = second.id
-        else {
-            panic!("expected the full file ID on the Windows test volume");
-        };
-        second.id = FileId::new_high_res(volume_serial_number, file_id ^ (1_u128 << 127));
-        assert!(first != second);
-        Ok(())
-    }
 }

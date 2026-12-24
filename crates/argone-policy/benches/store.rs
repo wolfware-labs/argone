@@ -94,5 +94,14 @@ fn main() -> io::Result<()> {
     assert_eq!(large.len() as u64, MAX_BYTES);
     let parse = || read(black_box(large.as_bytes()), MAX_BYTES).expect("read 1 MiB of TOML");
     assert_eq!(parse().len(), 65_536);
-    bench::measure("store.read.1mib", 10, parse)
+    bench::measure("store.read.1mib", 10, parse)?;
+
+    let mut reader = Store::new(prepare_store(&folder.join("large"), &large)?);
+    assert!(reader.refresh()?);
+    assert!(!reader.refresh()?);
+    bench::measure("store.refresh.same.1mib", 500, || {
+        black_box(&mut reader)
+            .refresh()
+            .expect("check the large store")
+    })
 }

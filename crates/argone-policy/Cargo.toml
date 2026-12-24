@@ -9,15 +9,11 @@ publish.workspace = true
 [dependencies]
 ed25519-dalek.workspace = true
 notify.workspace = true
-same-file.workspace = true
 sha2.workspace = true
 toml_edit.workspace = true
 
 [target."cfg(unix)".dependencies]
 nix.workspace = true
-
-[target."cfg(windows)".dependencies]
-file-id.workspace = true
 
 [[bench]]
 name = "module_registry"
