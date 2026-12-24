@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use argone_policy::manifest;
 use argone_policy::signature::{PublicKey, attach, signed_message, verify};
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -47,6 +48,55 @@ fn reuses_a_test_directory_after_interruption() {
     fs::write(dir.join("partial"), b"unfinished").unwrap();
     assert_eq!(directory("interrupted"), dir);
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn embeds_a_manifest_before_signing() {
+    let dir = directory("embed");
+    let text = "id='git'\nname='Git'\nversion='1.2.3'\ninterface='0.1.0'\n";
+    fs::write(dir.join("module"), MODULE).unwrap();
+    fs::write(dir.join("manifest.toml"), text).unwrap();
+    let embed = ["embed", "module", "manifest.toml", "packed"];
+    run(&dir, &embed, 0, "");
+    let expected = manifest::embed(MODULE, text.as_bytes()).unwrap();
+    assert_eq!(fs::read(dir.join("packed")).unwrap(), expected);
+
+    fs::write(dir.join("manifest.toml"), text.replace("1.2.3", "1.2.4")).unwrap();
+    run(&dir, &embed, 1, "packed");
+    assert_eq!(fs::read(dir.join("packed")).unwrap(), expected);
+    run(
+        &dir,
+        &["embed", "packed", "manifest.toml", "out"],
+        1,
+        "more than one manifest section",
+    );
+    run(
+        &dir,
+        &["embed", "module", "missing", "out"],
+        1,
+        r#""missing":"#,
+    );
+    run(&dir, &["embed", "module", "manifest.toml"], 2, "usage");
+    assert!(!dir.join("out").try_exists().unwrap());
+
+    for (bad, reason) in [
+        (text.replace("git", "a..b"), "invalid manifest value for id"),
+        (format!("{text}\"bad\\nkey\" = 1"), "unknown field"),
+        (
+            format!("{text}{}", " ".repeat(manifest::MAX_BYTES + 1 - text.len())),
+            "65536 bytes",
+        ),
+    ] {
+        fs::write(dir.join("manifest.toml"), bad).unwrap();
+        run(
+            &dir,
+            &["embed", "module", "manifest.toml", "out"],
+            1,
+            reason,
+        );
+        assert!(!dir.join("out").try_exists().unwrap());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
