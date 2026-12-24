@@ -1,10 +1,12 @@
 //! TOML files shared by windows in separate processes.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Error, ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -12,7 +14,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
-use nix::unistd::geteuid;
+use nix::{libc, unistd::geteuid};
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use same_file::Handle;
 use toml_edit::DocumentMut;
@@ -79,15 +81,52 @@ fn private_folder(path: &Path) -> io::Result<&Path> {
     Ok(folder)
 }
 
-fn regular(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
+/// Open first so the type check uses the same file even if the path changes.
+fn open_regular(path: &Path, options: &OpenOptions) -> io::Result<(File, fs::Metadata)> {
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
-        return Err(refused(
-            path,
-            ErrorKind::InvalidInput,
-            "expected a regular file",
-        ));
+        return Err(not_regular(path));
     }
-    Ok(())
+    Ok((file, metadata))
+}
+
+fn not_regular(path: &Path) -> Error {
+    refused(path, ErrorKind::InvalidInput, "expected a regular file")
+}
+
+fn open_store(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS
+    open_regular(path, &options)
+}
+
+fn open_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    match open_regular(path, &options) {
+        Ok((file, _)) => Ok(file),
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(not_regular(path)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn sync_folder(path: &Path) -> io::Result<()> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(path)?
+        .sync_all()
 }
 
 #[cfg(unix)]
@@ -109,11 +148,9 @@ impl Seen {
     /// Read the Windows ID first. A replacement between opens then pairs
     /// an older ID with newer text, triggering another read on the next check.
     fn open(path: &Path) -> io::Result<Self> {
-        regular(path, &fs::metadata(path)?)?;
         #[cfg(windows)]
         let id = file_id::get_file_id(path)?;
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
+        let (file, metadata) = open_store(path)?;
         #[cfg(unix)]
         if !trusted_file(metadata.uid(), metadata.mode(), geteuid().as_raw()) {
             return Err(refused(
@@ -180,22 +217,7 @@ impl Store {
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
         private_folder(&self.path)?;
-        let lock_path = self.path.with_added_extension("lock");
-        match fs::symlink_metadata(&lock_path) {
-            Ok(metadata) => regular(&lock_path, &metadata)?,
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        let mut options = File::options();
-        options.write(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let lock = options
-            .clone()
-            .read(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)?;
+        let lock = open_lock(&self.path.with_added_extension("lock"))?;
         lock.lock()?;
         let (seen, mut document) = self.load(Reread::Always)?;
         let changed = self.seen != seen;
@@ -210,14 +232,18 @@ impl Store {
             return Err(error);
         }
         {
-            let mut file = options.create_new(true).open(&draft)?;
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut file = options.open(&draft)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }
         let written = Seen::open(&draft)?;
         fs::rename(&draft, &self.path)?;
         #[cfg(unix)]
-        File::open(private_folder(&self.path)?)?.sync_all()?;
+        sync_folder(private_folder(&self.path)?)?;
         self.seen = Some(written);
         self.document = document;
         Ok(changed)
@@ -350,6 +376,81 @@ mod tests {
     use std::{fs, io};
 
     use super::{Reread, Store};
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_what_took_the_place_of_a_file() -> io::Result<()> {
+        use std::io::ErrorKind::{InvalidInput, NotADirectory, NotFound};
+        use std::os::unix::fs::{OpenOptionsExt, symlink};
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use super::{open_lock, open_store, sync_folder};
+
+        let folder =
+            std::env::current_exe()?.with_file_name(format!("argone-open-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        let pipe = folder.join("pipe");
+        let link = folder.join("link");
+        let target = folder.join("target");
+        let missing = folder.join("missing/lock");
+        assert!(Command::new("mkfifo").arg(&pipe).status()?.success());
+        symlink(&target, &link)?;
+
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || -> io::Result<()> {
+            assert_eq!(open_store(&pipe).unwrap_err().kind(), InvalidInput);
+            assert_eq!(open_lock(&pipe).unwrap_err().kind(), InvalidInput);
+            assert_eq!(open_lock(&link).unwrap_err().kind(), InvalidInput);
+            assert!(!target.try_exists()?);
+            fs::File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&target)?;
+            assert_eq!(open_lock(&link).unwrap_err().kind(), InvalidInput);
+            open_store(&link)?;
+            assert_eq!(open_lock(&missing).unwrap_err().kind(), NotFound);
+            assert_eq!(sync_folder(&pipe).unwrap_err().kind(), NotADirectory);
+            send.send(()).unwrap();
+            Ok(())
+        });
+        let result = receive.recv_timeout(Duration::from_secs(10));
+        fs::remove_dir_all(folder)?;
+        assert_ne!(result, Err(mpsc::RecvTimeoutError::Timeout), "open blocked");
+        worker.join().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_a_linked_lock() -> io::Result<()> {
+        use std::io::Write;
+        use std::os::windows::fs::symlink_file;
+
+        use super::open_lock;
+
+        let folder =
+            std::env::current_exe()?.with_file_name(format!("argone-lock-{}", std::process::id()));
+        fs::create_dir(&folder)?;
+        let link = folder.join("link");
+        let target = folder.join("target");
+        if let Err(error) = symlink_file(&target, &link) {
+            fs::remove_dir(folder)?;
+            if error.raw_os_error() == Some(1314) {
+                writeln!(
+                    io::stderr(),
+                    "Skipping refuses_a_linked_lock (OS error 1314, no symlink privilege)"
+                )?;
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let error = open_lock(&link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!target.try_exists()?);
+        fs::remove_dir_all(folder)
+    }
 
     #[cfg(unix)]
     #[test]

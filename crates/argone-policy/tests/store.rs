@@ -118,8 +118,8 @@ fn refuses_a_store_that_is_a_device() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
-fn refuses_a_pipe_before_opening_it() -> io::Result<()> {
-    let path = store_path("refuses_a_pipe_before_opening_it")?;
+fn refuses_a_pipe_without_blocking() -> io::Result<()> {
+    let path = store_path("refuses_a_pipe_without_blocking")?;
     assert!(Command::new("mkfifo").arg(&path).status()?.success());
     let (send, receive) = mpsc::channel();
     let worker = thread::spawn(move || {
