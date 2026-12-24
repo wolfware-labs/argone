@@ -2,6 +2,9 @@
 
 Date: 2026-12-22. Updated: 2026-12-23. Status: approved.
 
+This document describes Argone as the MVP will be, in the present tense. The ticked items of the
+[roadmap](../../ROADMAP.md) say what exists today.
+
 ## Intent
 
 A desktop shell that is very fast and small, which a **workbench** turns into a tool: a preset of modules,
@@ -132,7 +135,7 @@ and a module that needs them says so.
 | Update | With Argone itself | On its own, any time |
 | Draws | With artic | Fills the core's shared views; the core draws |
 
-Rules, each checked in CI:
+Rules, each checked in CI once the part it covers is built:
 - A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
 - Modules talk only through declared services, commands and events. A consumer works when no provider
   exists. Without Git, the editor shows no change markers and nothing else differs.
@@ -143,34 +146,7 @@ Rules, each checked in CI:
   cannot define a new contract: the services it provides and the events it publishes are ones an existing
   contract defines. Its commands are its own and need no contract, because the core package defines what a
   command is.
-- Content is what a file or a document holds, whole or in part, and every piece of content in a message has an
-  owner that the core records: a file, or the module that created the document. A document that was never saved
-  belongs to the editor, and content written to a file belongs to that file from then on. Each contract and host
-  service says which parts of its messages are content, and each of those names its file or document in a part
-  the core defines and reads. The core checks every module involved, the sender, the receiver and each module in
-  the chain, against the owner. For a file, each needs a grant that covers it: the read grant to receive content
-  or pass it on, the write grant to change it. For a module, each must be that module. The editor is part of
-  the program and passes this check. The core refuses the message when any module fails it, or when content
-  names no owner.
-- Every service call, command and event subscription, as well as every event publication, carries
-  the verified identity of the original caller and every module it passes through, even when work
-  is deferred, and has only the authority they all share. A module publishes only the events its own manifest
-  declares. The core marks each one with the id of the module that published it, so a subscriber always sees
-  whose event it received.
-- Every request carries a handle that the core issued to the module making it, and the core refuses a request
-  without one. The core issues a handle with each request it delivers. Work a module does for that caller, now
-  or later, passes the handle on and keeps the caller's chain; the SDK does this by default. For work a module
-  starts itself, such as a timer, a file change or output from a language server, the module asks the core for a
-  handle of its own, which begins a new chain with that module as the original caller. The core cannot tell when a
-  module presents a caller's work as its own, so a module you trust with a grant could use it for a caller that
-  lacks it.
-- A test uses a plugin with no grants. The core refuses all four requests when they require file
-  read access. It also refuses another module's command requiring that grant when the user clicks
-  a menu item the plugin contributed for it. When a module with file read access calls the plugin,
-  the core refuses the plugin's subsequent call to a service that requires that grant.
-- The project's file grants do not cover a file outside the project: its content reaches a plugin only when
-  another of the plugin's grants covers that file. Project search returns a plugin only what its file read
-  grant covers.
+- The core checks every message between modules against the [access rules](#access-rules).
 - Modules fill named UI slots, an idea borrowed from microfrontends. The core provides the main area view, tool
   window, popup, status bar, menu, toolbar, settings page and Search Everywhere provider. The editor's contract
   provides the editor tab, gutter, inlay and diagnostics. The core draws every popup; the editor's
@@ -179,7 +155,8 @@ Rules, each checked in CI:
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
-not loaded, and the editor, which is part of the program, is not started. An enabled
+not loaded, and the editor, which is part of the program, is not started. When the workbench turns off a
+module that is running, the core stops it. An enabled
 WASM module starts on first use, and from then on it is **running**. Until then the core draws its menus, toolbar
 buttons and tool window buttons from its manifest. First use is opening one of its views, running one of its
 commands, calling one of its services, or an event it subscribes to. A module receives only the events its
@@ -210,10 +187,10 @@ work stays native.
 A plugin is one WASM file that carries its manifest in a custom section, so the file alone is enough to
 install it. The manifest holds the id, name, version, interface version and the capabilities the plugin
 asks for. It also declares what the plugin adds: its services, commands and events, each with the
-capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, and its
-themes. A theme is data, so using one starts no module. Every text the core draws from a manifest
-follows the rules of a workbench's name or description: a name or label is one line of at most 60
-characters, a description is plain text of at most 200, and neither has a control, line-break or
+capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, its
+settings, and its themes. A theme is data, so using one starts no module. Every text the core draws
+from a manifest follows the rules of a workbench's name or description: a name or label is one line of
+at most 60 characters, a description is plain text of at most 200, and neither has a control, line-break or
 text-direction character. A manifest also has a maximum size and number of items. A file outside these
 limits is refused. #29 sets those two maximums and the remaining details, with the start costs
 measured in M0. A file with no
@@ -245,9 +222,11 @@ Settings resolve in this order, later wins:
 
 A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it
 is inert, and its maximum when it is a limit. For example, the editor keeps up to 16 MiB of undo history
-for each open document. A workbench, your layer and a project can each change that, up to the maximum. A
-setting that names a program, its arguments, its environment or a network host takes effect from a
-workbench only after you approve it ("Trust and safety").
+for each open document. A workbench, your layer and a project can each change that, from 1 MiB to 256 MiB.
+A value outside this range becomes the nearest bound. A setting that names a program, its arguments, its
+environment or a network host is never inert, and takes effect from a workbench only after you approve it
+("Trust and safety"). A module can change only the settings its own manifest declares, and never one that
+names a program, its arguments, its environment or a network host.
 
 You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
 new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
@@ -274,19 +253,12 @@ another window never brings the key back. Larger content, such as a plugin's WAS
 file, is written once under a new name and never changed, so an install does not alter a file another
 window is using.
 
-**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
-applies it. Before each check that relies on one of these, a window looks whether the store has changed and
-rereads it if so; when it cannot read the store, it refuses. So every check made after the store is replaced
-sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
-misses a change. When it sees a withdrawal, it ends what relied on it without waiting for another call: event
-subscriptions, streams, file watches, terminals and processes.
-
 ## Trust and safety
 
 **Prompts.** Only the core draws the trust, permission, program approval and import prompts, above every
 module view, and no module can cover or restyle them. Permission and program approval prompts name the asking module and its publisher, or say the publisher is
 unknown; trust and import prompts name the project or the workbench. Only direct user
-input answers a prompt. No module can invoke a command that changes trust, grants or installed
+input answers a prompt. No module can invoke a command that changes trust, grants, approvals or installed
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
 
 **Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
@@ -316,30 +288,88 @@ publisher changes.
 
 - **Running a program, or a terminal,** is full access to the user's account and is shown as exactly that.
   It is never treated as a narrow grant. The user approves the program's resolved path, outside the project;
-  its hash is pinned and the user is asked again when the file changes. Programs start without a shell, and a
-  module cannot set environment variables that inject code.
+  its hash is pinned and the user is asked again when the file changes. An approval belongs to the module
+  that asked, for that path and hash, and holds in every trusted project. Programs start without a shell,
+  and a module cannot set environment variables that inject code.
 - **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
   project files is shown as full access too, because build files and settings in a trusted project name code
   that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
 
-Each service, command and event declares the capabilities needed for its work and the data it reveals.
-An empty declaration must be explicit. The core refuses requests missing a declaration or any required
-grant. Each host operation's actual scope must fit the declaration and the grants of every module
-in the chain.
-
-The module contributing an item is the caller. Only the core's dispatch of a command from direct user
-input is exempt from the caller check, and only if the core or the command's module owns the item and
-no other module supplies arguments. After that dispatch, the command's module is the original caller
-of any request its handler makes. Project trust and program approval still apply.
-
-The caller chain (C1.20), the plugin interface (#29) and the host services (#30) will define how the core
-enforces these rules.
-
 Importing a workbench shows what it would install and run, with every setting that names a program, its
 arguments, its environment or a network host, and asks first. An update to a workbench that adds or changes any
 of these shows the change and asks again; until you approve, the new value has no effect. A workbench never sets
 trust, grants a capability or adds a trusted key.
+
+### Access rules
+
+These rules say what a module may do, on its own and through another module, and what it may see. The core applies
+them to every module.
+
+**Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
+their signature. The core and the editor are part of the program and pass every access check. Starting a process
+also needs a trusted project and an approved program, whoever asks.
+
+**Who is asking.** A service call, a command, an event subscription and an event publication are requests. Each
+carries a handle that the core issued to the module making it. The handle stands for a chain the core has
+verified: the module that began the work, and every module it has passed through since. The core refuses a request
+without a handle, or with one it issued to another module. A chain begins in one of three ways:
+
+- A module starts work itself: when it is loaded, on a timer, on a file change or on output from a language
+  server. It asks the core for a handle of its own, and the chain begins with that module.
+- You use a module's view. The chain begins with that module.
+- You run a command, from a menu, a shortcut or a list. When the core or the command's own module contributed the
+  item and no other module supplies arguments, the core runs the command without checking a caller, and the chain
+  of whatever the command does next begins with the command's module. Otherwise the module that contributed the
+  item, or supplied the arguments, is the caller and is checked.
+
+Work a module does for a request, now or later, passes on the handle it received; the SDK does this by default. The
+core cannot tell when a module presents a caller's work as its own, so a module you trust with a grant could use
+it for a caller that lacks it.
+
+**What is checked.** Each service, command and event declares the capabilities its work needs and the data it
+reveals; an empty declaration must be explicit. A request has only the access that every module in its chain
+shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
+does so before it starts a module to answer. What a host service then touches must also fit the declaration and
+the grants of every module in the chain. A module's own storage is the exception: it is checked against
+that module alone, because no other module can hold a grant for it.
+
+**Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
+the module that published it, so a subscriber always sees whose event it received. The core checks an event's
+declaration against the chain that publishes it and against the chain that subscribed. A subscriber that acts on
+an event does so in the publisher's chain, as for any other request. The editor announces a change to a
+document as its own work, because the change was checked when it was made. That chain begins with the
+editor, and each subscriber is still checked against the file.
+
+**Content.** Content is what a file or a document holds, whole or in part. Every piece of content in a message has
+an owner that the core records: a file, or the module that created the document. A message is a request, its
+answer, an event or one item of a stream. A document that was never saved belongs to the editor. Content written
+to a file belongs to that file from then on, and an earlier version of a file counts as that file. Each contract
+and host service says which parts of its messages are content, and each of those names its file or document in a
+part the core defines and reads. The core checks every module involved, the sender, the receiver and each module
+in the chain, against the owner:
+
+- For a file, each needs a grant that covers it: the read grant to receive content or pass it on, the write grant
+  to change it. The project's file grants do not cover a file outside the project. Project search returns a module
+  only what its read grant covers.
+- For a document that belongs to a module, each must be that module.
+
+The core refuses the message when any module fails this check, or when content names no owner.
+
+**Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
+applies it. Before each check that relies on one of these, a window looks whether the store has changed and
+rereads it if so; when it cannot read the store, it refuses. So every check made after the store is replaced
+sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
+misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
+another call: event subscriptions, streams, file watches, terminals and processes. A removed plugin is stopped.
+
+**The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
+and event publication when each requires file read access. It also refuses another module's command requiring that
+grant when you click a menu item the plugin contributed for it. When a module with file read access calls the
+plugin, the core refuses the plugin's own call to a service that requires that grant.
+
+C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and C1.8 the
+checks and the withdrawal.
 
 ## Updates
 

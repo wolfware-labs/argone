@@ -35,7 +35,7 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 
 - [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
 - [x] **C1.2 Module registry and activation:** a workbench decides which modules are enabled; a module that is not enabled never runs, and a WASM one is not loaded.
-- [ ] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
+- [x] **C1.19 Policy crate:** the module registry, and later settings layers, trust, grants, manifests, signatures and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
 - [ ] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
 - [ ] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings. Every store that windows share follows the design's one rule for changing it.
@@ -67,7 +67,7 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.8 Find and replace:** in the file, by the editor, and across the project, by the `search` module.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
 - [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text; a project file needs the file grants.
-- [ ] **C2.11 Editor slots:** tabs, gutter, inlay and diagnostics that modules fill, and popups placed at a position in the text; document text needs the file grants.
+- [ ] **C2.11 Editor slots:** tabs, gutter, inlay and diagnostics that modules fill, and popups placed at a position in the text; the text of a file needs the file grants.
 
 ## M3: Workbenches
 
