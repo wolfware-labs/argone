@@ -2,6 +2,8 @@
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -19,6 +21,44 @@ fn store_path(test: &str) -> io::Result<PathBuf> {
     }
     fs::create_dir_all(&folder)?;
     Ok(folder.join("settings.toml"))
+}
+
+#[cfg(unix)]
+#[test]
+fn creates_owner_only_store_and_lock() -> io::Result<()> {
+    let path = store_path("creates_owner_only_store_and_lock")?;
+    Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+    for file in [&path, &path.with_added_extension("lock")] {
+        assert_eq!(
+            fs::metadata(file)?.permissions().mode() & 0o777,
+            0o600,
+            "{file:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_an_existing_store_owner_only() -> io::Result<()> {
+    let path = store_path("keeps_an_existing_store_owner_only")?;
+    fs::write(&path, "k = 1")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Store::new(path.clone()).update(|doc| doc["k"] = value(2))?;
+    assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn makes_a_leftover_draft_owner_only() -> io::Result<()> {
+    let path = store_path("makes_a_leftover_draft_owner_only")?;
+    let draft = path.with_added_extension("new");
+    fs::write(&draft, "unfinished")?;
+    fs::set_permissions(&draft, fs::Permissions::from_mode(0o644))?;
+    Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+    assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
 }
 
 #[cfg(unix)]

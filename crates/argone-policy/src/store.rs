@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -96,10 +98,13 @@ impl Store {
     /// A lock or write error leaves this copy alone. If syncing the folder failed,
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
-        let lock = File::options()
+        let mut options = File::options();
+        options.write(true).create(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let lock = options
+            .clone()
             .read(true)
-            .write(true)
-            .create(true)
             .truncate(false)
             .open(self.path.with_added_extension("lock"))?;
         lock.lock()?;
@@ -111,7 +116,9 @@ impl Store {
 
         let draft = self.path.with_added_extension("new");
         {
-            let mut file = File::create(&draft)?;
+            let mut file = options.truncate(true).open(&draft)?;
+            #[cfg(unix)]
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }

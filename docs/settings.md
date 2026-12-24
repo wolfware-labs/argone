@@ -59,8 +59,9 @@ your callback. Change only the relevant keys to preserve comments and
 unknown settings. If the reader rejects the changed text, the update
 returns an error and writes nothing. Otherwise, the store writes and
 syncs a `.new` file beside the original, renames it over the original
-and syncs the folder on Unix.
-A second window builds on the first window's changes, including removals.
+and syncs the folder on Unix. After an update on Unix, only the owner
+can read or write the store. A second window builds on the first window's
+changes, including removals.
 
 A hand edit can race with this sequence if the editor ignores the lock.
 One of the edits may be lost. Updating a store through a symbolic link
