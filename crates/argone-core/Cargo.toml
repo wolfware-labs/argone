@@ -18,5 +18,9 @@ wasmtime.workspace = true
 [dev-dependencies]
 wat.workspace = true
 
+[[bench]]
+name = "host"
+harness = false
+
 [lints]
 workspace = true
