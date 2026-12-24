@@ -92,4 +92,4 @@ one component or ten passes over a batch.
 | `signature.verify.eight.3mib` | Eight distinct 3 MiB components in sequence on one thread |
 
 Use the cost of the whole batch when comparing verification with the
-startup budget. Timings are pending a run on a quiet machine.
+startup aim. Timings are pending a run on a quiet machine.

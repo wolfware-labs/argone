@@ -114,7 +114,7 @@ offline computer, sign it there and bring back `signature.bin`. Run
 Ship a new Argone release with the updated list. Sign the bundled modules
 again with a key on that list. Modules and settings cannot add keys.
 
-The host calls `TrustedKeys::built_in().signer(file)`. Only `Signer::Argone`
+The host must call `TrustedKeys::built_in().signer(file)`. Only `Signer::Argone`
 skips the permission prompt. A valid signature from a removed or unknown
 key identifies a publisher. A component without a signature is unsigned.
 Refuse reserved module IDs in both cases. Reject invalid signatures.
