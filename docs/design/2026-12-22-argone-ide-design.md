@@ -70,7 +70,7 @@ The release has failed, even if every feature works, when:
 Release build, Linux, measured by benchmarks from M0. Memory excludes rust-analyzer and other child
 processes, and is reported as PSS and RSS.
 
-We aim for the smallest numbers we can reach, and we publish what we measure as it is. No figure here is a
+We aim for the smallest memory and times and the highest throughput we can reach, and we publish what we measure as it is. No figure here is a
 pass or fail limit, and a large project costs what it costs. The table gives the reference points we started
 from; none of them had been measured when it was written.
 
