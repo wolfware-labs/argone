@@ -370,7 +370,8 @@ publisher changes.
   known by its signed id. The approval is for that path and hash, and holds in every trusted project and for a
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
-- **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
+- **Reading and writing files** are separate grants. Project grants cover only paths under the project root
+  with symlinks resolved. The [access rules](#access-rules) cover picking a single file outside it. Writing
   project files is shown as full access too, because build files and settings in a trusted project name code
   that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
@@ -436,10 +437,15 @@ changes. The core still checks each subscriber against the content owner before 
 an owner that the core records: a file, or the module that created the document. A message is a request, its
 answer, an event or one item of a stream. A new document without a path belongs to the module that
 created it. For example, a commit message belongs to the Git module even in an embedded editor. Only its
-creator answers for it during the hook. For a first save, you choose a path in a dialog the core draws.
-Once the core checks the path and the required grants, your choice makes the file the content owner.
-Only then can `files` direct the save. The MVP supports opening and saving documents only inside the
-project. An earlier version of a file counts as that file.
+creator answers for it during the hook.
+
+On Linux, macOS and Windows, you can open or save a file outside the project by picking it in a dialog
+the core draws. Only `files` and the chosen view gain access to that one file. Neither gains access to
+its folder or neighboring files. No other module gains access through your choice.
+
+For the first save of a new document, you pick a path in the same dialog. The same rule applies
+outside the project. Once the core checks the path and the required grants, the file becomes the
+content owner. Only then can `files` direct the save. An earlier version of a file counts as that file.
 
 Each contract and host service says which parts of its messages are content. Each such part names its file
 or document in a field the core defines and reads. The core checks the sender, the receiver and every
