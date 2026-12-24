@@ -45,11 +45,9 @@ pub enum Effect {
     Inert,
     /// Requires project trust.
     Ordinary,
-    /// Arguments, environment or a network host. Requires project trust
-    /// or approval of the workbench value.
+    /// Names a program, its arguments, its environment or a network host.
+    /// Only you or an approved workbench value may supply it.
     Access,
-    /// Names a program. Only you or an approved workbench value may supply it.
-    Program,
 }
 
 /// The result for one key, owned independently of the layers.
@@ -105,8 +103,8 @@ impl Setting {
     fn resolve(&self, layers: &Layers<'_>) -> Value {
         let permitted = match self.effect {
             Effect::Inert => true,
-            Effect::Ordinary | Effect::Access => layers.trusted,
-            Effect::Program => false,
+            Effect::Ordinary => layers.trusted,
+            Effect::Access => false,
         };
         if self.project
             && permitted
@@ -119,7 +117,7 @@ impl Setting {
         }
         let approval = match self.effect {
             Effect::Inert | Effect::Ordinary => None,
-            Effect::Access | Effect::Program => Some(layers.approved),
+            Effect::Access => Some(layers.approved),
         };
         if self.workbench
             && let Some(value) = self.value(layers.workbench, approval)

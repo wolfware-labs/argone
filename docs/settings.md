@@ -38,14 +38,14 @@ effect further restricts what those two layers can do.
 | Effect | What it can change | Workbench | Project |
 |---|---|---|---|
 | Inert | Editor behavior that starts nothing and reaches nothing outside the editor | Allowed | Allowed even before trust |
-| Ordinary | Any behavior outside the other three categories | Allowed | Requires trust |
-| Access | Program arguments, environment or a network host | Requires approval | Requires trust |
-| Program | Which program runs | Requires approval | Never allowed |
+| Ordinary | Any behavior outside the other two categories | Allowed | Requires trust |
+| Access | A program, its arguments, its environment or a network host | Requires approval | Never allowed |
 
 Argone compares the workbench value with your approval before applying bounds.
 If an update changes that value, it needs your approval again. Approval
-alone sets nothing. A project's `.argone/` settings cannot set trust, grants,
-modules or executable paths, even in a trusted project.
+alone sets nothing. Even in a trusted project, `.argone/` settings cannot
+set trust, grants, modules, a program, its arguments, its environment or
+a network host.
 
 ## Files shared by windows
 

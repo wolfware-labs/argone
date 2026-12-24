@@ -126,8 +126,7 @@ fn untrusted_projects_set_only_inert_settings() {
     for (effect, untrusted, trusted) in [
         (Effect::Inert, "project", "project"),
         (Effect::Ordinary, "yours", "project"),
-        (Effect::Access, "yours", "project"),
-        (Effect::Program, "yours", "yours"),
+        (Effect::Access, "yours", "yours"),
     ] {
         for (trusted, expected) in [(false, untrusted), (true, trusted)] {
             let layers = Layers {
@@ -152,7 +151,7 @@ fn untrusted_projects_set_only_inert_settings() {
 }
 
 #[test]
-fn projects_never_name_programs() {
+fn projects_never_set_access() {
     let layers = Layers {
         workbench: &table("key = 'approved'"),
         approved: &table("key = 'approved'"),
@@ -161,7 +160,7 @@ fn projects_never_name_programs() {
         trusted: true,
     };
     assert_eq!(
-        resolve(&[text_setting(Effect::Program)], &layers)["key"],
+        resolve(&[text_setting(Effect::Access)], &layers)["key"],
         Value::Text("approved".into())
     );
 }
@@ -181,32 +180,30 @@ fn workbench_access_waits_for_approval() {
             Value::Text("one".into())
         );
     }
-    for effect in [Effect::Access, Effect::Program] {
-        for (workbench, approved, expected) in [
-            ("key = 'one'", "", "default"),
-            ("key = 'one'", "key = 'one'", "one"),
-            ("key = 'two'", "key = 'one'", "default"),
-            ("", "key = 'one'", "default"),
-            ("key = 1", "key = 1", "default"),
-        ] {
-            let layers = Layers {
-                workbench: &table(workbench),
-                approved: &table(approved),
-                yours: &Table::new(),
-                project: &Table::new(),
-                trusted: false,
-            };
-            let mut settings = [text_setting(effect)];
-            assert_eq!(
-                resolve(&settings, &layers)["key"],
-                Value::Text(expected.into())
-            );
-            settings[0].workbench = false;
-            assert_eq!(
-                resolve(&settings, &layers)["key"],
-                Value::Text("default".into())
-            );
-        }
+    for (workbench, approved, expected) in [
+        ("key = 'one'", "", "default"),
+        ("key = 'one'", "key = 'one'", "one"),
+        ("key = 'two'", "key = 'one'", "default"),
+        ("", "key = 'one'", "default"),
+        ("key = 1", "key = 1", "default"),
+    ] {
+        let layers = Layers {
+            workbench: &table(workbench),
+            approved: &table(approved),
+            yours: &Table::new(),
+            project: &Table::new(),
+            trusted: false,
+        };
+        let mut settings = [text_setting(Effect::Access)];
+        assert_eq!(
+            resolve(&settings, &layers)["key"],
+            Value::Text(expected.into())
+        );
+        settings[0].workbench = false;
+        assert_eq!(
+            resolve(&settings, &layers)["key"],
+            Value::Text("default".into())
+        );
     }
 }
 
