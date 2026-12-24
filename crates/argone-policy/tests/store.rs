@@ -5,6 +5,8 @@ use std::io::{self, ErrorKind};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -116,6 +118,23 @@ fn refuses_a_store_that_is_a_device() -> io::Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn refuses_a_pipe_before_opening_it() -> io::Result<()> {
+    let path = store_path("refuses_a_pipe_before_opening_it")?;
+    assert!(Command::new("mkfifo").arg(&path).status()?.success());
+    let (send, receive) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        send.send(Store::new(path).refresh()).unwrap();
+    });
+    let result = receive
+        .recv_timeout(WAIT)
+        .expect("refresh blocked on the pipe");
+    worker.join().unwrap();
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::InvalidInput);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn reads_a_linked_store() -> io::Result<()> {
     let path = store_path("reads_a_linked_store")?;
     let target = path.with_file_name("original");
@@ -128,6 +147,31 @@ fn reads_a_linked_store() -> io::Result<()> {
     assert_eq!(fs::read_to_string(target)?, "k = 1\n");
     assert!(fs::symlink_metadata(&path)?.is_file());
     assert_eq!(fs::read_to_string(path)?, "k = 2\n");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn checks_the_target_of_a_linked_folder() -> io::Result<()> {
+    let path = store_path("checks_the_target_of_a_linked_folder")?;
+    let target = path.with_file_name("target");
+    let link = path.with_file_name("link");
+    fs::create_dir(&target)?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+    symlink(&target, &link)?;
+    let path = link.join("settings.toml");
+    let mut writer = Store::new(path.clone());
+    let mut reader = Store::new(path);
+    writer.update(|doc| doc["k"] = value(1))?;
+    assert!(reader.refresh()?);
+    assert_eq!(reader.document()["k"].as_integer(), Some(1));
+
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o770))?;
+    let error = writer.update(|_| panic!()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    let error = reader.refresh().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert!(reader.document().is_empty());
     Ok(())
 }
 
@@ -218,6 +262,20 @@ fn reports_a_parent_that_is_not_a_directory() -> io::Result<()> {
     assert_eq!(error.kind(), ErrorKind::NotADirectory);
     assert!(error.to_string().contains(&parent.display().to_string()));
     assert!(store.document().is_empty());
+    Ok(())
+}
+
+#[test]
+fn reads_a_missing_folder_as_empty_without_creating_it() -> io::Result<()> {
+    let folder = store_path("reads_a_missing_folder_as_empty_without_creating_it")?
+        .with_file_name("missing");
+    let mut store = Store::new(folder.join("settings.toml"));
+    assert!(!store.refresh()?);
+    assert!(store.document().is_empty());
+    assert!(!folder.try_exists()?);
+    let error = store.update(|_| panic!()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    assert!(!folder.try_exists()?);
     Ok(())
 }
 
