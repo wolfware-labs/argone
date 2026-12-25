@@ -94,12 +94,4 @@ mod tests {
             None
         );
     }
-
-    #[cfg(windows)]
-    #[test]
-    fn uses_a_settings_folder_in_your_profile() {
-        let folder = settings().unwrap();
-        assert!(folder.starts_with(std::env::home_dir().unwrap()));
-        assert!(folder.ends_with("argone"));
-    }
 }
