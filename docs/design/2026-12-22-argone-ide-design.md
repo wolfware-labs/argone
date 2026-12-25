@@ -223,6 +223,10 @@ matching views is open.
 
 ### Lifecycle hook
 
+Argone asks each running module in the affected window what unsaved work it holds and never stops
+a module just for waiting on disk or the network. If a module crashes or is stopped for computing
+without pause, Argone names it and warns you that it can lose its unsaved work.
+
 Before a workbench change closes open documents, Argone saves the files it can. It then asks you
 about each document that was never saved, a commit message included, and about each file it could
 not save.
