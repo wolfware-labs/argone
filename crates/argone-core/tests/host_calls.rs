@@ -7,6 +7,7 @@ use futures_channel::oneshot;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::time::Instant;
 use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
 use wasmtime::component::Component;
 
@@ -300,6 +301,131 @@ fn all_receivers_share_one_total() {
     assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
     drop(held);
     assert!(permits.take(4, 0).is_ok());
+}
+
+#[test]
+fn a_full_receiver_is_busy_and_still_answers() {
+    let (receiver, _) = module(PING, |_| Ok(()));
+    let mut waiting = Vec::new();
+    for _ in 0..8 {
+        let account = Permits::new(Limits::default());
+        for _ in 0..64 {
+            let (release, pause) = oneshot::channel();
+            let answer = receiver.request(
+                account.take(0, 0).unwrap(),
+                Box::new(move |_, _| {
+                    Box::pin(async move {
+                        let _ = pause.await;
+                        Ok(((), 0))
+                    })
+                }),
+            );
+            waiting.push((release, answer));
+        }
+    }
+    let ninth = Permits::new(Limits {
+        requests_per_peer: 1,
+        ..Limits::default()
+    });
+    let request = || ping_with(&receiver, ninth.take(0, 0).unwrap());
+    assert_eq!(wait(request()), Err(RequestError::Busy));
+    let (release, answer) = waiting.pop().unwrap();
+    release.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(()));
+    assert_eq!(wait(request()), Ok(42));
+}
+
+#[test]
+fn a_request_counts_until_its_work_ends() {
+    enum End {
+        Resume,
+        Stop,
+        Trap,
+    }
+
+    let text = ASYNC
+        .replace(
+            "(global.set $set (call $new))",
+            "(call $return (i32.const 42)) (global.set $set (call $new))",
+        )
+        .replace(
+            "call $done))\n    (core instance",
+            "i32.const 0))\n    (core instance",
+        )
+        .replace("(call $return (global.get $returned))", "unreachable");
+    let bytes = wat::parse_str(text).unwrap();
+    for end in [End::Resume, End::Stop, End::Trap] {
+        let (started, waiting) = mpsc::channel();
+        let limits = Limits {
+            unfinished: if matches!(end, End::Trap) { 2 } else { 1 },
+            requests_per_peer: 1,
+            ..Limits::default()
+        };
+        let bytes = bytes.clone();
+        let (receiver, reports) = start_module(
+            &engine().unwrap(),
+            limits,
+            move |engine| Component::from_binary(engine, &bytes),
+            move |linker| {
+                linker.root().func_wrap_concurrent("record", move |_, ()| {
+                    let (resume, paused) = oneshot::channel();
+                    started.send(resume).unwrap();
+                    Box::pin(async move {
+                        let _ = paused.await;
+                        Ok(())
+                    })
+                })
+            },
+        );
+        let account = Permits::new(limits);
+        let answer = ping_with(&receiver, account.take(0, 0).unwrap());
+        let resume = waiting.recv_timeout(WAIT).unwrap();
+        assert_eq!(wait(answer), Ok(42));
+        assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
+
+        let other = Permits::new(limits);
+        let next = || {
+            receiver.request(
+                other.take(0, 0).unwrap(),
+                Box::new(|cx, instance| {
+                    Box::pin(async move {
+                        let pong =
+                            cx.with(|ctx| instance.get_typed_func::<(), (u32,)>(ctx, "pong"))?;
+                        pong.call_concurrent(cx, ()).await?;
+                        Ok(((), 0))
+                    })
+                }),
+            )
+        };
+        if limits.unfinished == 1 {
+            assert_eq!(wait(next()), Err(RequestError::Busy));
+        }
+        match end {
+            End::Resume => {
+                resume.send(()).unwrap();
+                let start = Instant::now();
+                while let Err(error) = account.take(0, 0) {
+                    assert_eq!(error, RequestError::Busy);
+                    assert!(start.elapsed() < WAIT);
+                    std::thread::yield_now();
+                }
+                let answer = receiver.request(
+                    other.take(0, 0).unwrap(),
+                    Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
+                );
+                assert_eq!(wait(answer), Ok(()));
+            }
+            End::Stop => {
+                receiver.stop();
+                assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+            }
+            End::Trap => {
+                assert_eq!(wait(next()), Err(RequestError::Interrupted));
+                assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+            }
+        }
+        assert!(account.take(0, 0).is_ok());
+    }
 }
 
 fn copy_limits() -> Limits {

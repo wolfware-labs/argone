@@ -113,6 +113,11 @@ impl TimedEngine {
         Work(self.0.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn work_count(&self) -> usize {
+        self.0.clock.work.lock().unwrap().unwrap()
+    }
+
     fn now(&self) -> u64 {
         self.0.clock.tick.load(Ordering::Relaxed)
     }

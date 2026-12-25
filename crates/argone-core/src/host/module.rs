@@ -1,6 +1,7 @@
 //! Load a component, deliver requests and report how the module ended.
 
 use super::engine::Watch;
+use super::request::{Request, Requests};
 use super::{Limits, Permit, RequestError, State, TimedEngine};
 use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
@@ -37,7 +38,7 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
-type Reply<T> = oneshot::Sender<Result<(T, Permit), RequestError>>;
+type Reply<T> = oneshot::Sender<Result<(T, Arc<Request>), RequestError>>;
 
 struct Queued<T>(Option<Reply<T>>);
 
@@ -58,6 +59,7 @@ impl<T> Drop for Queued<T> {
 /// Handle to a module on its own thread. Dropping the handle stops it.
 pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
+    requests: Requests,
     watch: Arc<Watch>,
     _stop: oneshot::Sender<()>,
 }
@@ -67,7 +69,13 @@ impl Module {
     /// The call returns its answer and the number of bytes in that answer.
     /// An `Err` from the call, including a missing export, stops the receiver
     /// for every caller. Return expected errors inside the answer.
-    pub fn request<T: Send + 'static>(&self, mut permit: Permit, call: Call<T>) -> Answer<T> {
+    /// A full receiver returns [`RequestError::Busy`] without queuing work.
+    pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
+        let requests = self.requests.clone();
+        let request = match requests.reserve(permit) {
+            Ok(request) => request,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
         let (send, receive) = oneshot::channel();
         let queued = Queued(Some(send));
         let watch = self.watch.clone();
@@ -80,9 +88,9 @@ impl Module {
                 }
                 let send = queued.start();
                 watch.reset();
-                let (answer, bytes) = call(cx, instance).await?;
+                let (answer, bytes) = requests.track(&request, call(cx, instance)).await?;
                 watch.reset();
-                let result = permit.grow(bytes).map(|()| (answer, permit));
+                let result = request.grow(bytes).map(|()| (answer, request));
                 let _ = send.send(result);
                 Ok(())
             })?;
@@ -123,8 +131,10 @@ pub fn start(
     let watch = Arc::new(Watch::new(engine, limits.ticks));
     let (queue, calls) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel();
+    let requests = Requests::new(limits.unfinished);
     let module = Module {
         queue,
+        requests: requests.clone(),
         watch: watch.clone(),
         _stop: stop,
     };
@@ -136,6 +146,7 @@ pub fn start(
             let mut linker = Linker::new(engine);
             link(&mut linker)?;
             let mut store = limits.store(engine);
+            store.task_group_hook(requests);
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
             if watch.stopped() {
@@ -211,5 +222,36 @@ impl<F: FnOnce(Ended)> Drop for Report<F> {
         if let Some(report) = self.0.take() {
             report(Ended::Failed("Could not start the module thread.".into()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Permits, engine_with_manual_ticks};
+    use futures_util::FutureExt;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_unread_answer_needs_no_ticks() {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let limits = Limits::default();
+        let module = start(
+            &engine,
+            limits,
+            |engine| Component::from_binary(engine, &wat::parse_str("(component)").unwrap()),
+            |_| Ok(()),
+            |_| {},
+        );
+        let answer = module.request(
+            Permits::new(limits).take(0, 0).unwrap(),
+            Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
+        );
+        let start = Instant::now();
+        while engine.work_count() != 0 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            thread::yield_now();
+        }
+        assert_eq!(answer.now_or_never(), Some(Ok(42)));
     }
 }

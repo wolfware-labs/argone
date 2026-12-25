@@ -12,6 +12,8 @@ pub struct Limits {
     pub ticks: u64,
     /// Maximum number of component handles in the store.
     pub handles: usize,
+    /// Maximum unfinished requests to this receiver, including queued requests.
+    pub unfinished: usize,
     /// Maximum requests this caller can have outstanding across all receivers.
     pub requests: usize,
     /// Maximum outstanding requests from this caller to one receiver.
@@ -28,6 +30,7 @@ impl Default for Limits {
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            unfinished: 512,
             requests: 256,
             requests_per_peer: 64,
             bytes: 128 << 20,

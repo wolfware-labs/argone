@@ -4,6 +4,7 @@ mod engine;
 mod limits;
 mod module;
 mod permit;
+mod request;
 
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
 pub use limits::{Limits, State};

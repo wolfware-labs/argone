@@ -95,7 +95,7 @@ impl<K> Account<K> {
     }
 }
 
-/// Held by the delivery, then by its unread answer.
+/// Held until the receiver's work ends and the answer is read or dropped.
 pub struct Permit(Box<dyn Charge>);
 
 impl Permit {

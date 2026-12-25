@@ -37,5 +37,5 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 sha2 = { version = "0.11.3", default-features = false }
 toml_edit = "0.25.21"
-wasmtime = { version = "=51.0.2", default-features = false, features = ["component-model-async", "cranelift"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["component-model-async", "cranelift", "task-group-hook"] }
 wat = "1.263.0"
