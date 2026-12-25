@@ -1,4 +1,4 @@
-//! Benchmark names shared by timing and memory records.
+//! Benchmark names shared by every record kind.
 
 use std::io::{self, Error, ErrorKind};
 
