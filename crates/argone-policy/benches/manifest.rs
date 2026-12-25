@@ -74,15 +74,23 @@ fn main() -> io::Result<()> {
     bench::measure("manifest.identify.signed", 10_000, identify)?;
 
     let mut largest = SMALL.to_owned();
+    let count = MAX_ITEMS / 2;
+    largest.push_str("menu=[");
+    for index in 0..count {
+        largest.push_str(&format!("'{id}.cmd{index}',"));
+    }
+    largest.push_str("]\n");
     let label = "a".repeat(60);
-    for index in 0..MAX_ITEMS {
+    for index in 0..count {
         largest.push_str(&format!("[[commands]]\nid='cmd{index}'\nlabel='{label}'\n"));
     }
     let mut text = largest.into_bytes();
     text.resize(MAX_BYTES, b' ');
     let file = component(&text);
     let read = || manifest::read(black_box(&file)).expect("largest manifest");
-    assert_eq!(read().commands.len(), MAX_ITEMS);
+    let manifest = read();
+    assert_eq!(manifest.commands.len(), count);
+    assert_eq!(manifest.menu.len(), count);
     bench::measure("manifest.read.largest", 100, read)?;
 
     let sections = [COMPONENT, &b"\0\x01\0".repeat(1_048_576)].concat();

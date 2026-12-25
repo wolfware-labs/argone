@@ -218,8 +218,15 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
     if text.len() > MAX_BYTES {
         return Err(ManifestError::TooLarge);
     }
-    let doc: Document = toml_edit::de::from_slice(text)
-        .map_err(|error| ManifestError::Malformed(error.message().escape_debug().to_string()))?;
+    let doc: Document = toml_edit::de::from_slice(text).map_err(|error| {
+        const MAX_MESSAGE_CHARS: usize = 200;
+        let mut escaped = error.message().escape_debug();
+        let mut reason: String = escaped.by_ref().take(MAX_MESSAGE_CHARS).collect();
+        if escaped.next().is_some() {
+            reason.push_str("...");
+        }
+        ManifestError::Malformed(reason)
+    })?;
     if doc.services.len()
         + doc.subscriptions.len()
         + doc.commands.len()
@@ -230,13 +237,13 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
     {
         return Err(ManifestError::TooManyItems);
     }
-    if !is_line(&doc.name, 60) || doc.name.trim().is_empty() {
+    if !is_label(&doc.name) {
         return Err(ManifestError::Invalid("name"));
     }
     if !is_line(&doc.description, 200) {
         return Err(ManifestError::Invalid("description"));
     }
-    Ok(Manifest {
+    let manifest = Manifest {
         id: doc.id.parse().map_err(|_| ManifestError::Invalid("id"))?,
         name: doc.name,
         version: doc.version.parse()?,
@@ -251,7 +258,28 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         tool_windows: entries(doc.tool_windows, "tool-windows")?,
         menu: command_refs(doc.menu, "menu")?,
         toolbar: command_refs(doc.toolbar, "toolbar")?,
-    })
+    };
+    for (key, references) in [("menu", &manifest.menu), ("toolbar", &manifest.toolbar)] {
+        for reference in references {
+            if reference.module == manifest.id
+                && !manifest
+                    .commands
+                    .iter()
+                    .any(|entry| entry.id == reference.command)
+            {
+                return Err(ManifestError::Invalid(key));
+            }
+        }
+    }
+    Ok(manifest)
+}
+
+fn is_label(text: &str) -> bool {
+    is_line(text, 60)
+        && text.chars().any(|c| {
+            // Unicode classifies these four blank Hangul fillers as letters.
+            c.is_alphanumeric() && !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+        })
 }
 
 fn is_line(text: &str, limit: usize) -> bool {
@@ -300,7 +328,7 @@ fn entries(
         if !table.is_empty() {
             return Err(ManifestError::Malformed(format!("unknown key in {key}")));
         }
-        if !is_part(&id) || !is_line(&label, 60) || label.trim().is_empty() {
+        if !is_part(&id) || !is_label(&label) {
             return Err(ManifestError::Invalid(key));
         }
         items.push(Entry { id, label });

@@ -246,10 +246,44 @@ fn accepts_every_toml_spelling_of_a_list() {
 
 #[test]
 fn escapes_the_parser_message() {
-    let text = format!("{HEAD}\"bad\\u001B\\nkey\" = 1");
-    let error = parse(text.as_bytes()).unwrap_err();
-    assert!(matches!(error, ManifestError::Malformed(_)));
-    assert!(!error.to_string().chars().any(char::is_control));
+    let reason = |key: &str| {
+        let text = format!("{HEAD}\"{key}\" = 1");
+        let ManifestError::Malformed(reason) = parse(text.as_bytes()).unwrap_err() else {
+            panic!("expected a parser error");
+        };
+        assert!(!reason.chars().any(char::is_control));
+        reason
+    };
+    let short = reason("bad\\u001B\\nkey");
+    assert!(short.contains("key"));
+    assert!(!short.ends_with("..."));
+    for key in ["a".repeat(60_000), "\\u001B".repeat(5_000)] {
+        let message = reason(&key);
+        assert_eq!(message.chars().count(), 203);
+        assert!(message.ends_with("..."));
+    }
+}
+
+#[test]
+fn own_entries_name_a_declared_command() {
+    for list in ["menu", "toolbar"] {
+        let check = |entry: &str, declarations: &str| {
+            let text = format!("{HEAD}{list}=['{entry}']\n{declarations}");
+            parse(text.as_bytes())
+        };
+        let commands = "commands=[{id='greet', label='Say hello'}]";
+        assert!(check("dev.example.hello.greet", commands).is_ok());
+        assert!(check("git.commit", "").is_ok());
+        assert_eq!(
+            check("dev.example.hello.nope", commands),
+            Err(ManifestError::Invalid(list))
+        );
+        let with_window = format!("{commands}\ntool-windows=[{{id='log', label='Log'}}]");
+        assert_eq!(
+            check("dev.example.hello.log", &with_window),
+            Err(ManifestError::Invalid(list))
+        );
+    }
 }
 
 #[test]
@@ -273,7 +307,18 @@ fn limits_every_text_the_core_draws() {
             assert_eq!(check(&"é".repeat(n)).is_ok(), valid, "{field} {n}");
         }
         if field != "description" {
-            assert_eq!(check("  "), Err(ManifestError::Invalid(field)));
+            for blank in [
+                "  ", "\\u200B", "\\u2800", "\\u115F", "\\u1160", "\\u3164", "\\uFFA0", "+",
+            ] {
+                assert_eq!(
+                    check(blank),
+                    Err(ManifestError::Invalid(field)),
+                    "{field} {blank}"
+                );
+            }
+            for label in ["7", "+ a"] {
+                assert!(check(label).is_ok(), "{field} {label}");
+            }
         }
         for code in [
             0, 9, 10, 13, 27, 127, 133, 0x2028, 0x2029, 0x061c, 0x200e, 0x200f, 0x202a, 0x202b,
