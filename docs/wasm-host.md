@@ -66,9 +66,12 @@ request can still reach the store's handle limit.
 
 ## Computing time
 
-Each engine has one ticker. It wakes every 100 ms while a module is
-computing or a delivery is unanswered, including a queued delivery.
-An unread answer alone does not keep the ticker running.
+Each engine has one ticker. It waits for work to start, then ticks
+every 100 ms while it waits for that work to end. Overlapping
+computations and unanswered deliveries share one channel. The last
+one to finish closes the channel and wakes the ticker without a tick.
+A queued delivery keeps the ticker running. An unread answer alone
+does not.
 
 Each tick advances the engine's epoch, which tells running WebAssembly
 code to check its deadline. The host counts a tick only when the code
@@ -110,12 +113,22 @@ modules no computing time. It can interrupt a WebAssembly loop.
 It cannot interrupt compilation or a blocking native function.
 
 If the thread cannot start, `start` returns an error without a report.
-Otherwise the module thread reports the outcome once, after dropping
-the store. The first error decides the report. `Stopped` means the
-module was stopped or its handle was dropped before any error, even
-while loading. `Overran` means the module reached the computing limit.
-`Failed` reports a load error, trap or host panic. A crash still
-counts as `Failed` if the caller stops the module right afterward.
+Otherwise the module thread reports the outcome once, after cleanup.
+The first cause recorded decides the report.
+
+- `Stopped` means someone stopped the module or dropped its handle,
+  even while it was loading. A later host panic still appears on
+  standard error and leaves the report as `Stopped`.
+- `Overran` means the module reached its computing limit.
+- `Failed` reports a load error, trap or host panic. A call that fails
+  records the error before waking its caller, so stopping the module
+  in response leaves the report as `Failed`.
+
+Before sending the report, the host releases waiting callers. A
+request that never started gets `Unavailable`. A request that started
+but produced no answer gets `Interrupted`. The host cleans up each
+request separately so a panic while dropping one call or its future
+still lets the other callers receive their results.
 
 The error text starts with the cause. The host replaces control,
 line-break and text-direction characters with spaces and limits the
