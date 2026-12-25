@@ -106,6 +106,7 @@ argone-core              window, shell layout, tool windows, shared views (list,
                          WASM host, host services
 argone-policy            rules and file formats: module registry, settings layers, trust, grants, manifests,
                          signatures, archives, and the files that windows share
+argone-os                safe wrappers for system calls that have no safe interface in Rust's standard library
 argone-abi               the Rust interface between the core and native modules
 native/editor            the editor: text buffer, editing view, multiple cursors, syntax colors, the embedded
                          editor and diff views
@@ -117,7 +118,7 @@ wit/                     the interfaces every WASM module uses, plugins included
 
 `argone-core` depends on `argone-policy`, which uses neither artic nor wasmtime and forbids unsafe code. The
 code that reads files from outside, and decides what a module may do, is tested without a window or a WASM
-runtime.
+runtime. `argone-policy` depends on `argone-os` to check folder permissions and create private folders.
 
 With no WASM module enabled, Argone is a basic notepad. You can edit a buffer in memory.
 Open, Save and local history belong to the [files module](#files-and-views).
@@ -298,6 +299,9 @@ this change is about, and replaces the store atomically. Removing a key is such 
 another window never brings the key back. Larger content, such as a plugin's WASM file or an earlier version of a
 file, is written once under a new name and never changed, so an install does not alter a file another
 window is using.
+
+Before reading or updating a store, Argone checks that the
+[store folder](../settings.md#choosing-a-folder-and-file) keeps other users out, except for system administrators.
 
 ## Trust and safety
 

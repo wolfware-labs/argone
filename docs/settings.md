@@ -70,27 +70,44 @@ and keeps its own copy. Read and update stores off the UI thread.
 
 ### Choosing a folder and file
 
-Use an absolute path under your home folder. On Linux and macOS, you
-must own the store folder and only you may open it. Argone creates
-missing folders with mode `0700`.
+Use [`argone_policy::folder::settings()`](../crates/argone-policy/src/folder.rs)
+to get the folder for your settings. Trust, grants and other shared
+stores have no assigned locations yet.
 
-If Argone refuses an existing folder and you started Argone with
-`sudo`, start it without `sudo`. Otherwise, move the refused folder
-away, let Argone create a new one and copy back only files you have
-checked.
+| System | Settings folder | What Argone checks for every store |
+|---|---|---|
+| Linux | `$XDG_CONFIG_HOME/argone` if absolute, otherwise `~/.config/argone` | You must own the folder. The group and other users must have no permissions. |
+| macOS | `~/Library/Application Support/argone` | The Linux rules apply. If the folder has an access list, every entry must deny access. |
+| Windows | `%LOCALAPPDATA%\argone` | Only you, SYSTEM or Administrators may own the folder or have access. |
+
+If no absolute path is available, the function returns an error.
+On Windows, Argone refuses a folder with no access list or an entry
+it cannot interpret. It accepts the special CREATOR OWNER and
+OWNER RIGHTS entries for the owner.
+
+New folders inherit no access for other users from the parent folder.
+System administrators can still read the folder on all three systems.
+
+- On Linux and macOS, Argone requests mode `0700`. On macOS it also
+  clears the inherited access list.
+- On Windows, Argone blocks inheritance and grants full access to
+  you, SYSTEM and Administrators.
+
+> If Argone refuses an existing folder and you started Argone with
+> `sudo`, start it without `sudo`. Otherwise, move the refused folder
+> away, let Argone create a new one and copy back only files you have
+> checked.
 
 Restricting access to the folder is not enough. Changing permissions
 leaves any files others put there in place. Anyone who already opened
 a file for writing can still write to it.
 
-On Linux and macOS, if the folder is a symbolic link, Argone checks
-the target folder. If the store file is a link, Argone reads through
-it. The first update replaces the link and leaves its target alone.
+If the folder is a link, Argone checks the target folder. On Linux
+and macOS, if the store file is a link, Argone reads through it.
+The first update replaces the link and leaves its target alone.
 
 Choose parent folders and link targets you trust. The folder check
-cannot protect against programs running as you. Argone does not check
-access control lists on macOS. On Windows, keep stores in your profile.
-Argone relies on the profile's permissions without checking them.
+cannot protect against programs running as you.
 
 ### Saving a change
 
