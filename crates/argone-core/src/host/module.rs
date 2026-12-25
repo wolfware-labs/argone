@@ -31,6 +31,7 @@ pub enum Ended {
 pub type Answer<T> = BoxFuture<'static, Result<T, RequestError>>;
 
 /// Work on the receiver that returns an answer and its size in bytes.
+/// Work started through a separate `accessor.spawn` does not count toward this request.
 /// An `Err`, including a missing export, stops the receiver for every caller.
 /// Return expected errors inside the answer.
 pub type Call<T> = Box<
@@ -90,7 +91,7 @@ impl Module {
                 let send = queued.start();
                 watch.reset();
                 let (answer, bytes) = requests
-                    .track(&request, call(cx, instance))
+                    .track(&request, async { call(cx, instance).await })
                     .await
                     .inspect_err(|_| {
                         watch.stopped_first();

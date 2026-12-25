@@ -335,14 +335,10 @@ fn a_full_receiver_is_busy_and_still_answers() {
     assert_eq!(wait(request()), Ok(42));
 }
 
-#[test]
-fn a_request_counts_until_its_work_ends() {
-    enum End {
-        Resume,
-        Stop,
-        Trap,
-    }
-
+fn answers_then_waits(
+    limits: Limits,
+    started: mpsc::Sender<oneshot::Sender<()>>,
+) -> (Module, mpsc::Receiver<Ended>) {
     let text = ASYNC
         .replace(
             "(global.set $set (call $new))",
@@ -354,6 +350,69 @@ fn a_request_counts_until_its_work_ends() {
         )
         .replace("(call $return (global.get $returned))", "unreachable");
     let bytes = wat::parse_str(text).unwrap();
+    start_module(
+        &engine().unwrap(),
+        limits,
+        move |engine| Component::from_binary(engine, &bytes),
+        move |linker| {
+            linker.root().func_wrap_concurrent("record", move |_, ()| {
+                let (resume, paused) = oneshot::channel();
+                started.send(resume).unwrap();
+                Box::pin(async move {
+                    let _ = paused.await;
+                    Ok(())
+                })
+            })
+        },
+    )
+}
+
+fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits<u32>) {
+    resume.send(()).unwrap();
+    let start = Instant::now();
+    while let Err(error) = account.take(0, 0) {
+        assert_eq!(error, RequestError::Busy);
+        assert!(start.elapsed() < WAIT);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn work_started_by_the_call_itself_counts() {
+    let limits = Limits {
+        requests_per_peer: 1,
+        ..Limits::default()
+    };
+    let (started, waiting) = mpsc::channel();
+    let (receiver, _) = answers_then_waits(limits, started);
+    let account = Permits::new(limits);
+    let answer = receiver.request(
+        account.take(0, 0).unwrap(),
+        Box::new(|cx, instance| {
+            let ping = cx
+                .with(|ctx| instance.get_typed_func::<(), (u32,)>(ctx, "ping"))
+                .unwrap();
+            let call = cx.with(|ctx| ping.start_call_concurrent(ctx, ()));
+            Box::pin(async move {
+                let (value,) = ping.finish_call_concurrent(cx, call?).await?;
+                Ok((value, 4))
+            })
+        }),
+    );
+    let resume = waiting.recv_timeout(WAIT).unwrap();
+    assert_eq!(wait(answer), Ok(42));
+    assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
+    resume_and_wait(resume, &account);
+}
+
+#[test]
+fn a_request_counts_until_its_work_ends() {
+    enum End {
+        Resume,
+        Stop,
+        Trap,
+    }
+
     for end in [End::Resume, End::Stop, End::Trap] {
         let (started, waiting) = mpsc::channel();
         let limits = Limits {
@@ -361,22 +420,7 @@ fn a_request_counts_until_its_work_ends() {
             requests_per_peer: 1,
             ..Limits::default()
         };
-        let bytes = bytes.clone();
-        let (receiver, reports) = start_module(
-            &engine().unwrap(),
-            limits,
-            move |engine| Component::from_binary(engine, &bytes),
-            move |linker| {
-                linker.root().func_wrap_concurrent("record", move |_, ()| {
-                    let (resume, paused) = oneshot::channel();
-                    started.send(resume).unwrap();
-                    Box::pin(async move {
-                        let _ = paused.await;
-                        Ok(())
-                    })
-                })
-            },
-        );
+        let (receiver, reports) = answers_then_waits(limits, started);
         let account = Permits::new(limits);
         let answer = ping_with(&receiver, account.take(0, 0).unwrap());
         let resume = waiting.recv_timeout(WAIT).unwrap();
@@ -402,13 +446,7 @@ fn a_request_counts_until_its_work_ends() {
         }
         match end {
             End::Resume => {
-                resume.send(()).unwrap();
-                let start = Instant::now();
-                while let Err(error) = account.take(0, 0) {
-                    assert_eq!(error, RequestError::Busy);
-                    assert!(start.elapsed() < WAIT);
-                    std::thread::yield_now();
-                }
+                resume_and_wait(resume, &account);
                 let answer = receiver.request(
                     other.take(0, 0).unwrap(),
                     Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
