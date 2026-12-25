@@ -223,7 +223,52 @@ mod tests {
     use super::*;
     use crate::host::{Permits, engine_with_manual_ticks};
     use futures_util::FutureExt;
+    use std::sync::mpsc::channel;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_stop_prevents_delivery_even_with_the_queue_open() {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let limits = Limits::default();
+        let permits = Permits::new(limits);
+        let wait = Duration::from_secs(60);
+        let (resume, loading) = channel();
+        let (send, reports) = channel();
+        let module = start(
+            &engine,
+            limits,
+            move |engine| {
+                loading.recv_timeout(wait).unwrap();
+                Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
+            },
+            |_| Ok(()),
+            move |end| {
+                let _ = send.send(end);
+            },
+        )
+        .unwrap();
+        let _keep_open = module.queue.clone();
+        let module = Arc::new(module);
+        let last = module.clone();
+        let first = module.request(
+            permits.take(0, 0).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    drop(last);
+                    Ok(((), 0))
+                })
+            }),
+        );
+        let second = module.request(
+            permits.take(0, 0).unwrap(),
+            Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
+        );
+        drop(module);
+        resume.send(()).unwrap();
+        assert_eq!(reports.recv_timeout(wait).unwrap(), Ended::Stopped);
+        assert_eq!(first.now_or_never(), Some(Ok(())));
+        assert_eq!(second.now_or_never(), Some(Err(RequestError::Unavailable)));
+    }
 
     #[test]
     fn an_unread_answer_needs_no_ticks() {
