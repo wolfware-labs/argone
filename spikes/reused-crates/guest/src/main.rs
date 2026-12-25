@@ -25,12 +25,17 @@ impl Handler for Quiet {
 
 fn main() {
     let root = Path::new("/project");
+    let search = |scope| {
+        ide_search::search(root, &query(scope), &|_| None, &Default::default(), &|_| {})
+            .map(|summary| summary.matches)
+    };
     match std::env::args().nth(1).as_deref() {
-        Some("match-text") => show(ide_search::match_ranges("a needle", &query())),
-        Some("search-files") => show(
-            ide_search::search(root, &query(), &|_| None, &Default::default(), &|_| {})
-                .map(|summary| summary.matches),
-        ),
+        Some("match-text") => show(ide_search::match_ranges(
+            "a needle",
+            &query(json!({"kind": "project"})),
+        )),
+        Some("search-files") => show(search(json!({"kind": "project"}))),
+        Some("search-one-file") => show(search(json!({"kind": "files", "paths": ["a.txt"]}))),
         Some("walk-folder") => {
             let files = AtomicUsize::new(0);
             ide_vfs::walk_files(root, &[], |_| {
@@ -38,7 +43,14 @@ fn main() {
             });
             println!("{} files", files.into_inner());
         }
-        Some("read-file") => show(ide_vfs::load_text(&root.join("a.txt")).map(|_| "read")),
+        Some("read-file") => show(ide_vfs::load_text(&root.join("a.txt")).map(|file| file.text)),
+        Some("list-folder") => show(ide_vfs::read_dir(root, &[]).map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        })),
+        Some("delete-file") => show(ide_vfs::delete(&root.join("a.txt"))),
         Some("watch-files") => show(
             Watcher::start(root, vec![], Arc::new(NullSink), Box::new(|_| {})).map(|_| "watching"),
         ),
@@ -78,10 +90,10 @@ fn repo(root: &Path) -> Repo {
     Repo::discover(root).unwrap().unwrap()
 }
 
-fn query() -> SearchQuery {
+fn query(scope: Value) -> SearchQuery {
     serde_json::from_value(json!({
         "pattern": "needle", "isRegex": false, "caseSensitive": true, "wholeWord": false,
-        "include": [], "exclude": [], "scope": {"kind": "project"}, "maxMatches": 0
+        "include": [], "exclude": [], "scope": scope, "maxMatches": 0
     }))
     .unwrap()
 }

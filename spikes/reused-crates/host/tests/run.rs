@@ -1,7 +1,7 @@
 //! Runs each reused crate inside WASI with one project folder and nothing else.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
@@ -32,9 +32,13 @@ impl WasiView for State {
     }
 }
 
+fn case_folder(case: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(case)
+}
+
 /// Whether the guest ended normally, and what it wrote.
 fn run(case: &str) -> (bool, String) {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(case);
+    let folder = case_folder(case);
     if folder.exists() {
         fs::remove_dir_all(&folder).unwrap();
     }
@@ -91,7 +95,19 @@ fn matches_text() {
 
 #[test]
 fn reads_a_file() {
-    prints("read-file", r#"Ok("read")"#);
+    prints("read-file", r#"Ok("a needle")"#);
+}
+
+#[test]
+fn lists_a_folder() {
+    prints("list-folder", r#"Ok([".git", "a.txt"])"#);
+}
+
+#[test]
+fn delete_skips_the_trash() {
+    let case = "delete-file";
+    prints(case, "Ok(())");
+    assert!(!case_folder(case).join("a.txt").try_exists().unwrap());
 }
 
 #[test]
@@ -107,6 +123,11 @@ fn frames_a_message() {
 #[test]
 fn folder_search_misses_the_match() {
     prints("search-files", "Ok(0)");
+}
+
+#[test]
+fn file_search_misses_the_match() {
+    prints("search-one-file", "Ok(0)");
 }
 
 #[test]
