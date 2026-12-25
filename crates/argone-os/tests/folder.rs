@@ -63,9 +63,14 @@ fn rejects_a_link_to_a_missing_folder() -> io::Result<()> {
     Ok(())
 }
 
+/// Create a disk image, run `work` on its mounted folder and detach it.
 #[cfg(target_os = "macos")]
-#[test]
-fn creates_a_folder_on_a_volume_without_access_lists() -> io::Result<()> {
+fn on_disk_image<T>(
+    test: &str,
+    file_system: &str,
+    attach_options: &[&str],
+    work: impl FnOnce(&Path) -> T,
+) -> io::Result<T> {
     fn hdiutil(args: &[&str], paths: &[&Path]) {
         let mut command = Command::new("hdiutil");
         command.args(args).args(paths);
@@ -81,8 +86,7 @@ fn creates_a_folder_on_a_volume_without_access_lists() -> io::Result<()> {
         );
     }
 
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("creates_a_folder_on_a_volume_without_access_lists");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
     let mount = root.join("mount");
     let image = root.join("argone.dmg");
     if mount.try_exists()? {
@@ -95,17 +99,69 @@ fn creates_a_folder_on_a_volume_without_access_lists() -> io::Result<()> {
 
     hdiutil(
         &[
-            "create", "-size", "10m", "-fs", "ExFAT", "-volname", "argone", "-ov",
+            "create",
+            "-size",
+            "10m",
+            "-fs",
+            file_system,
+            "-volname",
+            "argone",
+            "-ov",
         ],
         &[&image],
     );
-    hdiutil(&["attach", "-nobrowse", "-mountpoint"], &[&mount, &image]);
-    let folder = mount.join("outer/inner");
-    let created = create_private(&folder);
-    let checked = exposure(&folder);
+    let mut attach = vec!["attach"];
+    attach.extend_from_slice(attach_options);
+    attach.extend_from_slice(&["-nobrowse", "-mountpoint"]);
+    hdiutil(&attach, &[&mount, &image]);
+    let result = work(&mount);
     hdiutil(&["detach", "-force"], &[&mount]);
+    Ok(result)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn creates_a_folder_on_a_volume_without_access_lists() -> io::Result<()> {
+    let (created, checked) = on_disk_image(
+        "creates_a_folder_on_a_volume_without_access_lists",
+        "ExFAT",
+        &[],
+        |mount| {
+            let folder = mount.join("outer/inner");
+            (create_private(&folder), exposure(&folder))
+        },
+    )?;
 
     created.expect("create_private on exFAT");
     checked.expect("exposure on exFAT");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn refuses_a_folder_on_a_volume_that_ignores_owners() -> io::Result<()> {
+    // HFS+ keeps modes and access lists, so only ownership differs.
+    let (mounted, mounts, created, checked) = on_disk_image(
+        "refuses_a_folder_on_a_volume_that_ignores_owners",
+        "HFS+",
+        &["-owners", "off"],
+        |mount| {
+            let mounted = fs::canonicalize(mount);
+            let mounts = Command::new("mount").output();
+            let folder = mount.join("outer");
+            (mounted, mounts, create_private(&folder), exposure(&folder))
+        },
+    )?;
+
+    let mounts = mounts?;
+    let mounts = String::from_utf8_lossy(&mounts.stdout);
+    let at = format!(" on {} (", mounted?.display());
+    let line = mounts
+        .lines()
+        .find(|line| line.contains(&at))
+        .unwrap_or_else(|| panic!("no{at}in the mount list:\n{mounts}"));
+    assert!(line.contains("noowners"), "{line}");
+    created.expect("create_private on a volume that ignores owners");
+    assert!(matches!(checked, Ok(Some(_))), "{checked:?}");
     Ok(())
 }
