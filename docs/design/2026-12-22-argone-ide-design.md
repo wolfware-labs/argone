@@ -367,9 +367,12 @@ It is separate from the caller chain handle on a request.
 - A request has only the access that every module in its chain shares, with a module's
   [own storage and settings](#requests-and-caller-chains) checked against that module alone.
 - Picking a file outside the project gives only `files` and the view you choose access to that one
-  file in this window until you close the document or withdraw access.
+  file without revealing its path. The grant applies only in this window until you close the
+  document or withdraw access. If you choose Argone's editor, it can read and write. A plugin view can only
+  read until you separately approve writing, shown as **full access**.
 - No file grant, pick or document handle reaches Argone's stores or their current files, even through links.
-- Withdrawal takes effect at once, including during the [lifecycle hook](#lifecycle-hook).
+- Every check made after a withdrawal sees it, each window ends what relied on it as soon as it
+  sees the change, and the [lifecycle hook](#lifecycle-hook) never delays either.
 
 **Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
 their signature. The core and the editor are part of the program and pass module grant checks.
