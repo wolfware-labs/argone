@@ -3,47 +3,55 @@
 Use `argone-sign` to prepare a message and check the result from an external
 signer. Only the signer needs the private key.
 
-1. `argone-sign message module.wasm message.bin` writes the 56 bytes to sign.
-2. Sign that file with Ed25519. Save the 64 raw signature bytes in
+1. `argone-sign embed module.wasm manifest.toml packed.wasm` checks and
+   embeds the [manifest](manifest.md) in the finished component.
+2. `argone-sign message packed.wasm message.bin` writes the 56 bytes to sign.
+3. Sign that file with Ed25519. Save the 64 raw signature bytes in
    `signature.bin`. Put the 32-byte public key in `key.hex` as 64 lowercase
    hexadecimal digits with an optional final newline.
-3. `argone-sign attach module.wasm key.hex signature.bin signed.wasm` checks
+4. `argone-sign attach packed.wasm key.hex signature.bin signed.wasm` checks
    the signature against the module and public key before writing the result.
-4. `argone-sign check signed.wasm` exits with 0 and prints nothing if this
-   build recognizes the signer as Argone. It rejects unsigned modules,
-   damaged signatures and keys outside its trust list.
+5. For Argone's own modules, `argone-sign check signed.wasm` exits with 0
+   and prints nothing if this build recognizes the signer as Argone and
+   can read the manifest. It rejects unsigned modules, damaged signatures,
+   keys outside its trust list and missing or invalid manifests.
 
-`message` and `attach` refuse signed inputs and existing outputs. A command exits
-with 2 for incorrect arguments or 1 for a file or signature error. If a
-write fails, the tool tries to remove the partial file and reports any
-cleanup failure. Discard that file before trying again.
+`embed`, `message` and `attach` refuse signed inputs and existing outputs.
+A command exits with 2 for incorrect arguments or 1 for a file, manifest
+or signature error. If a write fails, the tool tries to remove the partial
+file and reports any cleanup failure. Discard that file before trying again.
 
 ## What the signature covers
 
 The message starts with the ASCII bytes of `argone-wasm-signature-1` and a
 zero byte. The remaining 32 bytes are the SHA-256 digest of the entire
-unsigned component. Once modules embed a manifest (#29), the signature
-will also cover the module ID, version and interface version.
+unsigned component. The signature covers the embedded manifest, including
+the module ID, version and interface version.
 
 The last top-level section is a custom section named `argone:signature`.
 Its 97 bytes after the name are the format byte `01`, the public key and
 the signature, in that order. The complete section takes 116 bytes.
 The [verifier](../crates/argone-policy/src/signature.rs) checks section
-boundaries and the signature. The host must validate the manifest and
-WebAssembly separately and compile the same bytes it checked.
+boundaries and the signature. The host then calls
+[`manifest::identify(file, signer)`](../crates/argone-policy/src/manifest.rs),
+compares the ID with the expected one and checks the interface version.
+It must validate and compile the same WebAssembly bytes it checked.
 
 ## Package Argone's modules
 
 Each workspace member under `features/` becomes one signed file named after
 its Cargo package, such as `argone-minimal.wasm`. File names are unsigned.
-Once modules embed a manifest (#29), the host must check the signed ID in it before loading a module.
+Each module needs a `manifest.toml` with a unique module ID and the same
+version it sets in its own `Cargo.toml`. Before loading a shipped module,
+the host looks up its signed ID in the list of modules to load.
 
 Run the [packaging tool](../tools/package_modules.py) from the workspace
 root in Bash on Linux with Python 3.11 or newer. Both commands require a
 new output directory. They publish it only when every module succeeds.
 
 Start with this block, then choose one signer below. `prepare` builds
-each module separately in release mode for `wasm32-wasip2`. It writes
+each module separately in release mode for `wasm32-wasip2`. It embeds
+the manifest before preparing the signing message. It writes
 `<package>.wasm` and `<package>.message` for each one.
 
 ```bash
@@ -166,4 +174,5 @@ again with a key on that list. Modules and settings cannot add keys.
 The host must call `TrustedKeys::built_in().signer(file)`. Only `Signer::Argone`
 skips the permission prompt. A valid signature from a removed or unknown
 key identifies a publisher. A component without a signature is unsigned.
-Refuse reserved module IDs in both cases. Reject invalid signatures.
+`manifest::identify` refuses reserved module IDs in both cases. Reject
+invalid signatures.

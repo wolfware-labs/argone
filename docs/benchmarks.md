@@ -70,6 +70,26 @@ cost per operation.
 Call `sample.write_record(output, name)` on the sample from `snapshot()`
 to write a memory record. The name follows the same rules as `measure`.
 
+## Module manifests
+
+```sh
+cargo bench --locked -p argone-policy --bench manifest --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/manifest.rs) prepares
+the components and checks the results before timing each operation.
+The small [manifest](manifest.md) contains just the four required keys.
+
+| Row | One operation |
+|---|---|
+| `module.id.parse` | Parse `dev.example.hello` as a module ID. |
+| `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |
+| `manifest.read.small` | Read the small manifest from a 3 MiB component. |
+| `manifest.identify.unsigned.3mib` | Read the small manifest and hash the entire 3 MiB file to identify its owner. |
+| `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
+| `manifest.read.largest` | Read 64 KiB of TOML with 128 commands, each with a 60-character label, and 128 menu entries. |
+| `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
+
 ## Caller chains
 
 ```sh
@@ -77,8 +97,9 @@ cargo bench --locked -p argone-policy --bench chain --profile release
 ```
 
 The [benchmark](../crates/argone-policy/benches/chain.rs) checks the
-chains before timing 100,000 operations per row. Each pass leaves the
-sender's chain intact. The number in the row name counts the modules
+chains before timing 100,000 operations per row. A chain holds module
+identities, each with an ID and an owner. Passing a request leaves the
+sender's chain intact. The number in the row name counts the identities
 in the resulting chain.
 
 | Row | One operation |
