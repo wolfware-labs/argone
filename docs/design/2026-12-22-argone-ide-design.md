@@ -119,8 +119,8 @@ wit/                     the interfaces every WASM module uses, plugins included
 code that reads files from outside, and decides what a module may do, is tested without a window or a WASM
 runtime.
 
-Without the [files module](#files-and-views), the editor can still edit a buffer in memory.
-The shell supplies no Open, Save or local history of its own.
+With no WASM module enabled, Argone is a basic notepad. You can edit a buffer in memory.
+Open, Save and local history belong to the [files module](#files-and-views).
 
 The core knows nothing about text or code. The editor is one module that fills the main area; a workbench can
 leave it out or put another module's view there. Menus, toolbar buttons and tool windows come only from
@@ -132,7 +132,7 @@ and a module that needs them says so.
 | | Native module | WASM module (Argone's or a plugin) |
 |---|---|---|
 | Who writes it | Argone only, built into the program | Argone or anyone |
-| Trust | Built in. See [Access rules](#access-rules). | Sandboxed. See [Access rules](#access-rules). |
+| Trust | Built in, subject to the [access rules](#access-rules) | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
 | Update | With Argone itself | On its own, any time |
 | Draws | With artic | Fills the core's shared views; the core draws |
 
@@ -179,8 +179,7 @@ deferred until there is a second native module, or a server to fetch updates fro
 **WASM** uses the component model with native async (WASI 0.3) on wasmtime. Preview features are allowed when
 they earn their place. Shared-memory threads are not available, so a module cannot share memory with the
 core. Every WASM call runs off the UI thread with time and memory limits; a module that fails or overruns is
-stopped and reported, and the IDE carries on. The computing limit applies during the
-[lifecycle hook](#lifecycle-hook) too. The interface is version 0.x in the MVP and may change.
+stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
 
 ### Host services and manifests
 
@@ -224,23 +223,14 @@ matching views is open.
 
 ### Lifecycle hook
 
-The core asks every running module in the affected window what remains unsaved before you switch or
-update a workbench, close a window, quit, or turn off or replace a running module. Closing one tab
-asks only its module. C1.22 defines this hook on Linux, macOS and Windows.
+Before a workbench change closes open documents, Argone saves the files it can. It then asks you
+about each document that was never saved, a commit message included, and about each file it could
+not save.
 
-Each module saves what it can and replies ready or lists its unsaved items. The `files` module
-answers for open files while it runs. Otherwise their views do. Creators answer for private drafts.
-While the hook runs, the core pauses view input and asks again if work changes after a reply.
-After a fixed number of repeat rounds for the whole action, the core names any module still
-changing its work as unresponsive.
-The core proceeds without asking you only when everyone is ready. Otherwise one dialog lists
-each unsaved item once and identifies any unresponsive or crashed module. Only you can answer,
-and no late change or reply can reopen your choice to cancel or continue.
-
-You can wait for a slow reply, cancel or continue and risk losing unsaved work. A slow reply alone
-never stops a module. Cancel keeps the window, tabs and workbench in place and tells modules
-still running to resume. It cannot undo a completed save or recover work lost in a crash.
-The [access rules](#access-rules) apply throughout.
+Argone never discards unsaved work to carry out a change or exit without showing you what is at
+risk and letting you choose. This applies when you close a tab or window, quit, switch or update a
+workbench, or turn off or replace a running module. You can wait, cancel or continue. Cancel keeps
+the window, tabs and workbench in place. C1.22 defines the hook on Linux, macOS and Windows.
 
 ## Workbenches
 
@@ -271,7 +261,9 @@ For example, the editor keeps up to 16 MiB of undo history
 for each open document. A workbench, your layer and a project can each change that, from 1 MiB to 256 MiB.
 A value outside this range becomes the nearest bound. A setting that names a program, its arguments, its
 environment or a network host is never inert, and takes effect from a workbench only after you approve it
-("Trust and safety"). The [access rules](#access-rules) say which settings a module can read or change. A run
+("Trust and safety"). A module can read the settings its own manifest declares and those that another module, or
+the core, marks as readable by others. It can change only the settings its own manifest declares, and never one
+that names a program, its arguments, its environment or a network host. Its changes go to your layer. A run
 configuration names a program too, so a module can only fill in a form that the core draws, and the core keeps
 the configuration once you confirm it.
 
@@ -352,7 +344,9 @@ publisher changes.
   known by its signed id. The approval is for that path and hash, and holds in every trusted project and for a
   clone ("Project trust"). Programs start without a shell,
   and a module cannot set environment variables that inject code.
-- For **reading and writing files**, see the [access rules](#access-rules).
+- **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
+  project files is shown as full access too, because build files and settings in a trusted project name code
+  that later runs. Writing to `.git` or `.argone` is a grant of its own.
 - **Network** grants name their hosts.
 
 Importing a workbench shows what it would install and run, with every setting and run configuration template
@@ -369,37 +363,19 @@ them to every module.
 The core owns document paths. A document handle identifies one open document in one window.
 It is separate from the caller chain handle on a request.
 
-The table lists every right. The linked sections give the conditions for each one.
+- No module gets access beyond its grants or built-in rights.
+- A request has only the access that every module in its chain shares, with a module's
+  [own storage and settings](#requests-and-caller-chains) checked against that module alone.
+- Picking a file outside the project gives only `files` and the view you choose access to that one
+  file in this window until you close the document or withdraw access.
+- No file grant, pick or document handle reaches Argone's stores or their current files, even through links.
+- Withdrawal takes effect at once, including during the [lifecycle hook](#lifecycle-hook).
 
-| Who | What it covers | How granted | When it ends |
-|---|---|---|---|
-| [A plugin](#module-identity-and-capabilities) | The capabilities you grant it | You [approve](#trust-and-safety) its [request](#host-services-and-manifests) | [Withdrawal](#withdrawal-and-removal), removal or a change of identity |
-| Argone's WASM modules, including `files` | The [capabilities](#requests-and-caller-chains) in the [manifest](#host-services-and-manifests) | [Argone's signature](#module-identity-and-capabilities) | When the signed declaration no longer applies |
-| The core and Argone's editor | [Built-in access](#module-identity-and-capabilities). The editor follows the limits below on outside picks and stores. | Part of the program | No module grant to expire |
-| A module | Publish and receive only the [events](#events-and-content) its manifest declares | Both caller chains must pass their checks. Receiving a document event requires read access to its owner even without content. | When the declaration or required access no longer applies |
-| You | Run a [command](#requests-and-caller-chains) directly without a caller check | Only the core or the command's own module contributed the item and no other module supplied arguments | Once the core starts the command |
-| A module with a [project grant](#project-trust-and-settings) | Only files under the project root with symbolic links resolved. Project search returns a module only what its read grant covers. The same limit applies to lookups between open documents and project paths. | Separate read and write grants. Writing to `.git` or `.argone` is a grant of its own. | [Withdrawal](#withdrawal-and-removal) or a change of module or project identity |
-| Each [participant](#requests-and-caller-chains) in a message about [file content](#events-and-content) | Read to receive or pass on content, write to change it | Built-in access or a grant covering the file. Writing files is shown as **full access** because settings and build files can name code that runs later. | With the underlying access |
-| [`files`](#files-and-views) and the chosen view | One document handle. The `files` module directs only operations the view may perform. | The core issues the handle on open. It adds no rights for a project file. | Closing the document invalidates the handle and leaves project grants in place. |
-| Only `files` and the chosen view for a file picked outside the project | One file in this window. No module gets its path. | You choose the file in the [core's dialog](#trust-and-safety). The handle itself is the grant. | Immediately on close or [withdrawal](#withdrawal-and-removal) |
-| Argone's editor when chosen for that file | Read and write | You [choose the editor](#trust-and-safety) | With the outside pick |
-| A plugin view when chosen for that file | Read on open, write if approved | You [choose the plugin](#trust-and-safety). Writing requires a separate yes for that plugin, shown as **full access**. | With the outside pick or on [removal](#withdrawal-and-removal) |
-| The creator of a [private draft](#events-and-content) | Every participant in a message carrying the draft must be that module. | Creation | When the file becomes the owner |
-| A module | Read [toolchain and dependency sources](#host-services-and-manifests) | Separate read grant for roots the core chooses | When the grant no longer covers the root |
-| A module | [Watch](#host-services-and-manifests) only files its read grant covers | Declared and granted watch capability and read access to the file | When the watch stops or [read access ends](#withdrawal-and-removal) |
-| A module | Start a [process](#module-identity-and-capabilities) with full account access | Process capability and program approval. [Project trust](#project-trust-and-settings) unless you start a clone. | On loss of capability, trust or approval |
-| A module | Open a [shell terminal](#host-services-and-manifests) with full account access | Terminal capability, [project trust](#project-trust-and-settings) and [program approval](#module-identity-and-capabilities) | On loss of capability, trust or approval |
-| The requesting module | Run one [approved program](#module-identity-and-capabilities) | The module needs the process or terminal right above plus your approval of the resolved path and hash | On [withdrawal](#withdrawal-and-removal) or a change of identity, path or hash |
-| You | [Clone with approved Git](#project-trust-and-settings) without project trust | You start the clone | When the clone ends or approval lapses |
-| A module | [Network access](#module-identity-and-capabilities) to named hosts | Declared and granted capability for those hosts | When the grant no longer covers the host |
-| A workbench or project | Set values in its [settings layer](#workbenches) | Allowed layers only, with [project limits](#project-trust-and-settings) and [approval](#module-identity-and-capabilities) where required | When the layer or permission no longer applies |
-| A module | Fill in a [run configuration](#workbenches) | The core provides the form and saves only after you confirm. | When the form closes |
-| A module | Its [own storage](#host-services-and-manifests). It can read [settings its manifest declares](#workbenches) and those another module or the core marks as readable by others. | Only through the core's [storage and settings services](#requests-and-caller-chains). It can change only its own settings in your layer, never one that names a program, its arguments, its environment or a network host. | When the module identity or applicable declaration no longer matches |
-| Your account alone | [Local history](#files-and-views), including its index and temporary copies | The core keeps them private. Reading an [earlier version](#events-and-content) requires the read right on its file. | When the copies are deleted |
-| No file grant, pick or document handle | Argone's [stores](#workbenches) and their current files, even through links | Never granted | Always excluded |
-
-Starting a process also needs an approved program and a trusted project, whoever asks; only a clone
-that you start needs no trusted project ("Project trust").
+**Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
+their signature. The core and the editor are part of the program and pass module grant checks.
+The editor still needs to be the chosen view for an outside pick, and the file service excludes
+Argone's stores for everyone. Starting a process also needs an approved program and a trusted
+project, whoever asks. Only a clone that you start needs no trusted project ("Project trust").
 
 #### Requests and caller chains
 
@@ -429,8 +405,8 @@ it for a caller that lacks it.
 reveals; an empty declaration must be explicit. A request has only the access that every module in its chain
 shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
 does so before it starts a module to answer. What a host service then touches must also fit the declaration and
-the grants of every module in the chain. The core checks [a module's own storage and settings](#access-rules)
-against that module alone. The rules on declarations and content still apply to
+the grants of every module in the chain. A module's own storage and settings are the exception: they are checked
+against that module alone, because no other module can hold a grant for them. The rules on declarations and content still apply to
 what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own
 choice: the core cannot tell when a module repeats what it has read.
 
@@ -456,7 +432,12 @@ you picked and the required grants, the file becomes the owner before `files` di
 Content written to a file belongs to that file from then on, and an earlier version of a file counts
 as that file. Each contract and host service says which parts of its messages are content, and each of
 those names its file or document in a part the core defines and reads. The core checks every module
-involved, the sender, the receiver and each module in the chain, against the owner using the table above.
+involved, the sender, the receiver and each module in the chain, against the owner:
+
+- For a file, each needs a grant that covers it: the read grant to receive content or pass it on, the write grant
+  to change it. The project's file grants do not cover a file outside the project. Project search returns a module
+  only what its read grant covers.
+- For a document that belongs to a module, each must be that module.
 
 The core refuses the message when any module fails this check, or when content names no owner.
 
