@@ -25,6 +25,7 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 argone-abi = { path = "crates/argone-abi" }
 argone-core = { path = "crates/argone-core" }
+argone-os = { path = "crates/argone-os" }
 argone-plugin = { path = "sdk/argone-plugin" }
 argone-policy = { path = "crates/argone-policy" }
 artic = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }

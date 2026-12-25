@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chain;
+pub mod folder;
 pub mod registry;
 pub mod settings;
 pub mod signature;

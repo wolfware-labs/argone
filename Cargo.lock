@@ -63,6 +63,7 @@ version = "0.1.0"
 name = "argone-policy"
 version = "0.1.0"
 dependencies = [
+ "argone-os",
  "ed25519-dalek",
  "nix",
  "notify",
