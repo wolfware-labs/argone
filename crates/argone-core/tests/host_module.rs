@@ -413,6 +413,8 @@ fn a_long_request_in_short_steps_is_answered() {
             Ok(())
         })?;
         linker.root().func_wrap_concurrent("record", move |_, ()| {
+            // Yield three times so the call stays pending until the module
+            // thread polls again and resets the tick count.
             let mut pending = 3;
             Box::pin(poll_fn(move |cx| {
                 if pending == 0 {

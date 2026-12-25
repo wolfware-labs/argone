@@ -33,9 +33,15 @@ Keep one `Permits` account per caller across all its receivers. The core
 uses an account for its own requests too. Pass the size of the request
 to `take`, including every string and list. When the receiver answers,
 the host adds the answer's size to the permit. The caller gets the
-permit back once the receiver has finished all work the request
-started and the caller has read or dropped the answer. Work that
-continues after the answer still counts.
+permit back when all three conditions hold.
+
+- The receiver has finished all work the request started.
+- The module has dropped its handles to the calls it made (`subtask.drop`).
+- The caller has read or dropped the answer.
+
+Work that continues after the answer still counts. A module that
+keeps those handles can fill up and answer `Busy` even with nothing
+running. If it never drops them, it stays full until it is stopped.
 
 | Default allowance per caller | Requests | Bytes |
 |---|---:|---:|
@@ -105,9 +111,12 @@ It cannot interrupt compilation or a blocking native function.
 
 If the thread cannot start, `start` returns an error without a report.
 Otherwise the module thread reports the outcome once, after dropping
-the store. `Stopped` means the module was stopped explicitly or its
-handle was dropped, even while loading. `Overran` means it reached
-the computing limit. `Failed` reports a load error, trap or host panic.
+the store. The first error decides the report. `Stopped` means the
+module was stopped or its handle was dropped before any error, even
+while loading. `Overran` means the module reached the computing limit.
+`Failed` reports a load error, trap or host panic. A crash still
+counts as `Failed` if the caller stops the module right afterward.
+
 The error text starts with the cause. The host replaces control,
 line-break and text-direction characters with spaces and limits the
 text to 1,024 bytes. Forward the report to the window with artic's
