@@ -505,8 +505,8 @@ We define our module boundaries first, then bring in only what a milestone needs
 terminal, Git, search, file watching, the LSP and DAP clients (without their Java and Unity parts), and the
 plugin host and WIT. The text buffer is new, because OpenIDEA's works in UTF-16 and has no undo. Text
 offsets in Argone are UTF-8 bytes; UTF-16 appears only at the LSP boundary. Code that moves into a WASM
-module has to compile to WASM, which is unchecked. Its UI is TypeScript and CodeMirror, so the Argone
-editor and every screen are new.
+module has to compile to WASM; see [what C0.9 found](../spikes/C0.9.md). Its UI is TypeScript and
+CodeMirror, so the Argone editor and every screen are new.
 
 ## artic
 
