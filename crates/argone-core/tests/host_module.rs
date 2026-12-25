@@ -46,16 +46,7 @@ fn answers_off_the_calling_thread() {
 
 #[test]
 fn calls_made_while_loading_wait() {
-    let (resume, loading) = mpsc::channel();
-    let (module, _) = start_module(
-        &engine().unwrap(),
-        Default::default(),
-        move |engine| {
-            loading.recv_timeout(WAIT).unwrap();
-            Component::from_binary(engine, &wat::parse_str(PING).unwrap())
-        },
-        |_| Ok(()),
-    );
+    let (module, resume, _) = held_module(load_ping, |_| Ok(()));
     let answer = ping(&module);
     resume.send(()).unwrap();
     assert_eq!(wait(answer), Ok(42));
@@ -86,20 +77,17 @@ impl Wake for StopOnWake {
 fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
     fn release(
         module: Module,
-        answer: impl Future<Output = Result<u32, RequestError>>,
+        answer: impl Future<Output = Result<u32, RequestError>> + Send + 'static,
         resume: mpsc::Sender<()>,
         reports: mpsc::Receiver<Ended>,
         expected: RequestError,
     ) -> Ended {
-        let stop = Arc::new(StopOnWake(Mutex::new(Some(module))));
-        let waker = Waker::from(stop.clone());
-        let mut cx = Context::from_waker(&waker);
-        let mut answer = std::pin::pin!(answer);
-        assert!(answer.as_mut().poll(&mut cx).is_pending());
+        let mut answer: argone_core::host::Answer<u32> = Box::pin(answer);
+        let stop = stop_on_wake(module, &mut answer);
         resume.send(()).unwrap();
         let report = reports.recv_timeout(WAIT).unwrap();
         assert!(stop.0.lock().unwrap().is_none());
-        assert_eq!(answer.as_mut().poll(&mut cx), Poll::Ready(Err(expected)));
+        assert_eq!(answer.now_or_never(), Some(Err(expected)));
         report
     }
 
@@ -128,16 +116,12 @@ fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
     });
 
     let [call, load] = [false, true].map(|fail_load| {
-        let (resume, loading) = mpsc::channel();
-        let (module, reports) = start_module(
-            &engine().unwrap(),
-            Limits::default(),
+        let (module, resume, reports) = held_module(
             move |engine| {
-                loading.recv_timeout(WAIT).unwrap();
                 if fail_load {
                     wasmtime::bail!("load failed");
                 }
-                Component::from_binary(engine, &wat::parse_str(PING).unwrap())
+                load_ping(engine)
             },
             |_| Ok(()),
         );
@@ -686,16 +670,7 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
         Drop,
     }
     let results = [Fault::Call, Fault::Poll, Fault::Drop].map(|fault| {
-        let (resume, loading) = mpsc::channel();
-        let (module, reports) = start_module(
-            &engine().unwrap(),
-            Limits::default(),
-            move |engine| {
-                loading.recv_timeout(WAIT).unwrap();
-                Component::from_binary(engine, &wat::parse_str(PING).unwrap())
-            },
-            |_| Ok(()),
-        );
+        let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
         let mut answer = module.request(
             Permits::new(Limits::default()).take(0, 0).unwrap(),
             Box::new(move |_, _| match fault {
@@ -710,10 +685,7 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
                 }
             }),
         );
-        let stop = Arc::new(StopOnWake(Mutex::new(Some(module))));
-        let waker = Waker::from(stop.clone());
-        let mut cx = Context::from_waker(&waker);
-        assert!(answer.as_mut().poll(&mut cx).is_pending());
+        let stop = stop_on_wake(module, &mut answer);
         resume.send(()).unwrap();
         let report = reports.recv_timeout(WAIT);
         let stopped = stop.0.lock().unwrap().is_none();
@@ -732,14 +704,8 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
 #[test]
 fn a_bad_file_fails_and_releases_waiting_calls() {
     for bytes in [vec![1, 2, 3], wat::parse_str(IMPORT).unwrap()] {
-        let (resume, loading) = mpsc::channel();
-        let (module, reports) = start_module(
-            &engine().unwrap(),
-            Default::default(),
-            move |engine| {
-                loading.recv_timeout(WAIT).unwrap();
-                Component::from_binary(engine, &bytes)
-            },
+        let (module, resume, reports) = held_module(
+            move |engine| Component::from_binary(engine, &bytes),
             |_| Ok(()),
         );
         let answer = ping(&module);
@@ -839,15 +805,9 @@ fn stopping_a_module_while_it_loads() {
         1,
     );
     for bytes in [wat::parse_str(text).unwrap(), vec![1, 2, 3]] {
-        let (resume, loading) = mpsc::channel();
         let (record, calls) = mpsc::channel();
-        let (module, reports) = start_module(
-            &engine().unwrap(),
-            Limits::default(),
-            move |engine| {
-                loading.recv_timeout(WAIT).unwrap();
-                Component::from_binary(engine, &bytes)
-            },
+        let (module, resume, reports) = held_module(
+            move |engine| Component::from_binary(engine, &bytes),
             move |linker| {
                 linker.root().func_wrap("record", move |_, ()| {
                     record.send(()).unwrap();
