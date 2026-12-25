@@ -2,145 +2,101 @@
 
 use super::Ended;
 use super::end::End;
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
 use std::time::Duration;
 use wasmtime::{Config, Result, UpdateDeadline};
 
 /// A Wasmtime engine and the ticker shared by its modules.
 #[derive(Clone)]
-pub struct TimedEngine(Arc<Ticker>);
+pub struct TimedEngine(Arc<Clock>);
+
+struct Clock {
+    engine: wasmtime::Engine,
+    tick: Arc<AtomicU64>,
+    starts: Sender<Receiver<Infallible>>,
+    work: Mutex<Weak<Sender<Infallible>>>,
+}
 
 /// Create an engine that ticks every 100 ms while it has work.
 pub fn engine() -> Result<TimedEngine> {
-    let mut ticker = Ticker::new()?;
-    let clock = ticker.clock.clone();
-    ticker.thread = Some(thread::Builder::new().spawn(move || clock.run())?);
-    Ok(TimedEngine(Arc::new(ticker)))
+    let (engine, starts) = with_starts()?;
+    let tick = engine.ticker();
+    thread::Builder::new().spawn(move || run(starts, Duration::from_millis(100), tick))?;
+    Ok(engine)
 }
 
 /// For tests and benchmarks. Only the returned function advances time.
 pub fn engine_with_manual_ticks() -> Result<(TimedEngine, impl Fn() + Send + Sync + 'static)> {
-    let ticker = Ticker::new()?;
-    let clock = ticker.clock.clone();
-    Ok((TimedEngine(Arc::new(ticker)), move || clock.tick()))
+    let (engine, _) = with_starts()?;
+    let tick = engine.ticker();
+    Ok((engine, tick))
 }
 
-struct Ticker {
-    clock: Arc<Clock>,
-    thread: Option<JoinHandle<()>>,
+pub(super) fn with_starts() -> Result<(TimedEngine, Receiver<Receiver<Infallible>>)> {
+    let mut config = Config::new();
+    config
+        .wasm_component_model(true)
+        .wasm_component_model_async(true)
+        .concurrency_support(true)
+        .epoch_interruption(true);
+    let (send, starts) = mpsc::channel();
+    let clock = Clock {
+        engine: wasmtime::Engine::new(&config)?,
+        tick: Arc::default(),
+        starts: send,
+        work: Mutex::default(),
+    };
+    Ok((TimedEngine(Arc::new(clock)), starts))
 }
 
-impl Ticker {
-    fn new() -> Result<Self> {
-        let mut config = Config::new();
-        config
-            .wasm_component_model(true)
-            .wasm_component_model_async(true)
-            .concurrency_support(true)
-            .epoch_interruption(true);
-        Ok(Self {
-            clock: Arc::new(Clock {
-                engine: wasmtime::Engine::new(&config)?,
-                tick: AtomicU64::new(0),
-                work: Mutex::new(Some(0)),
-                wake: Condvar::new(),
-            }),
-            thread: None,
-        })
-    }
-}
-
-impl Drop for Ticker {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            *self.clock.work.lock().unwrap() = None;
-            self.clock.wake.notify_one();
-            let _ = thread.join();
+fn run(starts: Receiver<Receiver<Infallible>>, every: Duration, mut tick: impl FnMut()) {
+    for work in starts {
+        while work.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+            tick();
         }
     }
 }
 
-struct Clock {
-    engine: wasmtime::Engine,
-    tick: AtomicU64,
-    work: Mutex<Option<usize>>,
-    wake: Condvar,
+/// Dropping the last piece of overlapping work closes the ticker's wait.
+pub(super) struct Work {
+    _until_idle: Arc<Sender<Infallible>>,
 }
-
-impl Clock {
-    fn run(&self) {
-        let mut work = self.work.lock().unwrap();
-        loop {
-            work = self.wake.wait_while(work, |n| *n == Some(0)).unwrap();
-            if work.is_none() {
-                return;
-            }
-            work = self.wait_for_tick(work);
-        }
-    }
-
-    fn wait_for_tick<'a>(
-        &self,
-        work: MutexGuard<'a, Option<usize>>,
-    ) -> MutexGuard<'a, Option<usize>> {
-        let (work, timeout) = self
-            .wake
-            .wait_timeout_while(work, Duration::from_millis(100), |n| {
-                n.is_some_and(|n| n > 0)
-            })
-            .unwrap();
-        if timeout.timed_out() {
-            self.tick();
-        }
-        work
-    }
-
-    fn tick(&self) {
-        self.tick.fetch_add(1, Ordering::Relaxed);
-        self.engine.increment_epoch();
-    }
-}
-
-pub(super) struct Work(Arc<Ticker>);
 
 impl TimedEngine {
     /// Borrow the engine used to compile components and create stores.
     pub fn wasmtime(&self) -> &wasmtime::Engine {
-        &self.0.clock.engine
+        &self.0.engine
     }
 
     pub(super) fn working(&self) -> Work {
-        let clock = &self.0.clock;
-        let mut work = clock.work.lock().unwrap();
-        let n = work.as_mut().unwrap();
-        *n += 1;
-        if *n == 1 {
-            clock.wake.notify_one();
+        let mut current = self.0.work.lock().unwrap();
+        let sender = current.upgrade().unwrap_or_else(|| {
+            let (send, work) = mpsc::channel();
+            let sender = Arc::new(send);
+            *current = Arc::downgrade(&sender);
+            let _ = self.0.starts.send(work);
+            sender
+        });
+        Work {
+            _until_idle: sender,
         }
-        Work(self.0.clone())
     }
 
-    #[cfg(test)]
-    pub(super) fn work_count(&self) -> usize {
-        self.0.clock.work.lock().unwrap().unwrap()
+    fn ticker(&self) -> impl Fn() + use<> {
+        let tick = self.0.tick.clone();
+        let engine = self.0.engine.clone();
+        move || {
+            tick.fetch_add(1, Ordering::Relaxed);
+            engine.increment_epoch();
+        }
     }
 
     fn now(&self) -> u64 {
-        self.0.clock.tick.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Work {
-    fn drop(&mut self) {
-        let clock = &self.0.clock;
-        let mut work = clock.work.lock().unwrap();
-        let n = work.as_mut().unwrap();
-        *n -= 1;
-        if *n == 0 {
-            clock.wake.notify_one();
-        }
+        self.0.tick.load(Ordering::Relaxed)
     }
 }
 
@@ -194,96 +150,67 @@ impl Watch {
 
 #[cfg(test)]
 #[path = "../../tests/support/loop_wait.rs"]
-mod loop_wait;
+pub(super) mod loop_wait;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loop_wait::LOOP_WAIT;
-    use std::time::Instant;
-
-    impl TimedEngine {
-        pub(in crate::host) fn wait_until_idle(&self) {
-            let clock = &self.0.clock;
-            let count = clock.work.lock().unwrap();
-            let (count, _) = clock
-                .wake
-                .wait_timeout_while(count, LOOP_WAIT, |n| *n != Some(0))
-                .unwrap();
-            assert_eq!(*count, Some(0), "the engine still has work");
-        }
-    }
 
     #[test]
-    fn only_active_work_advances_the_clock() {
-        let (engine, _) = engine_with_manual_ticks().unwrap();
-        let clock = &engine.0.clock;
-        let tick = || drop(clock.wait_for_tick(clock.work.lock().unwrap()));
-        tick();
-        assert_eq!(engine.now(), 0);
-        let _work = engine.working();
-        tick();
-        assert_eq!(engine.now(), 1);
-    }
+    fn the_clock_ticks_only_while_there_is_work() {
+        let (send, starts) = mpsc::channel();
+        let (first, work) = mpsc::channel();
+        send.send(work).unwrap();
+        let (second, work) = mpsc::channel();
+        send.send(work).unwrap();
+        drop(send);
 
-    #[test]
-    fn the_last_engine_joins_the_ticker() {
-        let engine = engine().unwrap();
-        let clock = Arc::downgrade(&engine.0.clock);
-        drop(engine);
-        assert!(clock.upgrade().is_none());
-    }
-
-    fn expect_wake<T: Send + 'static>(
-        clock: &Clock,
-        expected: usize,
-        change: impl FnOnce() -> T + Send + 'static,
-    ) -> T {
-        let mut count = clock.work.lock().unwrap();
-        let worker = thread::spawn(change);
-        let start = Instant::now();
-        let mut timed_out = false;
-        while *count != Some(expected) && !timed_out {
-            let remaining = LOOP_WAIT.saturating_sub(start.elapsed());
-            let (next, timeout) = clock.wake.wait_timeout(count, remaining).unwrap();
-            count = next;
-            timed_out = timeout.timed_out();
-        }
-        drop(count);
-        let result = worker.join().unwrap();
-        assert!(
-            !timed_out,
-            "the clock was not notified when the work count reached {expected}"
-        );
-        result
-    }
-
-    #[test]
-    fn the_first_and_last_work_wake_the_clock() {
-        let (engine, _) = engine_with_manual_ticks().unwrap();
-        let clock = &engine.0.clock;
-        let worker = engine.clone();
-        let work = expect_wake(clock, 1, move || worker.working());
-        expect_wake(clock, 0, move || drop(work));
-    }
-
-    #[test]
-    fn the_ticker_stops_with_the_last_work() {
-        let engine = engine().unwrap();
-        let advance = || {
-            let start = Instant::now();
-            let tick = engine.now();
-            while engine.now() == tick {
-                assert!(start.elapsed() < LOOP_WAIT, "the ticker did not advance");
-                thread::park_timeout(Duration::from_millis(1));
+        let mut first = Some(first);
+        let mut second = Some(second);
+        let mut ticks = 0;
+        run(starts, Duration::ZERO, || {
+            ticks += 1;
+            match ticks {
+                3 => drop(first.take()),
+                5 => drop(second.take()),
+                1 | 2 | 4 => {}
+                _ => panic!("the clock ticked after the last work ended"),
             }
-        };
+        });
+        assert_eq!(ticks, 5);
+    }
+
+    #[test]
+    fn overlapping_work_is_one_start() {
+        let (engine, starts) = with_starts().unwrap();
         let first = engine.working();
         let second = engine.working();
-        advance();
+        let work = starts.recv_timeout(Duration::ZERO).unwrap();
+        assert!(matches!(
+            starts.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        ));
         drop(first);
-        advance();
+        assert_eq!(
+            work.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
         drop(second);
-        assert_eq!(engine.work_count(), 0);
+        assert_eq!(
+            work.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Disconnected)
+        );
+
+        let _next = engine.working();
+        let work = starts.recv_timeout(Duration::ZERO).unwrap();
+        drop(engine);
+        assert!(matches!(
+            starts.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert_eq!(
+            work.recv_timeout(Duration::ZERO),
+            Err(RecvTimeoutError::Timeout)
+        );
     }
 }

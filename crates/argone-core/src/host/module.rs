@@ -268,12 +268,19 @@ mod tests {
 
     #[test]
     fn an_unread_answer_needs_no_ticks() {
-        let (engine, _) = engine_with_manual_ticks().unwrap();
+        use crate::host::engine::{loop_wait::LOOP_WAIT, with_starts};
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let (engine, starts) = with_starts().unwrap();
+        let (resume, loading) = channel();
         let limits = Limits::default();
         let module = start(
             &engine,
             limits,
-            |engine| Component::from_binary(engine, &wat::parse_str("(component)").unwrap()),
+            move |engine| {
+                loading.recv_timeout(Duration::from_secs(60)).unwrap();
+                Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
+            },
             |_| Ok(()),
             |_| {},
         )
@@ -282,7 +289,12 @@ mod tests {
             Permits::new(limits).take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
         );
-        engine.wait_until_idle();
+        let work = starts.recv_timeout(LOOP_WAIT).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            work.recv_timeout(LOOP_WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
         assert_eq!(answer.now_or_never(), Some(Ok(42)));
     }
 }
