@@ -1,6 +1,6 @@
 # Argone: design
 
-Date: 2026-12-22. Updated: 2026-12-23. Status: approved.
+Date: 2026-12-22. Updated: 2026-12-24. Status: approved.
 
 This document describes Argone as the MVP will be, in the present tense. The ticked items of the
 [roadmap](../../ROADMAP.md) say what exists today.
@@ -20,7 +20,7 @@ application on the same core. The first release ships only the code IDE describe
 
 ## Goals (first release, "MVP")
 
-1. **Editor:** tabs, splits, project tree, find and replace, multiple cursors and column selection, local
+1. **Editing workspace:** tabs, splits, project tree, find and replace, multiple cursors and column selection, local
    history, Search Everywhere (double Shift).
 2. **Rust:** completion, diagnostics as you type, go to definition, find usages, rename, format, quick fixes,
    inlay hints (types, parameter names, mutability), through rust-analyzer.
@@ -109,7 +109,7 @@ argone-policy            rules and file formats: module registry, settings layer
 argone-abi               the Rust interface between the core and native modules
 native/editor            the editor: text buffer, editing view, multiple cursors, syntax colors, the embedded
                          editor and diff views
-features/<name>          WASM modules: project, search, lang-rust, run, terminal, git, debug, history, themes
+features/<name>          WASM modules: project, search, lang-rust, run, terminal, git, debug, files, themes
 sdk/argone-plugin        Rust SDK for WASM modules, plugins included
 wit/                     the interfaces every WASM module uses, plugins included: a core package, and one
                          package for each contract between modules
@@ -119,7 +119,8 @@ wit/                     the interfaces every WASM module uses, plugins included
 code that reads files from outside, and decides what a module may do, is tested without a window or a WASM
 runtime.
 
-With no WASM module enabled, Argone is a basic notepad.
+With no WASM module enabled, Argone is a basic notepad. You can edit a buffer in memory.
+Open, Save and local history belong to the [files module](#files-and-views).
 
 The core knows nothing about text or code. The editor is one module that fills the main area; a workbench can
 leave it out or put another module's view there. Menus, toolbar buttons and tool windows come only from
@@ -131,7 +132,7 @@ and a module that needs them says so.
 | | Native module | WASM module (Argone's or a plugin) |
 |---|---|---|
 | Who writes it | Argone only, built into the program | Argone or anyone |
-| Trust | Full | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
+| Trust | Built in, subject to the [access rules](#access-rules) | Sandboxed; capabilities declared in its manifest and granted by the user, or by Argone's signature; programs are always approved by the user |
 | Update | With Argone itself | On its own, any time |
 | Draws | With artic | Fills the core's shared views; the core draws |
 
@@ -141,28 +142,30 @@ Rules, each checked in CI once the part it covers is built:
   exists. Without Git, the editor shows no change markers and nothing else differs.
 - The types of a contract between modules live in a `wit/` package of their own, owned by the module that
   provides the contract. The editor's contract is the first. The `wit/` core package holds what the core provides:
-  window slots, commands, settings and host services. The core passes contract calls on and checks their
-  grants without knowing the contract's types; #29 proves this with a prototype. In version 0.x a plugin
+  window slots, commands, settings, host services and the [lifecycle hook](#lifecycle-hook).
+  The core passes contract calls on and checks their grants without knowing the contract's types;
+  #29 proves this with a prototype. In version 0.x a plugin
   cannot define a new contract: the services it provides and the events it publishes are ones an existing
   contract defines. Its commands are its own and need no contract, because the core package defines what a
   command is.
 - The core checks every message between modules against the [access rules](#access-rules).
 - Modules fill named UI slots, an idea borrowed from microfrontends. The core provides the main area view, tool
-  window, popup, status bar, menu, toolbar, settings page and Search Everywhere provider. The editor's contract
-  provides the editor tab, gutter, inlay and diagnostics. The core draws every popup; the editor's
+  window, popup, status bar, menu, toolbar, settings page and Search Everywhere provider. Any module can
+  fill a tab in the shell. A tab has a title, a changed mark and a close button. The editor's contract
+  provides the gutter, inlay and diagnostics. The core draws every popup; the editor's
   contract lets a module place one at a position in the text. A module that needs editable text (a commit
   message, merge panes) asks for an embedded editor.
+- The core shows tab titles and unsaved item names on one line, with control, line-break and
+  text-direction characters replaced.
 - The IDE builds and its tests pass with each WASM module absent.
 
 A module is **enabled** when the workbench turns it on. A module that is not enabled never runs: a WASM module is
 not loaded, and the editor, which is part of the program, is not started. When the workbench turns off a module
-that is running, the core stops it. Before any change to the workbench that would close open documents, the core
-saves the files among them. It then asks you about each document that was never saved, a commit message
-included, and about each file it could not save. You can cancel, and then the workbench stays as it was. An enabled
-WASM module starts on first use, and from then on it is **running**. Until then the core draws its menus, toolbar
-buttons and tool window buttons from its manifest. First use is opening one of its views, running one of its
-commands, calling one of its services, or an event it subscribes to. A module receives only the events its
-manifest lists, so local history starts at the first save without being opened.
+that is running, the core stops it after the [lifecycle hook](#lifecycle-hook). An enabled
+WASM module starts on first use, and from then on it is **running**. Until then the shell (#23) draws
+its menus, toolbar buttons and tool window buttons from its manifest. First use is opening one of its
+views, running one of its commands, calling one of its services, or an event it subscribes to.
+A module receives only the events its manifest lists.
 
 A service has a provider when an enabled module's manifest declares it, unless that module failed to start
 or the core stopped it. The module does not need to be running: the first call starts it and waits. A module
@@ -178,6 +181,8 @@ they earn their place. Shared-memory threads are not available, so a module cann
 core. Every WASM call runs off the UI thread with time and memory limits; a module that fails or overruns is
 stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
 
+### Host services and manifests
+
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
 terminals (PTY), network, private storage for each module, and read-only access to toolchain and
 dependency sources (a separate read grant over roots the core chooses: registry sources, Git checkouts and
@@ -189,18 +194,50 @@ work stays native.
 A plugin is one WASM file that carries its manifest in a custom section, so the file alone is enough to
 install it. The manifest holds the id, name, version, interface version and the capabilities the plugin
 asks for. It also declares what the plugin adds: its services, commands and events, each with the
-capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, its
-settings, and its themes. A theme is data, so using one starts no module. Every text the core draws
-from a manifest follows the rules of a workbench's name or description: a name or label is one line of
-at most 60 characters, a description is plain text of at most 200, and neither has a control, line-break or
-text-direction character. A manifest also has a maximum size and number of items. A file outside these
-limits is refused. #29 sets those two maximums and the remaining details, with the start costs
-measured in M0. A file with no
+capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, the file
+types its views open, its settings, and its themes. A theme is data, so using one starts no module.
+Every text the core draws from a manifest follows the rules of a workbench's name or description:
+a name or label is one line of at most 60 characters, a description is plain text of at most 200,
+and neither has a control, line-break or text-direction character. A manifest also has a maximum
+size and number of items. A file outside these limits is refused. #29 sets those two maximums and the
+remaining details, with the start costs measured in M0. A file with no
 manifest section, more than one, or one that does not parse is refused. A publisher signature is optional.
 It is one custom section, the last in the file, and covers the exact bytes of everything before it; a
 second one, or one that is not last, or one that does not verify, refuses the install. A plugin is
 distributed as an OCI artifact and referenced by name and version or digest. The MVP installs the same WASM
 file from disk; installing from and publishing to a registry comes in M9.
+
+### Files and views
+
+The `files` module directs opening, saving, autosave and local history. It keeps versions
+from the first save, even if you never open the history view.
+
+Any view can implement the document view service in the `files` contract. The view opens content,
+reports changes and supplies the current content for saving. The core's file service transfers
+content directly between the file and the view under the [access rules](#access-rules). It saves
+atomically and preserves file permissions. A failed save leaves the document marked as changed.
+
+The `files` module proposes a view by file type. With a spreadsheet plugin, for example, you can edit
+a cell, save a version and switch workbenches without starting the text editor. How to rank
+matching views is open.
+
+### Lifecycle hook
+
+Argone asks each running module in the affected window what unsaved work it holds and never stops
+a module just for waiting on disk or the network. Closing one tab asks only its module.
+
+Before a workbench change closes open documents, Argone saves the files it can. It then asks you
+about each document that was never saved, a commit message included, and about each file it could
+not save.
+
+When Argone itself closes a tab or window, quits, switches or updates a workbench, or turns off
+or replaces a running module, it never discards unsaved work without showing you what is at risk
+and letting you choose. You can wait, cancel or continue. Cancel keeps the window, tabs and
+workbench in place.
+
+You can still lose unsaved work if a module crashes or Argone stops it for computing without pause
+(Argone names the module in either case), or if the operating system ends Argone.
+C1.22 defines the hook on Linux, macOS and Windows.
 
 ## Workbenches
 
@@ -269,8 +306,13 @@ module view, and no module can cover or restyle them. Permission and program app
 unknown; trust and import prompts name the project or the workbench. Only direct user
 input answers a prompt. No module can invoke a command that changes trust, grants, approvals or installed
 modules. A plugin's view in the main area shows the plugin's name in a frame the core draws.
+Only the core opens the file dialog. The same prompt rules apply. It names any requesting module,
+the proposed view and their publishers, says when a publisher is unknown and lets you change the
+view before confirming. See [Access rules](#access-rules).
 
-**Project trust.** A project is opened untrusted until the user says otherwise. Trust and grants belong to
+### Project trust and settings
+
+**Project trust.** A project is opened untrusted until the user says otherwise. Trust and project grants belong to
 the folder's path and its filesystem identity (device, file number and creation time; where the system gives no creation time, Argone asks again each time
 it opens the project), so a folder deleted and recreated, or swapped for another,
 asks again. A project you create in
@@ -289,6 +331,8 @@ services, so a module cannot skip it.
 such as indentation. Trusted or not, it can never set trust, grant a capability, approve a program, install a
 module, or set a program, its arguments, its environment or a network host. Program flags for one project go in
 your run configurations, which Argone keeps outside the project.
+
+### Module identity and capabilities
 
 **Module identity.** Argone's own WASM modules are signed. The editor is part of the program, which has its own
 signature or attestation. The ids of all of them are reserved.
@@ -323,13 +367,30 @@ a trusted key.
 These rules say what a module may do, on its own and through another module, and what it may see. The core applies
 them to every module.
 
+The core owns document paths. A document handle identifies one open document in one window.
+It is separate from the caller chain handle on a request.
+
+- No module gets access beyond its grants or built-in rights.
+- A request has only the access that every module in its chain shares, with a module's
+  [own storage and settings](#requests-and-caller-chains) checked against that module alone.
+- Picking a file outside the project gives only `files` and the view you choose access to that one
+  file without revealing its path. The grant applies only in this window until you close the
+  document or withdraw access. If you choose Argone's editor, it can read and write. A plugin view can only
+  read until you separately approve writing, shown as **full access**.
+- No file grant, pick or document handle reaches Argone's stores or their current files, even through links.
+- Every check made after a withdrawal sees it, each window ends what relied on it as soon as it
+  sees the change, and the [lifecycle hook](#lifecycle-hook) never delays either.
+
 **Access.** A plugin has the access you granted it. Argone's WASM modules have what their manifest declares, by
-their signature. The core and the editor are part of the program and pass every access check. Starting a process
-also needs an approved program and a trusted project, whoever asks; only a clone that you start needs no trusted
-project ("Project trust").
+their signature. The core and the editor are part of the program and pass module grant checks.
+The editor still needs to be the chosen view for an outside pick, and the file service excludes
+Argone's stores for everyone. Starting a process also needs an approved program and a trusted
+project, whoever asks. Only a clone that you start needs no trusted project ("Project trust").
+
+#### Requests and caller chains
 
 **Who is asking.** A service call, a command, an event subscription and an event publication are requests. Each
-carries a handle that the core issued to the module making it. The handle stands for a chain the core has
+carries a caller chain handle that the core issued to the module making it. The handle stands for a chain the core has
 verified: the module that began the work, and every module it has passed through since. The core refuses a request
 without a handle, or with one it issued to another module. A chain begins in one of four ways:
 
@@ -337,14 +398,14 @@ without a handle, or with one it issued to another module. A chain begins in one
   server. It asks the core for a handle of its own, and the chain begins with that module. An event subscription
   listed in its manifest is such work too: the core makes it for the module, running or not, in a chain of that
   module alone.
-- The core asks a module for something itself, such as results for Search Everywhere or the content of a view.
-  The chain begins with the module it asks.
+- The core asks a module for something itself, such as results for Search Everywhere, the content of
+  a view or a [lifecycle reply](#lifecycle-hook). The chain begins with the module it asks.
 - You use a module's view. The chain begins with that module.
 - You run a command, from a menu, a shortcut or a list. A shortcut set by you, the workbench or the default
-  keymap counts as contributed by the core. When the core or the command's own module contributed the
+  keymap counts as contributed by the core. When only the core or the command's own module contributed the
   item and no other module supplies arguments, the core runs the command without checking a caller, and the chain
-  of whatever the command does next begins with the command's module. Otherwise the module that contributed the
-  item, or supplied the arguments, is the caller and is checked.
+  of whatever the command does next begins with the command's module. Otherwise the chain includes every
+  module that contributed the item and every module that supplied arguments.
 
 Work a module does for a request, now or later, passes on the handle it received; the SDK does this by default. The
 core cannot tell when a module presents a caller's work as its own, so a module you trust with a grant could use
@@ -359,23 +420,29 @@ against that module alone, because no other module can hold a grant for them. Th
 what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own
 choice: the core cannot tell when a module repeats what it has read.
 
+#### Events and content
+
 **Events.** A module publishes only the events its own manifest declares. The core marks each one with the id of
 the module that published it, so a subscriber always sees whose event it received. The core checks an event's
 declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
 on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
-gains access it lacks. The editor announces that a document was opened, changed, saved or closed as its own
-work, because the request behind it was checked when it was made. That chain begins with the editor, and each
-subscriber is still checked against the owner of the document's content.
+gains access it lacks. The [files module](#files-and-views) announces that a document was opened,
+changed, saved or closed as its own work, because the request behind it was checked when it was made.
+That chain begins with `files`. Its change event carries no text. The editor publishes text edits
+separately. Neither kind of event carries a path. Before starting or notifying a subscriber, the
+core checks it against the document owner even when the event carries no content. A missing
+owner or missing read access prevents delivery.
 
-**Content.** Content is what a file or a document holds, whole or in part. Every piece of content in a message has
-an owner that the core records: a file, or the module that created the document. A message is a request, its
-answer, an event or one item of a stream. A new document that you open in the editor belongs to the editor
-until it is saved. One that a module creates, such as a commit message, belongs to that module until
-it is saved. Content written
-to a file belongs to that file from then on, and an earlier version of a file counts as that file. Each contract
-and host service says which parts of its messages are content, and each of those names its file or document in a
-part the core defines and reads. The core checks every module involved, the sender, the receiver and each module
-in the chain, against the owner:
+**Content.** Content includes a file's path and what a file or a document holds, whole or in part.
+Every piece of content in a message has an owner that the core records: a file, or the module that
+created the document. A message is a request, its answer, an event or one item of a stream.
+A new document that you open in the editor belongs to the editor as a private draft. One that a module
+creates, such as a commit message, belongs to that module. Once the core checks the destination
+you picked and the required grants, the file becomes the owner before `files` directs the first save.
+Content written to a file belongs to that file from then on, and an earlier version of a file counts
+as that file. Each contract and host service says which parts of its messages are content, and each of
+those names its file or document in a part the core defines and reads. The core checks every module
+involved, the sender, the receiver and each module in the chain, against the owner:
 
 - For a file, each needs a grant that covers it: the read grant to receive content or pass it on, the write grant
   to change it. The project's file grants do not cover a file outside the project. Project search returns a module
@@ -384,12 +451,19 @@ in the chain, against the owner:
 
 The core refuses the message when any module fails this check, or when content names no owner.
 
+#### Withdrawal and removal
+
 **Withdrawing access.** You can withdraw trust, a grant or an approval, or remove a plugin, and every window
-applies it. Before each check that relies on one of these, a window looks whether the store has changed and
+applies it. A [lifecycle request](#lifecycle-hook) gives no extra access and never delays withdrawal.
+Before each check that relies on a stored decision, a window looks whether the store has changed and
 rereads it if so; when it cannot read the store, it refuses. So every check made after the store is replaced
 sees the withdrawal. Each window also watches these stores, and rereads them at a fixed interval in case the watch
 misses a change. When it sees a withdrawal, it ends what relied on it, anywhere in a chain, without waiting for
-another call: event subscriptions, streams, file watches, terminals and processes. A removed plugin is stopped.
+another call: event subscriptions, streams, file watches, terminals and processes.
+
+**Plugin removal.** No window starts the plugin while removal is pending. Removal uses the
+[lifecycle hook](#lifecycle-hook) in every window using the plugin. Once removed, the plugin
+stops in every window, loses its grants and program approvals and cannot start in any window.
 
 **The test.** A test uses a plugin with no grants. The core refuses its service call, command, event subscription
 and event publication when each requires file read access. It also refuses another module's command requiring that
@@ -397,7 +471,7 @@ grant when you click a menu item the plugin contributed for it. When a module wi
 plugin, the core refuses the plugin's own call to a service that requires that grant.
 
 C1.20 builds the chain and its handles, C1.7 the declarations and the contracts' part of a message, and C1.8 the
-checks, the withdrawal and the test.
+file dialog, document handles, checks, withdrawal and test.
 
 ## Updates
 
@@ -443,6 +517,10 @@ blocked by the artic issues they need, using GitHub's blocked-by links, and unbl
   artic [#558](https://github.com/wolfware-labs/artic/issues/558),
   [#559](https://github.com/wolfware-labs/artic/issues/559) and
   [#560](https://github.com/wolfware-labs/artic/issues/560).
+- **M1** needs the tab strip in [artic #136](https://github.com/wolfware-labs/artic/issues/136)
+  and desktop file dialogs in [artic #172](https://github.com/wolfware-labs/artic/issues/172).
+  The [lifecycle hook](#lifecycle-hook) needs a cancelable close request on all three systems and
+  control of Quit on macOS. Whether Argone can delay or refuse logout or shutdown is open on each system.
 - **Argone-specific drawing goes in Argone:** the code editor and the character grid are Argone elements built
   on artic's element trait and text layout.
 
@@ -478,7 +556,7 @@ that build what it adds; the window parts every screen shares are listed under t
 | # | Milestone | Done when | Waits on artic |
 |---|---|---|---|
 | M0 | Groundwork and proof | CI on three OSes, boundary check, benchmarks; spikes for drawing code with artic, WASM call and copy cost, terminal output throughput, and compiling reused crates to WASM | little |
-| M1 | Core and module system | WASM host, interface 0.x, SDK, signing and updates of WASM modules from a file, permission prompts, project trust enforced, a Linux package; a sample plugin installs from disk and works | interaction, controls, lists, tree, menus, popups, text box |
+| M1 | Core and module system | WASM host, interface 0.x, SDK, signing and updates of WASM modules from a file, permission prompts, project trust enforced, a Linux package; a sample plugin installs from disk and works | interaction, controls, lists, tree, menus, popups, text box, tabs, file dialogs, close requests and Quit |
 | M2 | Editor | open a folder and edit comfortably: tabs, splits, project tree, find, syntax colors, multiple cursors, local history with a diff view | interaction, lists, tabs, tree, split panes |
 | M3 | Workbenches | pick, customize, export, import; themes; project trust prompt | controls |
 | M4 | Rust intelligence | the Rust goals 2 and 3, Search Everywhere, Rust project templates | popups, text box |
