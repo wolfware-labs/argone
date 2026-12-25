@@ -1,13 +1,16 @@
 //! Test calls between modules, cancellation and request allowances.
 
+#[path = "support/loop_wait.rs"]
+mod loop_wait;
 mod support;
 
 use argone_core::host::{Ended, Limits, Module, Permits, RequestError, engine};
 use futures_channel::oneshot;
+use loop_wait::LOOP_WAIT;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
 use wasmtime::component::Component;
 
@@ -98,7 +101,7 @@ fn receiver_survives(exit: Exit) {
     let answer = ping(&caller);
     let resume = entered
         .recv_timeout(WAIT)
-        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.try_recv()));
+        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.recv_timeout(Duration::ZERO)));
     match exit {
         Exit::Cancel => {
             assert_eq!(wait(answer), Ok(42));
@@ -204,7 +207,7 @@ fn call_back(mode: Mode) {
     let a = Arc::new(a);
     caller.set(Arc::downgrade(&a)).unwrap();
     let answer = wait(ping(&a));
-    assert_eq!(answer, Ok(42), "{:?}", reports.try_recv());
+    assert_eq!(answer, Ok(42), "{:?}", reports.recv_timeout(Duration::ZERO));
     assert_eq!(
         returned.recv_timeout(WAIT).unwrap(),
         u32::from(mode == Mode::Sync)
@@ -372,8 +375,8 @@ fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits<u32>) {
     let start = Instant::now();
     while let Err(error) = account.take(0, 0) {
         assert_eq!(error, RequestError::Busy);
-        assert!(start.elapsed() < WAIT);
-        std::thread::yield_now();
+        assert!(start.elapsed() < LOOP_WAIT, "the permit was not released");
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -571,6 +574,18 @@ fn small() -> Permits<u8> {
         bytes_per_peer: 8,
         ..Limits::default()
     })
+}
+
+#[test]
+fn the_total_byte_limit_can_be_smaller_than_the_peer_limit() {
+    let permits = Permits::new(Limits {
+        bytes: 4,
+        bytes_per_peer: 8,
+        ..Limits::default()
+    });
+    assert_eq!(permits.take(0, 5).err(), Some(RequestError::TooLarge));
+    let _full = permits.take(0, 4).unwrap();
+    assert_eq!(permits.take(1, 1).err(), Some(RequestError::Busy));
 }
 
 #[test]

@@ -1,16 +1,20 @@
 //! Test loading, running and stopping a module on its own thread.
 
+#[path = "support/loop_wait.rs"]
+mod loop_wait;
 mod support;
 
 use argone_core::host::{
     Ended, Limits, Module, RequestError, State, TimedEngine, engine, engine_with_manual_ticks,
 };
+use loop_wait::LOOP_WAIT;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
+use std::time::Duration;
 use support::{PING, WAIT, module, ping, start_module, wait};
 use wasmtime::component::{Component, Linker};
 
@@ -328,7 +332,7 @@ fn an_endless_loop_is_stopped() {
     let (bad, reports) = timed(&engine, 2, &spin, |_| Ok(()));
     let (good, _) = timed(&engine, 50, PING, |_| Ok(()));
     let answer = ping(&bad);
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Overran);
+    assert_eq!(reports.recv_timeout(LOOP_WAIT).unwrap(), Ended::Overran);
     assert!(wait(answer).is_err());
     assert_eq!(wait(ping(&good)), Ok(42));
     good.stop();
@@ -339,7 +343,7 @@ fn endless_start_code_is_stopped() {
     let text = "(component (core module $m (func $f (loop br 0)) (start $f))
         (core instance (instantiate $m)))";
     let (_module, reports) = timed(&engine().unwrap(), 2, text, |_| Ok(()));
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Overran);
+    assert_eq!(reports.recv_timeout(LOOP_WAIT).unwrap(), Ended::Overran);
 }
 
 #[test]
@@ -360,13 +364,13 @@ fn waiting_is_not_counted() {
     let answer = ping(&module);
     let resume = waiting
         .recv_timeout(WAIT)
-        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.try_recv()));
+        .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.recv_timeout(Duration::ZERO)));
     for _ in 0..20 {
         tick();
     }
     resume
         .send(())
-        .unwrap_or_else(|_| panic!("{:?}", reports.try_recv()));
+        .unwrap_or_else(|_| panic!("{:?}", reports.recv_timeout(Duration::ZERO)));
     assert_eq!(wait(answer), Ok(42));
     module.stop();
 }
@@ -426,7 +430,12 @@ fn a_long_request_in_short_steps_is_answered() {
             }))
         })
     });
-    assert_eq!(wait(ping(&module)), Ok(42), "{:?}", reports.try_recv());
+    assert_eq!(
+        wait(ping(&module)),
+        Ok(42),
+        "{:?}",
+        reports.recv_timeout(Duration::ZERO)
+    );
     assert_eq!(ticks.load(Ordering::Relaxed), 30);
 }
 
@@ -482,7 +491,7 @@ fn a_loop_that_calls_the_core_is_stopped() {
         })
     });
     let answer = ping(&module);
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Overran);
+    assert_eq!(reports.recv_timeout(LOOP_WAIT).unwrap(), Ended::Overran);
     assert_eq!(calls.load(Ordering::Relaxed), 20);
     assert!(wait(answer).is_err());
 }
@@ -519,6 +528,6 @@ fn stop_interrupts_a_loop() {
     let answer = ping(&module);
     started.recv_timeout(WAIT).unwrap();
     module.stop();
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+    assert_eq!(reports.recv_timeout(LOOP_WAIT).unwrap(), Ended::Stopped);
     assert!(wait(answer).is_err());
 }

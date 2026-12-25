@@ -235,7 +235,16 @@ mod tests {
     use crate::host::{Permits, engine_with_manual_ticks};
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    #[test]
+    fn error_text_keeps_whole_characters_up_to_the_byte_limit() {
+        let prefix = "x".repeat(1022);
+        let exact = format!("{prefix}é");
+        assert_eq!(plain(&wasmtime::Error::msg(format!("{exact}!"))), exact);
+        let short = "x".repeat(1023);
+        assert_eq!(plain(&wasmtime::Error::msg(format!("{short}é"))), short);
+    }
 
     #[test]
     fn a_stop_prevents_delivery_even_with_the_queue_open() {
@@ -297,11 +306,7 @@ mod tests {
             Permits::new(limits).take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
         );
-        let start = Instant::now();
-        while engine.work_count() != 0 {
-            assert!(start.elapsed() < Duration::from_secs(60));
-            thread::yield_now();
-        }
+        engine.wait_until_idle();
         assert_eq!(answer.now_or_never(), Some(Ok(42)));
     }
 }

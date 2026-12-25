@@ -204,9 +204,79 @@ impl Watch {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/loop_wait.rs"]
+mod loop_wait;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use loop_wait::LOOP_WAIT;
     use std::time::Instant;
+
+    impl TimedEngine {
+        pub(in crate::host) fn wait_until_idle(&self) {
+            let clock = &self.0.clock;
+            let count = clock.work.lock().unwrap();
+            let (count, _) = clock
+                .wake
+                .wait_timeout_while(count, LOOP_WAIT, |n| *n != Some(0))
+                .unwrap();
+            assert_eq!(*count, Some(0), "the engine still has work");
+        }
+    }
+
+    #[test]
+    fn only_active_work_advances_the_clock() {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let clock = &engine.0.clock;
+        let tick = || drop(clock.wait_for_tick(clock.work.lock().unwrap()));
+        tick();
+        assert_eq!(engine.now(), 0);
+        let _work = engine.working();
+        tick();
+        assert_eq!(engine.now(), 1);
+    }
+
+    #[test]
+    fn the_last_engine_joins_the_ticker() {
+        let engine = engine().unwrap();
+        let clock = Arc::downgrade(&engine.0.clock);
+        drop(engine);
+        assert!(clock.upgrade().is_none());
+    }
+
+    fn expect_wake<T: Send + 'static>(
+        clock: &Clock,
+        expected: usize,
+        change: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let mut count = clock.work.lock().unwrap();
+        let worker = thread::spawn(change);
+        let start = Instant::now();
+        let mut timed_out = false;
+        while *count != Some(expected) && !timed_out {
+            let remaining = LOOP_WAIT.saturating_sub(start.elapsed());
+            let (next, timeout) = clock.wake.wait_timeout(count, remaining).unwrap();
+            count = next;
+            timed_out = timeout.timed_out();
+        }
+        drop(count);
+        let result = worker.join().unwrap();
+        assert!(
+            !timed_out,
+            "the clock was not notified when the work count reached {expected}"
+        );
+        result
+    }
+
+    #[test]
+    fn the_first_and_last_work_wake_the_clock() {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let clock = &engine.0.clock;
+        let worker = engine.clone();
+        let work = expect_wake(clock, 1, move || worker.working());
+        expect_wake(clock, 0, move || drop(work));
+    }
 
     #[test]
     fn the_ticker_stops_with_the_last_work() {
@@ -215,8 +285,8 @@ mod tests {
             let start = Instant::now();
             let tick = engine.now();
             while engine.now() == tick {
-                assert!(start.elapsed() < Duration::from_secs(60));
-                thread::yield_now();
+                assert!(start.elapsed() < LOOP_WAIT, "the ticker did not advance");
+                thread::park_timeout(Duration::from_millis(1));
             }
         };
         let first = engine.working();
