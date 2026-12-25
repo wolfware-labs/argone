@@ -70,6 +70,28 @@ cost per operation.
 Call `sample.write_record(output, name)` on the sample from `snapshot()`
 to write a memory record. The name follows the same rules as `measure`.
 
+For event latency, include the [latency writer](../tools/bench/latency.rs)
+and call `latency::write_record(output, name, id, start, end)` once per
+event. Use two `Duration` values from the same clock origin. Start an
+input event's clock when the event was due so a delay before delivery
+counts. End it when the frame showing its effect is submitted.
+
+Give each part of an event its own name and reuse the event's ID. If
+only the duration is known, use zero for the start and the duration
+for the end. If only some events have a reading, such as GPU time,
+number those readings separately from 1.
+
+For throughput, include the [throughput writer](../tools/bench/throughput.rs)
+and call `throughput::write_record(output, name, bytes, elapsed)` once
+per round. Use a positive byte count and a nonzero `Duration`. Both
+writers use the same name rules as `measure` and write tab-separated
+fields with times in nanoseconds.
+
+| First three fields | Remaining fields, in order |
+|---|---|
+| `v1`, `latency`, name | Event ID, start, end |
+| `v1`, `throughput`, name | Bytes, elapsed time |
+
 ## Module manifests
 
 ```sh
@@ -154,8 +176,19 @@ generated `.results.md` tables.
 Use a POSIX shell or PowerShell 7 to capture UTF-8 output. Windows
 PowerShell 5.1 redirects to UTF-16. Discard trial output. Start a new
 file and append the full sequence four times from the same build.
-Keep the operation counts fixed. The first record for each kind and
-name is the first round. The other three give the warm median.
+Keep timing operation counts and throughput byte counts fixed. The
+tables show the first round separately and the median of the next
+three warm rounds. Throughput uses MB/s, with 1 MB equal to 1,000,000
+bytes.
+
+For each latency name, start IDs at 1 and increase by one per event.
+The next 1 starts a new round. Check that every expected event arrived
+before writing records. A missing last event leaves no gap in the IDs.
+Rounds can have different counts. The table gives the count, median,
+95th percentile and longest time. For an even count, average the two
+middle times and round down to whole nanoseconds. For the 95th
+percentile, sort shortest first and round 95% of the count up to get
+the rank, starting at 1. Each warm column has its own median.
 
 Generate the tables from the repository root, as in the
 [WebAssembly experiment](spikes/C0.6.md).
