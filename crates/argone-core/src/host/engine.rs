@@ -154,10 +154,6 @@ impl Watch {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/loop_wait.rs"]
-pub(super) mod loop_wait;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
