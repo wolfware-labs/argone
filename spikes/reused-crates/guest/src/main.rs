@@ -1,0 +1,87 @@
+//! Runs one reused crate's entry point, chosen by the first argument.
+
+use std::fmt::Debug;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ide_core::NullSink;
+use ide_jsonrpc::{Handler, Peer, framing};
+use ide_search::SearchQuery;
+use ide_vcs::Repo;
+use ide_vfs::Watcher;
+use serde_json::{Value, json};
+
+struct Quiet;
+
+impl Handler for Quiet {
+    fn on_notification(&self, _: &str, _: Value) {}
+
+    fn on_request(&self, _: &str, _: Value) -> Result<Value, (i64, String)> {
+        Ok(Value::Null)
+    }
+}
+
+fn main() {
+    let root = Path::new("/project");
+    match std::env::args().nth(1).as_deref() {
+        Some("match-text") => show(ide_search::match_ranges("a needle", &query())),
+        Some("search-files") => show(
+            ide_search::search(root, &query(), &|_| None, &Default::default(), &|_| {})
+                .map(|summary| summary.matches),
+        ),
+        Some("walk-folder") => {
+            let files = AtomicUsize::new(0);
+            ide_vfs::walk_files(root, &[], |_| {
+                files.fetch_add(1, Ordering::Relaxed);
+            });
+            println!("{} files", files.into_inner());
+        }
+        Some("read-file") => show(ide_vfs::load_text(&root.join("a.txt")).map(|_| "read")),
+        Some("watch-files") => show(
+            Watcher::start(root, vec![], Arc::new(NullSink), Box::new(|_| {})).map(|_| "watching"),
+        ),
+        Some("frame-message") => block_on(async {
+            let mut bytes = Vec::new();
+            framing::write_message(&mut bytes, br#"{"id":1}"#)
+                .await
+                .unwrap();
+            let message = framing::read_message(&mut bytes.as_slice()).await;
+            show(message.map(|body| body.map(|body| String::from_utf8(body).unwrap())));
+        }),
+        Some("connect-server") => block_on(async {
+            let (stream, _server) = tokio::io::duplex(64);
+            let (reader, writer) = tokio::io::split(stream);
+            Peer::connect(reader, writer, Arc::new(Quiet));
+        }),
+        Some("read-head") => show(repo(root).head().map(|(branch, _)| branch)),
+        Some("read-status") => show(repo(root).status().map(|files| files.len())),
+        Some("start-process") => show(Command::new("git").spawn().map(|_| "started")),
+        Some("start-thread") => show(std::thread::Builder::new().spawn(|| ()).map(|_| "started")),
+        case => panic!("unknown case {case:?}"),
+    }
+}
+
+fn show<T: Debug, E: Debug>(result: Result<T, E>) {
+    println!("{result:?}");
+}
+
+fn block_on(work: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(work);
+}
+
+fn repo(root: &Path) -> Repo {
+    Repo::discover(root).unwrap().unwrap()
+}
+
+fn query() -> SearchQuery {
+    serde_json::from_value(json!({
+        "pattern": "needle", "isRegex": false, "caseSensitive": true, "wholeWord": false,
+        "include": [], "exclude": [], "scope": {"kind": "project"}, "maxMatches": 0
+    }))
+    .unwrap()
+}
