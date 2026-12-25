@@ -230,8 +230,12 @@ asks only its module. C1.22 defines this hook on Linux, macOS and Windows.
 
 Each module saves what it can and replies ready or lists its unsaved items. The `files` module
 answers for open files while it runs. Otherwise their views do. Creators answer for private drafts.
+While the hook runs, the core pauses view input and asks again if work changes after a reply.
+After a fixed number of repeat rounds for the whole action, the core names any module still
+changing its work as unresponsive.
 The core proceeds without asking you only when everyone is ready. Otherwise one dialog lists
-each unsaved item once and identifies any unresponsive or crashed module. Only you can answer.
+each unsaved item once and identifies any unresponsive or crashed module. Only you can answer,
+and no late change or reply can reopen your choice to cancel or continue.
 
 You can wait for a slow reply, cancel or continue and risk losing unsaved work. A slow reply alone
 never stops a module. Cancel keeps the window, tabs and workbench in place and tells modules
