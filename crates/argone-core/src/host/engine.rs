@@ -113,6 +113,16 @@ struct Counter {
     seen: u64,
 }
 
+impl Counter {
+    fn observe(&mut self, now: u64) -> u64 {
+        if now != self.last {
+            self.last = now;
+            self.seen += 1;
+        }
+        self.seen
+    }
+}
+
 impl Watch {
     pub fn new(engine: &TimedEngine, limit: u64) -> Self {
         Self {
@@ -131,13 +141,8 @@ impl Watch {
     }
 
     pub fn deadline(&self) -> UpdateDeadline {
-        let mut counter = self.counter.lock().unwrap();
-        let now = self.engine.now();
-        if now != counter.last {
-            counter.last = now;
-            counter.seen += 1;
-        }
-        if counter.seen >= self.limit {
+        let seen = self.counter.lock().unwrap().observe(self.engine.now());
+        if seen >= self.limit {
             self.end.record(Ended::Overran);
         }
         if self.end.is_set() {
@@ -155,6 +160,19 @@ pub(super) mod loop_wait;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_count_rises_once_per_new_tick() {
+        let mut counter = Counter::default();
+        assert_eq!(counter.observe(0), 0);
+        assert_eq!(counter.observe(1), 1);
+        assert_eq!(counter.observe(1), 1);
+        assert_eq!(counter.observe(9), 2);
+
+        counter = Counter { last: 9, seen: 0 };
+        assert_eq!(counter.observe(9), 0);
+        assert_eq!(counter.observe(10), 1);
+    }
 
     #[test]
     fn the_clock_ticks_only_while_there_is_work() {
