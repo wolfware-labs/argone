@@ -1,7 +1,7 @@
 //! Components and helpers shared by host tests and benchmarks.
 
 use argone_core::host::{
-    Ended, Limits, Module, Permit, Permits, Refused, State, TimedEngine, engine, start,
+    Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, engine, start,
 };
 use futures_executor::block_on;
 use std::sync::mpsc::{self, Receiver};
@@ -44,14 +44,14 @@ pub fn start_module(
     (module, reports)
 }
 
-pub fn ping(module: &Module) -> impl Future<Output = Result<u32, Refused>> + Send + 'static {
+pub fn ping(module: &Module) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
     ping_with(module, Permits::new(Limits::default()).take(0, 0).unwrap())
 }
 
 pub fn ping_with(
     module: &Module,
     permit: Permit,
-) -> impl Future<Output = Result<u32, Refused>> + Send + 'static {
+) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
     module.request(
         permit,
         Box::new(|accessor, instance| {

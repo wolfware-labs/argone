@@ -1,7 +1,7 @@
 //! Load a component, deliver requests and report how the module ended.
 
 use super::engine::Watch;
-use super::{Limits, Permit, Refused, State, TimedEngine};
+use super::{Limits, Permit, RequestError, State, TimedEngine};
 use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
 use futures_util::StreamExt;
@@ -26,7 +26,7 @@ pub enum Ended {
 }
 
 /// A pending reply. Dropping it ends the wait but does not cancel the work.
-pub type Answer<T> = BoxFuture<'static, Result<T, Refused>>;
+pub type Answer<T> = BoxFuture<'static, Result<T, RequestError>>;
 
 /// Work on the receiver that returns an answer and its size in bytes.
 /// An `Err`, including a missing export, stops the receiver for every caller.
@@ -37,7 +37,7 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
-type Reply<T> = oneshot::Sender<Result<(T, Permit), Refused>>;
+type Reply<T> = oneshot::Sender<Result<(T, Permit), RequestError>>;
 
 struct Queued<T>(Option<Reply<T>>);
 
@@ -50,7 +50,7 @@ impl<T> Queued<T> {
 impl<T> Drop for Queued<T> {
     fn drop(&mut self) {
         if let Some(send) = self.0.take() {
-            let _ = send.send(Err(Refused::Unavailable));
+            let _ = send.send(Err(RequestError::Unavailable));
         }
     }
 }
@@ -90,7 +90,7 @@ impl Module {
         });
         let _ = self.queue.unbounded_send(delivery);
         Box::pin(async move {
-            let (answer, _) = receive.await.map_err(|_| Refused::Interrupted)??;
+            let (answer, _) = receive.await.map_err(|_| RequestError::Interrupted)??;
             Ok(answer)
         })
     }

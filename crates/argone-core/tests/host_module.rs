@@ -3,7 +3,7 @@
 mod support;
 
 use argone_core::host::{
-    Ended, Limits, Module, Refused, State, TimedEngine, engine, engine_with_manual_ticks,
+    Ended, Limits, Module, RequestError, State, TimedEngine, engine, engine_with_manual_ticks,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -81,7 +81,7 @@ fn a_bad_file_fails_and_releases_waiting_calls() {
         let answer = ping(&module);
         resume.send(()).unwrap();
         assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
-        assert_eq!(wait(answer), Err(Refused::Unavailable));
+        assert_eq!(wait(answer), Err(RequestError::Unavailable));
     }
 }
 

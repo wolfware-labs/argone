@@ -1,11 +1,49 @@
+//! Test calls between modules, cancellation and request allowances.
+
 mod support;
 
-use argone_core::host::{Ended, Limits, Module, Permits, Refused};
+use argone_core::host::{Ended, Limits, Module, Permits, RequestError};
 use futures_channel::oneshot;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use support::{ASYNC, PING, WAIT, module, ping, ping_with, wait};
+
+#[test]
+fn request_errors_say_what_happened() {
+    for (error, message) in [
+        (
+            RequestError::Busy,
+            "the request could not start because there was no room",
+        ),
+        (RequestError::TooLarge, "the request was too large to start"),
+        (
+            RequestError::Unavailable,
+            "the receiver was unavailable and never started the request",
+        ),
+        (
+            RequestError::Interrupted,
+            "the receiver stopped after starting the request and may have made changes",
+        ),
+        (
+            RequestError::AnswerDropped,
+            "the receiver answered, but the answer did not fit",
+        ),
+    ] {
+        assert_eq!(error.to_string(), message);
+    }
+
+    fn propagate(result: Result<(), RequestError>) -> wasmtime::Result<()> {
+        result?;
+        Ok(())
+    }
+
+    let error = propagate(Err(RequestError::Interrupted)).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<RequestError>(),
+        Some(&RequestError::Interrupted)
+    );
+}
 
 enum Exit {
     Cancel,
@@ -67,12 +105,12 @@ fn receiver_survives(exit: Exit) {
         }
         Exit::Trap => {
             assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
-            assert_eq!(wait(answer), Err(Refused::Interrupted));
+            assert_eq!(wait(answer), Err(RequestError::Interrupted));
         }
         Exit::Stop => {
             caller.stop();
             assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
-            assert_eq!(wait(answer), Err(Refused::Interrupted));
+            assert_eq!(wait(answer), Err(RequestError::Interrupted));
         }
     }
     resume.send(()).unwrap();
@@ -231,7 +269,7 @@ fn canceled_requests_count_until_they_finish() {
             Box::new(|_, _| Box::pin(pending())),
         ));
     }
-    assert_eq!(permits.take(0, 0).err(), Some(Refused::Busy));
+    assert_eq!(permits.take(0, 0).err(), Some(RequestError::Busy));
     silent.stop();
 }
 
@@ -247,7 +285,7 @@ fn a_silent_receiver_blocks_only_itself() {
         permits.take(0, 0).unwrap(),
         Box::new(|_, _| Box::pin(pending())),
     );
-    assert_eq!(permits.take(0, 0).err(), Some(Refused::Busy));
+    assert_eq!(permits.take(0, 0).err(), Some(RequestError::Busy));
     assert_eq!(wait(ping_with(&other, permits.take(1, 0).unwrap())), Ok(42));
     silent.stop();
     assert!(wait(blocked).is_err());
@@ -258,7 +296,7 @@ fn a_silent_receiver_blocks_only_itself() {
 fn all_receivers_share_one_total() {
     let permits = Permits::new(Limits::default());
     let held: Vec<_> = (0..256).map(|n| permits.take(n / 64, 0).unwrap()).collect();
-    assert_eq!(permits.take(4, 0).err(), Some(Refused::Busy));
+    assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
     drop(held);
     assert!(permits.take(4, 0).is_ok());
 }
@@ -276,11 +314,11 @@ fn large_requests_are_limited_by_bytes() {
     let permits = small();
     let mut first = permits.take(0, 4).unwrap();
     let _second = permits.take(0, 4).unwrap();
-    assert_eq!(permits.take(0, 4).err(), Some(Refused::Busy));
-    assert_eq!(permits.take(0, 9).err(), Some(Refused::TooLarge));
+    assert_eq!(permits.take(0, 4).err(), Some(RequestError::Busy));
+    assert_eq!(permits.take(0, 9).err(), Some(RequestError::TooLarge));
     let _other = permits.take(1, 4).unwrap();
-    assert_eq!(permits.take(2, 1).err(), Some(Refused::Busy));
-    assert_eq!(first.grow(usize::MAX), Err(Refused::AnswerDropped));
+    assert_eq!(permits.take(2, 1).err(), Some(RequestError::Busy));
+    assert_eq!(first.grow(usize::MAX), Err(RequestError::AnswerDropped));
     drop(first);
     assert!(permits.take(0, 4).is_ok());
 }
@@ -302,12 +340,12 @@ fn an_answer_is_charged_to_its_caller() {
             }),
         )
     };
-    assert_eq!(wait(request(5)), Err(Refused::AnswerDropped));
+    assert_eq!(wait(request(5)), Err(RequestError::AnswerDropped));
     assert_eq!(ran.try_iter().count(), 1);
     let unread = request(4);
     ran.recv_timeout(WAIT).unwrap();
     assert_eq!(wait(ping(&receiver)), Ok(42));
-    assert_eq!(permits.take(0, 1).err(), Some(Refused::Busy));
+    assert_eq!(permits.take(0, 1).err(), Some(RequestError::Busy));
     drop(unread);
     assert!(permits.take(0, 8).is_ok());
     receiver.stop();
@@ -345,8 +383,8 @@ fn errors_tell_whether_the_work_started() {
         } else {
             assert_eq!(end, Ended::Stopped);
         }
-        assert_eq!(wait(running), Err(Refused::Interrupted));
-        assert_eq!(wait(queued), Err(Refused::Unavailable));
+        assert_eq!(wait(running), Err(RequestError::Interrupted));
+        assert_eq!(wait(queued), Err(RequestError::Unavailable));
         assert!(permits.take(0, 8).is_ok());
     }
 }
@@ -365,7 +403,7 @@ fn permits_come_back() {
     let (bad, reports) = module(&PING.replace("i32.const 42", "unreachable"), |_| Ok(()));
     let lost = ping_with(&bad, permits.take(0, 8).unwrap());
     assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
-    assert_eq!(wait(lost), Err(Refused::Interrupted));
+    assert_eq!(wait(lost), Err(RequestError::Interrupted));
     assert!(permits.take(0, 8).is_ok());
 
     let (silent, reports) = module(PING, |_| Ok(()));
