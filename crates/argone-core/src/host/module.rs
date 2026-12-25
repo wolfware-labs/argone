@@ -111,9 +111,7 @@ impl Module {
     }
 
     /// Stop this module even during a computation. Dropping it does the same.
-    pub fn stop(self) {
-        drop(self);
-    }
+    pub fn stop(self) {}
 }
 
 impl Drop for Module {

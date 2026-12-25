@@ -1,7 +1,7 @@
 //! Track computing time and interrupt modules on a shared clock.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wasmtime::{Config, Result, UpdateDeadline};
@@ -75,17 +75,24 @@ impl Clock {
             if work.is_none() {
                 return;
             }
-            let (next, timeout) = self
-                .wake
-                .wait_timeout_while(work, Duration::from_millis(100), |n| {
-                    n.is_some_and(|n| n > 0)
-                })
-                .unwrap();
-            work = next;
-            if timeout.timed_out() && work.is_some_and(|n| n > 0) {
-                self.tick();
-            }
+            work = self.wait_for_tick(work);
         }
+    }
+
+    fn wait_for_tick<'a>(
+        &self,
+        work: MutexGuard<'a, Option<usize>>,
+    ) -> MutexGuard<'a, Option<usize>> {
+        let (work, timeout) = self
+            .wake
+            .wait_timeout_while(work, Duration::from_millis(100), |n| {
+                n.is_some_and(|n| n > 0)
+            })
+            .unwrap();
+        if timeout.timed_out() {
+            self.tick();
+        }
+        work
     }
 
     fn tick(&self) {
