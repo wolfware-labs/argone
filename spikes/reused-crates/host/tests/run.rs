@@ -131,6 +131,31 @@ fn file_search_misses_the_match() {
 }
 
 #[test]
+fn filtered_search_misses_the_match() {
+    prints("search-filtered", "Ok(0)");
+}
+
+#[test]
+fn context_search_misses_the_match() {
+    prints("search-in-context", "Ok(0)");
+}
+
+#[test]
+fn scope_listing_finds_no_files() {
+    prints("list-scope", "Ok([])");
+}
+
+#[test]
+fn scope_listing_keeps_only_a_missing_file() {
+    prints("list-named-files", r#"Ok(["gone.txt"])"#);
+}
+
+#[test]
+fn word_search_finds_no_files() {
+    prints("find-word", "Ok([])");
+}
+
+#[test]
 fn folder_walk_finds_no_files() {
     prints("walk-folder", "0 files");
 }

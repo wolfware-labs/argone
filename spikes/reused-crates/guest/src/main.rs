@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ide_core::NullSink;
 use ide_jsonrpc::{Handler, Peer, framing};
-use ide_search::SearchQuery;
+use ide_search::{FileMask, SearchQuery, TextSource, WordQuery};
 use ide_vcs::Repo;
 use ide_vfs::Watcher;
 use serde_json::{Value, json};
@@ -25,17 +25,58 @@ impl Handler for Quiet {
 
 fn main() {
     let root = Path::new("/project");
+    let project = || json!({"kind": "project"});
+    let overlay = |_: &Path| None;
+    let cancel = Default::default();
     let search = |scope| {
-        ide_search::search(root, &query(scope), &|_| None, &Default::default(), &|_| {})
+        ide_search::search(root, &query(scope), &overlay, &cancel, &|_| {})
             .map(|summary| summary.matches)
     };
+    let list = |scope| {
+        let mask = FileMask::new(&[], &[])?;
+        ide_search::scope_files(root, &query(scope).scope, &mask, None, &cancel).map(|files| {
+            files
+                .into_iter()
+                .map(|file| file.rel_path)
+                .collect::<Vec<_>>()
+        })
+    };
     match std::env::args().nth(1).as_deref() {
-        Some("match-text") => show(ide_search::match_ranges(
-            "a needle",
-            &query(json!({"kind": "project"})),
-        )),
-        Some("search-files") => show(search(json!({"kind": "project"}))),
+        Some("match-text") => show(ide_search::match_ranges("a needle", &query(project()))),
+        Some("search-files") => show(search(project())),
         Some("search-one-file") => show(search(json!({"kind": "files", "paths": ["a.txt"]}))),
+        Some("search-filtered") => show(
+            ide_search::search_filtered(root, &query(project()), None, &overlay, &cancel, &|_| {})
+                .map(|summary| summary.matches),
+        ),
+        Some("search-in-context") => show(
+            ide_search::search_in_context(
+                root,
+                &query(project()),
+                None,
+                None,
+                TextSource::detected(&overlay),
+                &cancel,
+                &|_| {},
+            )
+            .map(|summary| summary.matches),
+        ),
+        Some("list-scope") => show(list(project())),
+        Some("list-named-files") => show(list(
+            json!({"kind": "files", "paths": ["a.txt", "gone.txt"]}),
+        )),
+        Some("find-word") => {
+            let word = WordQuery {
+                word: "needle".into(),
+                dir: ".".into(),
+                exclude: Vec::new(),
+                limit: 10,
+            };
+            show(
+                ide_search::files_with_word(root, &word, None, &overlay, &cancel)
+                    .map(|found| found.files),
+            );
+        }
         Some("walk-folder") => {
             let files = AtomicUsize::new(0);
             ide_vfs::walk_files(root, &[], |_| {
