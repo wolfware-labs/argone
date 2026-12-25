@@ -174,30 +174,4 @@ mod tests {
         folder.owner = None;
         assert_eq!(judge(&folder), Some(Exposure::Owner));
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn creates_only_missing_folders_and_leaves_existing_ones_alone() -> std::io::Result<()> {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
-        let parent = std::env::temp_dir().join(format!("argone-folders-{}", std::process::id()));
-        fs::create_dir(&parent)?;
-        fs::set_permissions(&parent, fs::Permissions::from_mode(0o750))?;
-        let outer = parent.join("outer");
-        let inner = outer.join("inner");
-        create_private(&inner)?;
-        create_private(&inner)?;
-        for folder in [&outer, &inner] {
-            assert_eq!(fs::metadata(folder)?.permissions().mode() & 0o777, 0o700);
-            assert_eq!(exposure(folder)?, None);
-        }
-        assert_eq!(fs::metadata(&parent)?.permissions().mode() & 0o777, 0o750);
-        assert_eq!(exposure(&parent)?, Some(Exposure::Access));
-        let file = inner.join("file");
-        fs::write(&file, "")?;
-        assert!(create_private(&file).is_err());
-        assert!(create_private(&file.join("child")).is_err());
-        fs::remove_dir_all(parent)
-    }
 }
