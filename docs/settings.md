@@ -106,7 +106,7 @@ New folders inherit no access for other users from the parent folder.
 System administrators can still read the folder on all three systems.
 
 - On Linux and macOS, Argone requests mode `0700`. On macOS it also
-  clears the inherited access list.
+  clears the inherited access list if the volume supports access lists.
 - On Windows, Argone blocks inheritance and grants full access to
   you, SYSTEM and Administrators.
 

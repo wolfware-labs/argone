@@ -78,7 +78,12 @@ pub(super) fn clear(folder: &Path) -> io::Result<()> {
     let list = List(list);
     // SAFETY: Both the terminated path and the empty list live through the call.
     if unsafe { acl_set_file(path.as_ptr(), ACL_TYPE_EXTENDED, list.0) } != 0 {
-        return Err(Error::last_os_error());
+        let error = Error::last_os_error();
+        if error.raw_os_error() == Some(nix::libc::ENOTSUP) {
+            // The volume has no list to inherit. The folder check still decides access.
+            return Ok(());
+        }
+        return Err(error);
     }
     Ok(())
 }
