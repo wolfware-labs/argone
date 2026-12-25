@@ -37,19 +37,44 @@ fn memories_and_tables_share_one_budget() -> Result<()> {
 }
 
 #[test]
-fn refuses_too_many_memories() -> Result<()> {
-    let memories = |n| {
-        format!(
-            "(component (core module $m {}) (core instance (instantiate $m)))",
-            "(memory 0)".repeat(n)
-        )
-    };
-    instantiate(&memories(16), Limits::default())?;
-    let error = instantiate(&memories(17), Limits::default()).unwrap_err();
-    assert!(
-        format!("{error:#}").contains("memory count too high"),
-        "{error:#}"
+fn default_limits_are_the_documented_ones() {
+    assert_eq!(
+        Limits::default(),
+        Limits {
+            memory: 256 << 20,
+            ticks: 50,
+            handles: 4096,
+            unfinished: 512,
+            requests: 256,
+            requests_per_peer: 64,
+            bytes: 128 << 20,
+            bytes_per_peer: 32 << 20,
+        }
     );
+}
+
+#[test]
+fn refuses_too_many_of_each() -> Result<()> {
+    for (kind, limit, item) in [
+        ("memory", 16, "(memory 0)"),
+        ("table", 64, "(table 0 funcref)"),
+        ("instance", 256, "(core instance (instantiate $m))"),
+    ] {
+        let component = |n| {
+            let items = item.repeat(n);
+            if kind == "instance" {
+                format!("(component (core module $m) {items})")
+            } else {
+                format!("(component (core module $m {items}) (core instance (instantiate $m)))")
+            }
+        };
+        instantiate(&component(limit), Limits::default())?;
+        let error = instantiate(&component(limit + 1), Limits::default()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains(&format!("{kind} count too high")),
+            "{error:#}"
+        );
+    }
     Ok(())
 }
 

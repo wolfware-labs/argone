@@ -188,3 +188,29 @@ impl Watch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_ticker_stops_with_the_last_work() {
+        let engine = engine().unwrap();
+        let advance = || {
+            let start = Instant::now();
+            let tick = engine.now();
+            while engine.now() == tick {
+                assert!(start.elapsed() < Duration::from_secs(60));
+                thread::yield_now();
+            }
+        };
+        let first = engine.working();
+        let second = engine.working();
+        advance();
+        drop(first);
+        advance();
+        drop(second);
+        assert_eq!(engine.work_count(), 0);
+    }
+}

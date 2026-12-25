@@ -5,9 +5,11 @@ mod support;
 use argone_core::host::{
     Ended, Limits, Module, RequestError, State, TimedEngine, engine, engine_with_manual_ticks,
 };
+use std::future::poll_fn;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::thread;
 use support::{PING, WAIT, module, ping, start_module, wait};
 use wasmtime::component::{Component, Linker};
@@ -273,6 +275,63 @@ fn waiting_is_not_counted() {
         .unwrap_or_else(|_| panic!("{:?}", reports.try_recv()));
     assert_eq!(wait(answer), Ok(42));
     module.stop();
+}
+
+#[test]
+fn a_long_request_in_short_steps_is_answered() {
+    let text = support::ASYNC
+        .replace(
+            "(core func $new",
+            r#"(import "tick" (func $tick))
+            (core func $tick (canon lower (func $tick))) (core func $new"#,
+        )
+        .replace(
+            r#"(import "" "new""#,
+            r#"(import "" "tick" (func $tick))
+            (import "" "new""#,
+        )
+        .replace(
+            r#"(export "new""#,
+            r#"(export "tick" (func $tick)) (export "new""#,
+        )
+        .replace(
+            r#"(func (export "ping") (result i32) (local $task i32)"#,
+            r#"(global $steps (mut i32) (i32.const 0))
+            (func $step (export "ping") (result i32) (local $task i32) (local $n i32)
+                (if (i32.eq (global.get $steps) (i32.const 3)) (then (return (call $done))))
+                (global.set $steps (i32.add (global.get $steps) (i32.const 1)))
+                (loop $next
+                    call $tick
+                    (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                    (br_if $next (i32.lt_u (local.get $n) (i32.const 10))))"#,
+        )
+        .replace(
+            "call $done))\n    (core instance",
+            "call $step))\n    (core instance",
+        );
+    let (engine, tick) = engine_with_manual_ticks().unwrap();
+    let ticks = Arc::new(AtomicU32::new(0));
+    let count = ticks.clone();
+    let (module, reports) = timed(&engine, 20, &text, move |linker| {
+        linker.root().func_wrap("tick", move |_, ()| {
+            count.fetch_add(1, Ordering::Relaxed);
+            tick();
+            Ok(())
+        })?;
+        linker.root().func_wrap_concurrent("record", move |_, ()| {
+            let mut pending = 3;
+            Box::pin(poll_fn(move |cx| {
+                if pending == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+                pending -= 1;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }))
+        })
+    });
+    assert_eq!(wait(ping(&module)), Ok(42), "{:?}", reports.try_recv());
+    assert_eq!(ticks.load(Ordering::Relaxed), 30);
 }
 
 fn repeat_import(n: u32) -> String {

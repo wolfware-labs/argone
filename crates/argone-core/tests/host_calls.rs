@@ -629,6 +629,7 @@ fn permits_come_back() {
     let (bad, reports) = module(&PING.replace("i32.const 42", "unreachable"), |_| Ok(()));
     let lost = ping_with(&bad, permits.take(0, 8).unwrap());
     assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+    assert_eq!(wait(ping(&bad)), Err(RequestError::Unavailable));
     assert_eq!(wait(lost), Err(RequestError::Interrupted));
     assert!(permits.take(0, 8).is_ok());
 
@@ -641,4 +642,45 @@ fn permits_come_back() {
     assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
     assert!(wait(blocked).is_err());
     assert!(permits.take(0, 8).is_ok());
+}
+
+#[test]
+fn a_stopped_module_skips_queued_work() {
+    let (resume, loading) = mpsc::channel();
+    let (receiver, reports) = start_module(
+        &engine().unwrap(),
+        Limits::default(),
+        move |engine| {
+            loading.recv_timeout(WAIT).unwrap();
+            Component::from_binary(engine, &wat::parse_str(PING).unwrap())
+        },
+        |_| Ok(()),
+    );
+    let permits = small();
+    let receiver = Arc::new(receiver);
+    let last = receiver.clone();
+    let first = receiver.request(
+        permits.take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            Box::pin(async move {
+                drop(last);
+                Ok(((), 0))
+            })
+        }),
+    );
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    let second = receiver.request(
+        permits.take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            flag.store(true, Ordering::Release);
+            Box::pin(async { Ok(((), 0)) })
+        }),
+    );
+    drop(receiver);
+    resume.send(()).unwrap();
+    assert_eq!(wait(first), Ok(()));
+    assert_eq!(wait(second), Err(RequestError::Unavailable));
+    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+    assert!(!ran.load(Ordering::Acquire));
 }

@@ -4,7 +4,7 @@ use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
 /// Limits for one module. Sizes are in bytes. The defaults have not yet
 /// been measured against a real module.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// Combined budget for linear memories and tables.
     pub memory: usize,
