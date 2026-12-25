@@ -9,7 +9,7 @@ use std::future::poll_fn;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use support::{PING, WAIT, module, ping, start_module, wait};
 use wasmtime::component::{Component, Linker};
@@ -65,6 +65,100 @@ fn a_trap_ends_only_that_module() {
     assert!(wait(answer).is_err());
     assert_eq!(wait(ping(&good)), Ok(42));
     good.stop();
+}
+
+#[test]
+fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
+    struct StopOnWake(Mutex<Option<Module>>);
+
+    impl Wake for StopOnWake {
+        fn wake(self: Arc<Self>) {
+            let module = self.0.lock().unwrap().take();
+            drop(module);
+        }
+    }
+
+    fn release(
+        module: Module,
+        answer: impl Future<Output = Result<u32, RequestError>>,
+        resume: mpsc::Sender<()>,
+        reports: mpsc::Receiver<Ended>,
+        expected: RequestError,
+    ) -> Ended {
+        let stop = Arc::new(StopOnWake(Mutex::new(Some(module))));
+        let waker = Waker::from(stop.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut answer = std::pin::pin!(answer);
+        assert!(answer.as_mut().poll(&mut cx).is_pending());
+        resume.send(()).unwrap();
+        let report = reports.recv_timeout(WAIT).unwrap();
+        assert!(stop.0.lock().unwrap().is_none());
+        assert_eq!(answer.as_mut().poll(&mut cx), Poll::Ready(Err(expected)));
+        report
+    }
+
+    let [trap, queued] = [false, true].map(|queue_second| {
+        let (send, entered) = mpsc::channel();
+        let (resume, pause) = mpsc::channel();
+        let text = IMPORT.replace("i32.const 42", "unreachable");
+        let (module, reports) = module(&text, move |linker| {
+            let pause = Mutex::new(pause);
+            linker.root().func_wrap("record", move |_, ()| {
+                send.send(()).unwrap();
+                pause.lock().unwrap().recv_timeout(WAIT).unwrap();
+                Ok(())
+            })
+        });
+        let first = ping(&module);
+        entered.recv_timeout(WAIT).unwrap();
+        if queue_second {
+            let second = ping(&module);
+            let report = release(module, second, resume, reports, RequestError::Unavailable);
+            assert_eq!(wait(first), Err(RequestError::Interrupted));
+            report
+        } else {
+            release(module, first, resume, reports, RequestError::Interrupted)
+        }
+    });
+
+    let [call, load] = [false, true].map(|fail_load| {
+        let (resume, loading) = mpsc::channel();
+        let (module, reports) = start_module(
+            &engine().unwrap(),
+            Limits::default(),
+            move |engine| {
+                loading.recv_timeout(WAIT).unwrap();
+                if fail_load {
+                    wasmtime::bail!("load failed");
+                }
+                Component::from_binary(engine, &wat::parse_str(PING).unwrap())
+            },
+            |_| Ok(()),
+        );
+        let permit = argone_core::host::Permits::new(Limits::default())
+            .take(0, 0)
+            .unwrap();
+        let answer = module.request(
+            permit,
+            Box::new(|_, _| Box::pin(async { Err(wasmtime::Error::msg("call failed")) })),
+        );
+        let expected = if fail_load {
+            RequestError::Unavailable
+        } else {
+            RequestError::Interrupted
+        };
+        release(module, answer, resume, reports, expected)
+    });
+
+    let cause = wasmtime::Trap::UnreachableCodeReached.to_string();
+    for end in [&trap, &queued] {
+        assert!(
+            matches!(end, Ended::Failed(text) if text.starts_with(&cause)),
+            "{trap:?}, {queued:?}, {call:?}, {load:?}"
+        );
+    }
+    assert_eq!(call, Ended::Failed("call failed".into()));
+    assert_eq!(load, Ended::Failed("load failed".into()));
 }
 
 #[test]

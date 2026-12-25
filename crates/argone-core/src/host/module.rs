@@ -11,6 +11,7 @@ use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::thread;
 use wasmtime::component::{Accessor, Component, Instance, Linker};
 use wasmtime::{Result, Trap};
@@ -88,7 +89,12 @@ impl Module {
                 }
                 let send = queued.start();
                 watch.reset();
-                let (answer, bytes) = requests.track(&request, call(cx, instance)).await?;
+                let (answer, bytes) = requests
+                    .track(&request, call(cx, instance))
+                    .await
+                    .inspect_err(|_| {
+                        watch.stopped_first();
+                    })?;
                 watch.reset();
                 let result = request.grow(bytes).map(|()| (answer, request));
                 let _ = send.send(result);
@@ -129,7 +135,7 @@ pub fn start(
     ended: impl FnOnce(Ended) + Send + 'static,
 ) -> std::io::Result<Module> {
     let watch = Arc::new(Watch::new(engine, limits.ticks));
-    let (queue, calls) = mpsc::unbounded();
+    let (queue, mut calls) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel();
     let requests = Requests::new(limits.unfinished);
     let module = Module {
@@ -154,29 +160,35 @@ pub fn start(
             let run = async {
                 let instance = linker.instantiate_async(&mut store, &component).await?;
                 store
-                    .run_concurrent(async |cx| serve(cx, instance, calls).await)
+                    .run_concurrent(async |cx| serve(cx, instance, &mut calls).await)
                     .await?
             };
             let mut run = pin!(run);
             let work = poll_fn(|cx| {
                 let _work = watch.engine.working();
                 watch.reset();
-                run.as_mut().poll(cx)
+                let result = run.as_mut().poll(cx);
+                if matches!(result, Poll::Ready(Err(_))) {
+                    watch.stopped_first();
+                }
+                result
             });
             match block_on(select(stopped, work)) {
                 Either::Left(_) => Ok(()),
                 Either::Right((result, _)) => result,
             }
         }));
-        ended(match result {
+        let end = match result {
             Ok(Ok(())) => Ended::Stopped,
-            Ok(Err(_)) if watch.stopped() => Ended::Stopped,
+            Ok(Err(_)) if watch.stopped_first() => Ended::Stopped,
             Ok(Err(error)) if matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) => {
                 Ended::Overran
             }
             Ok(Err(error)) => Ended::Failed(plain(&error)),
             Err(_) => Ended::Failed("A host function panicked.".into()),
-        });
+        };
+        drop(calls);
+        ended(end);
     })?;
     Ok(module)
 }
@@ -184,7 +196,7 @@ pub fn start(
 async fn serve(
     cx: &Accessor<State>,
     instance: Instance,
-    mut calls: mpsc::UnboundedReceiver<Delivery>,
+    calls: &mut mpsc::UnboundedReceiver<Delivery>,
 ) -> Result<()> {
     while let Some(delivery) = calls.next().await {
         delivery(cx, instance)?;
