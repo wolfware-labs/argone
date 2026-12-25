@@ -32,9 +32,10 @@ The last top-level section is a custom section named `argone:signature`.
 Its 97 bytes after the name are the format byte `01`, the public key and
 the signature, in that order. The complete section takes 116 bytes.
 The [verifier](../crates/argone-policy/src/signature.rs) checks section
-boundaries and the signature. The host then calls
+boundaries and the signature. The [loader](manifest.md#loading-order)
+planned for #28 must then call
 [`manifest::identify(file, signer)`](../crates/argone-policy/src/manifest.rs),
-compares the ID with the expected one and checks the interface version.
+compare the ID with the expected one and check the interface version.
 It must validate and compile the same WebAssembly bytes it checked.
 
 ## Package Argone's modules
@@ -43,7 +44,7 @@ Each workspace member under `features/` becomes one signed file named after
 its Cargo package, such as `argone-minimal.wasm`. File names are unsigned.
 Each module needs a `manifest.toml` with a unique module ID and the same
 version it sets in its own `Cargo.toml`. Before loading a shipped module,
-the host looks up its signed ID in the list of modules to load.
+the loader must look up its signed ID in the list of modules to load.
 
 Run the [packaging tool](../tools/package_modules.py) from the workspace
 root in Bash on Linux with Python 3.11 or newer. Both commands require a

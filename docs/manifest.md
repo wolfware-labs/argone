@@ -1,7 +1,7 @@
 # Module manifests
 
-Each WebAssembly component carries one manifest. The host can read it
-before running the module. To package a plugin, save a UTF-8 TOML file
+Each WebAssembly component carries one manifest. You can read it without
+running the module. To package a plugin, save a UTF-8 TOML file
 as `manifest.toml` and embed it in the finished component.
 
 ```toml
@@ -30,7 +30,7 @@ argone-sign embed module.wasm manifest.toml packed.wasm
 
 Use a new output path. The tool checks the text and refuses input that
 already has a manifest or signature. Rust's `link_section` puts the
-section in a nested module, where the host cannot find it. Distribute
+section in a nested module, where the reader cannot find it. Distribute
 `packed.wasm` as an unsigned plugin or [sign it](signing.md) starting
 at step 2.
 
@@ -117,9 +117,13 @@ through the end of the text.
 A missing or zero format byte is invalid. Format 1 may change until #29
 closes. From then on any change to the keys or their rules raises the
 format byte. A higher byte means the module needs a newer Argone. The
-host handles it like an unsupported interface version.
+loader must handle it like an unsupported interface version.
 
 ## Loading order
+
+Argone does not load module files yet. The WASM host work (#28) will
+add the loader, including the ID comparison in step 3. The loader must
+follow these steps in order.
 
 1. Call `TrustedKeys::built_in().signer(file)` to check the signature.
    Stop on an invalid signature.
