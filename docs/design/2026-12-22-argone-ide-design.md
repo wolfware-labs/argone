@@ -225,17 +225,19 @@ matching views is open.
 
 Argone asks each running module in the affected window what unsaved work it holds and never stops
 a module just for waiting on disk or the network. Closing one tab asks only its module.
-If a module crashes or is stopped for computing without pause, Argone names it and warns you
-that it can lose its unsaved work.
 
 Before a workbench change closes open documents, Argone saves the files it can. It then asks you
 about each document that was never saved, a commit message included, and about each file it could
 not save.
 
-Argone never discards unsaved work to carry out a change or exit without showing you what is at
-risk and letting you choose. This applies when you close a tab or window, quit, switch or update a
-workbench, or turn off or replace a running module. You can wait, cancel or continue. Cancel keeps
-the window, tabs and workbench in place. C1.22 defines the hook on Linux, macOS and Windows.
+When Argone itself closes a tab or window, quits, switches or updates a workbench, or turns off
+or replaces a running module, it never discards unsaved work without showing you what is at risk
+and letting you choose. You can wait, cancel or continue. Cancel keeps the window, tabs and
+workbench in place.
+
+You can still lose unsaved work if a module crashes or Argone stops it for computing without pause
+(Argone names the module in either case), or if the operating system ends Argone.
+C1.22 defines the hook on Linux, macOS and Windows.
 
 ## Workbenches
 
