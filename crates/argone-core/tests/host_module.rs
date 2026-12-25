@@ -205,6 +205,95 @@ fn stop_on_wake<T>(module: Module, answer: &mut argone_core::host::Answer<T>) ->
 }
 
 #[test]
+fn a_request_is_released_before_its_caller_is_told() {
+    struct CheckPermit {
+        permits: Permits<u32>,
+        send: mpsc::Sender<bool>,
+    }
+
+    impl Wake for CheckPermit {
+        fn wake(self: Arc<Self>) {
+            let free = self.permits.take(0, 0).is_ok();
+            self.send.send(free).unwrap();
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Case {
+        Refused,
+        Failed,
+        NeverStarted,
+        Stopped,
+    }
+
+    let cases = [
+        Case::Refused,
+        Case::Failed,
+        Case::NeverStarted,
+        Case::Stopped,
+    ];
+    let results = cases.map(|case| {
+        let limits = Limits {
+            requests: 1,
+            requests_per_peer: 1,
+            ..Limits::default()
+        };
+        let permits = Permits::new(limits);
+        let (module, resume, _) = held_module(
+            move |engine| {
+                if matches!(case, Case::NeverStarted) {
+                    wasmtime::bail!("load failed");
+                }
+                load_ping(engine)
+            },
+            |_| Ok(()),
+        );
+        let (send, started) = mpsc::channel();
+        // Start no WebAssembly task. It would keep the permit until it ended.
+        let mut answer = module.request(
+            permits.take(0, 0).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    match case {
+                        Case::Refused => Ok(((), limits.bytes_per_peer + 1)),
+                        Case::Failed => wasmtime::bail!("call failed"),
+                        Case::NeverStarted => unreachable!(),
+                        Case::Stopped => {
+                            send.send(()).unwrap();
+                            std::future::pending().await
+                        }
+                    }
+                })
+            }),
+        );
+        let (send, checked) = mpsc::channel();
+        let waker = Waker::from(Arc::new(CheckPermit { permits, send }));
+        let pending = answer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending();
+        resume.send(()).unwrap();
+        if matches!(case, Case::Stopped) {
+            started.recv_timeout(WAIT).unwrap();
+            module.stop();
+        }
+        let free = checked.recv_timeout(WAIT);
+        (pending, free, answer.now_or_never())
+    });
+    let expected = [
+        RequestError::AnswerDropped,
+        RequestError::Interrupted,
+        RequestError::Unavailable,
+        RequestError::Interrupted,
+    ];
+    assert_eq!(
+        results,
+        expected.map(|error| (true, Ok(true), Some(Err(error)))),
+        "{results:?}"
+    );
+}
+
+#[test]
 fn a_failed_call_is_reported_before_its_future_is_dropped() {
     let results = [true, false].map(|owns_module| {
         let (module, resume, reports) = held_module(load_ping, |_| Ok(()));

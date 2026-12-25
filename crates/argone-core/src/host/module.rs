@@ -31,16 +31,16 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
+// Fields drop in declaration order. Release the request before the sender wakes the caller.
 struct Reply<T> {
-    send: oneshot::Sender<Result<(T, Arc<Request>), RequestError>>,
     request: Arc<Request>,
+    send: oneshot::Sender<Result<(T, Arc<Request>), RequestError>>,
     end: Arc<End>,
 }
 
 impl<T> Reply<T> {
     fn finish(self, result: Option<(T, usize)>) -> Result<()> {
         let Some((answer, bytes)) = result else {
-            drop(self.send);
             // End the run in this poll, before another ready call can answer.
             wasmtime::bail!("call failed");
         };
@@ -48,6 +48,7 @@ impl<T> Reply<T> {
             Ok(()) => Ok((answer, self.request)),
             Err(error) => {
                 self.end.discard(answer);
+                drop(self.request);
                 Err(error)
             }
         };
@@ -69,6 +70,7 @@ impl<T> Queued<T> {
 impl<T> Drop for Queued<T> {
     fn drop(&mut self) {
         if let Some(reply) = self.0.take() {
+            drop(reply.request);
             let _ = reply.send.send(Err(RequestError::Unavailable));
         }
     }
