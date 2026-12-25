@@ -52,7 +52,8 @@ impl Limits {
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.budget);
         store.set_max_component_handles(self.handles);
-        store.set_hostcall_fuel(self.bytes_per_peer);
+        // Allow the host to refuse data above one peer's share before Wasmtime traps.
+        store.set_hostcall_fuel(self.bytes_per_peer.saturating_mul(2));
         store.set_epoch_deadline(1);
         store
     }

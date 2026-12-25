@@ -2,12 +2,13 @@
 
 mod support;
 
-use argone_core::host::{Ended, Limits, Module, Permits, RequestError};
+use argone_core::host::{Ended, Limits, Module, Permits, RequestError, engine};
 use futures_channel::oneshot;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, wait};
+use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
+use wasmtime::component::Component;
 
 #[test]
 fn request_errors_say_what_happened() {
@@ -299,6 +300,105 @@ fn all_receivers_share_one_total() {
     assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
     drop(held);
     assert!(permits.take(4, 0).is_ok());
+}
+
+fn copy_limits() -> Limits {
+    Limits {
+        bytes_per_peer: 65_536,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn a_large_answer_is_dropped_and_the_module_lives() {
+    let bytes = wat::parse_str(
+        r#"(component
+        (core module $m
+            (memory (export "memory") 3)
+            (func (export "answer") (param i32) (result i32)
+                (i32.store (i32.const 0) (i32.const 8))
+                (i32.store (i32.const 4) (local.get 0))
+                i32.const 0))
+        (core instance $i (instantiate $m))
+        (func (export "answer") (param "size" u32) (result string)
+            (canon lift (core func $i "answer") (memory (core memory $i "memory")))))"#,
+    )
+    .unwrap();
+    let (module, reports) = start_module(
+        &engine().unwrap(),
+        copy_limits(),
+        move |engine| Component::from_binary(engine, &bytes),
+        |_| Ok(()),
+    );
+    let account = Permits::new(copy_limits());
+    let answer = |size| {
+        wait(module.request(
+            account.take(0, 0).unwrap(),
+            Box::new(move |cx, instance| {
+                Box::pin(async move {
+                    let func =
+                        cx.with(|ctx| instance.get_typed_func::<(u32,), (String,)>(ctx, "answer"))?;
+                    let (value,) = func.call_concurrent(cx, (size,)).await?;
+                    Ok((value.len(), value.len()))
+                })
+            }),
+        ))
+    };
+    assert_eq!(answer(65_536), Ok(65_536));
+    for size in [131_072, 65_537] {
+        assert_eq!(answer(size), Err(RequestError::AnswerDropped), "{size}");
+        assert_eq!(answer(1), Ok(1));
+    }
+    assert_eq!(answer(131_073), Err(RequestError::Interrupted));
+    assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+}
+
+#[test]
+fn a_large_request_is_refused_and_its_sender_lives() {
+    for size in [131_072, 65_537, 131_073] {
+        let text = format!(
+            r#"(component
+            (import "send" (func $send (param "text" string)))
+            (core module $mem (memory (export "memory") 3))
+            (core instance $memory (instantiate $mem))
+            (core func $send (canon lower (func $send) (memory (core memory $memory "memory"))))
+            (core module $m
+                (import "" "send" (func $send (param i32 i32)))
+                (func (export "ping") (result i32)
+                    (call $send (i32.const 0) (i32.const {size}))
+                    i32.const 42))
+            (core instance $i (instantiate $m (with "" (instance (export "send" (func $send))))))
+            (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#
+        );
+        let bytes = wat::parse_str(text).unwrap();
+        let (sent, requests) = mpsc::channel();
+        let (module, reports) = start_module(
+            &engine().unwrap(),
+            copy_limits(),
+            move |engine| Component::from_binary(engine, &bytes),
+            move |linker| {
+                let account = Permits::new(copy_limits());
+                linker
+                    .root()
+                    .func_wrap("send", move |_, (text,): (String,)| {
+                        sent.send((text.len(), account.take(0, text.len()).err()))
+                            .unwrap();
+                        Ok(())
+                    })
+            },
+        );
+        let answer = wait(ping(&module));
+        if size == 131_073 {
+            assert_eq!(answer, Err(RequestError::Interrupted));
+            assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+        } else {
+            assert_eq!(answer, Ok(42), "{size}");
+            assert_eq!(
+                requests.recv_timeout(WAIT).unwrap(),
+                (size, Some(RequestError::TooLarge))
+            );
+        }
+    }
 }
 
 fn small() -> Permits<u8> {
