@@ -51,11 +51,36 @@ fn refuses_a_folder_an_access_list_opens() -> io::Result<()> {
         .args(["/grant", "*S-1-1-0:(RX)"])
         .status()?;
     #[cfg(target_os = "macos")]
+    {
+        let deny = Command::new("chmod")
+            .args(["+a", "everyone deny chown"])
+            .arg(folder)
+            .status()?;
+        assert!(
+            deny.success(),
+            "chmod deny chown failed for {}",
+            folder.display()
+        );
+    }
+    #[cfg(target_os = "macos")]
     let grant = Command::new("chmod")
         .args(["+a", "everyone allow list"])
         .arg(folder)
         .status()?;
     assert!(grant.success());
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("ls").arg("-lde").arg(folder).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let acl = String::from_utf8_lossy(&output.stdout);
+        let deny = acl.find(" deny ").expect("deny entry");
+        let allow = acl.find(" allow ").expect("allow entry");
+        assert!(deny < allow, "{acl}");
+    }
     assert_eq!(
         store.refresh().map_err(|error| error.kind()),
         Err(ErrorKind::PermissionDenied)
@@ -113,6 +138,24 @@ fn creates_a_folder_that_inherits_nothing() -> io::Result<()> {
         assert!(!acl.contains(" allow "), "{acl}");
     }
     assert!(Store::new(path).refresh()?);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn accepts_a_folder_with_a_deny_entry() -> io::Result<()> {
+    let path = store_path("accepts_a_folder_with_a_deny_entry")?;
+    let folder = path.parent().unwrap();
+    let deny = Command::new("icacls")
+        .arg(folder)
+        .args(["/deny", "*S-1-5-32-546:(RX)"])
+        .status()?;
+    assert!(
+        deny.success(),
+        "icacls deny failed for {}",
+        folder.display()
+    );
+    assert!(!Store::new(path).refresh()?);
     Ok(())
 }
 
