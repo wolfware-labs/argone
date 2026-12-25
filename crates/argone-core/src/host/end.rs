@@ -155,6 +155,11 @@ mod tests {
     }
 
     #[test]
+    fn recorded_displays_the_host_failure_message() {
+        assert_eq!(Recorded(()).to_string(), "The host recorded a failure.");
+    }
+
+    #[test]
     fn error_text_keeps_whole_characters_up_to_the_byte_limit() {
         let prefix = "x".repeat(1022);
         let exact = format!("{prefix}é");
