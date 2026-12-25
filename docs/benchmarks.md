@@ -42,9 +42,9 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
-| `settings.construct.limit` | Create one limit after checking its bounds and default |
-| `settings.construct.text` | Check the effect and create one text setting |
-| `settings.construct.rejected` | Reject reversed bounds, an out-of-range default and inert text, then format the three errors |
+| `settings.construct.limit` | Create one limit after checking its name, bounds and default |
+| `settings.construct.text` | Check the name and effect and create one text setting |
+| `settings.construct.rejected` | Reject a dotted name, reversed bounds, an out-of-range default and inert text, then format the four errors |
 | `settings.declare.1000` | Add one batch of 1,000 text settings to an empty set of declarations |
 | `settings.resolve.1000` | Resolve 1,000 text settings set in every layer with a trusted project |
 
@@ -98,6 +98,48 @@ cost per operation.
 Call `sample.write_record(output, name)` on the sample from `snapshot()`
 to write a memory record. The name follows the same rules as `measure`.
 
+For event latency, include the [latency writer](../tools/bench/latency.rs)
+and call `latency::write_record(output, name, id, start, end)` once per
+event. Use two `Duration` values from the same clock origin. Start an
+input event's clock when the event was due so a delay before delivery
+counts. End it when the frame showing its effect is submitted.
+
+Give each part of an event its own name and reuse the event's ID. If
+only the duration is known, use zero for the start and the duration
+for the end. If only some events have a reading, such as GPU time,
+number those readings separately from 1.
+
+For throughput, include the [throughput writer](../tools/bench/throughput.rs)
+and call `throughput::write_record(output, name, bytes, elapsed)` once
+per round. Use a positive byte count and a nonzero `Duration`. Both
+writers use the same name rules as `measure` and write tab-separated
+fields with times in nanoseconds.
+
+| First three fields | Remaining fields, in order |
+|---|---|
+| `v1`, `latency`, name | Event ID, start, end |
+| `v1`, `throughput`, name | Bytes, elapsed time |
+
+## Module manifests
+
+```sh
+cargo bench --locked -p argone-policy --bench manifest --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/manifest.rs) prepares
+the components and checks the results before timing each operation.
+The small [manifest](manifest.md) contains just the four required keys.
+
+| Row | One operation |
+|---|---|
+| `module.id.parse` | Parse `dev.example.hello` as a module ID. |
+| `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |
+| `manifest.read.small` | Read the small manifest from a 3 MiB component. |
+| `manifest.identify.unsigned.3mib` | Read the small manifest and hash the entire 3 MiB file to identify its owner. |
+| `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
+| `manifest.read.largest` | Read 64 KiB of TOML with 128 commands, each with a 60-character label, and 128 menu entries. |
+| `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
+
 ## Caller chains
 
 ```sh
@@ -105,8 +147,9 @@ cargo bench --locked -p argone-policy --bench chain --profile release
 ```
 
 The [benchmark](../crates/argone-policy/benches/chain.rs) checks the
-chains before timing 100,000 operations per row. Each pass leaves the
-sender's chain intact. The number in the row name counts the modules
+chains before timing 100,000 operations per row. A chain holds module
+identities, each with an ID and an owner. Passing a request leaves the
+sender's chain intact. The number in the row name counts the identities
 in the resulting chain.
 
 | Row | One operation |
@@ -161,8 +204,19 @@ generated `.results.md` tables.
 Use a POSIX shell or PowerShell 7 to capture UTF-8 output. Windows
 PowerShell 5.1 redirects to UTF-16. Discard trial output. Start a new
 file and append the full sequence four times from the same build.
-Keep the operation counts fixed. The first record for each kind and
-name is the first round. The other three give the warm median.
+Keep timing operation counts and throughput byte counts fixed. The
+tables show the first round separately and the median of the next
+three warm rounds. Throughput uses MB/s, with 1 MB equal to 1,000,000
+bytes.
+
+For each latency name, start IDs at 1 and increase by one per event.
+The next 1 starts a new round. Check that every expected event arrived
+before writing records. A missing last event leaves no gap in the IDs.
+Rounds can have different counts. The table gives the count, median,
+95th percentile and longest time. For an even count, average the two
+middle times and round down to whole nanoseconds. For the 95th
+percentile, sort shortest first and round 95% of the count up to get
+the rank, starting at 1. Each warm column has its own median.
 
 Generate the tables from the repository root, as in the
 [WebAssembly experiment](spikes/C0.6.md).

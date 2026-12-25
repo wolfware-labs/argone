@@ -1,0 +1,5 @@
+id = 'minimal'
+name = 'Minimal'
+version = '0.1.0'
+interface = '0.1.0'
+description = 'Checks the component build and packaging.'

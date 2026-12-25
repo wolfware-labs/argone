@@ -26,7 +26,8 @@ pub struct TrustedKeys<'a> {
 }
 
 /// Only [`Signer::Argone`] skips the permission prompt. A removed key
-/// identifies a publisher, so callers must still refuse reserved module IDs.
+/// identifies a publisher. [`crate::manifest::identify`] refuses reserved
+/// module IDs from publishers and unsigned modules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Signer {
     /// A signature from one of this build's trusted keys.

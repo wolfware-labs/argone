@@ -33,24 +33,26 @@ process, the IDE builds and passes with each WASM module left out, a sample modu
 without the editor, and the Linux package installs. Argone's first real WASM modules come in M2, so until
 then the minimal module (`features/minimal`) takes their place in these checks.
 
-- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws.
+- [ ] **C1.1 Window and shell layout:** menus, toolbar, tool window stripes, main area and status bar, filled by modules through named slots; the editor is one module among them. A plugin's view shows the plugin's name in a frame the core draws. The shell draws module menus and buttons from manifests and provides tabs and the dialog for [C1.22](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 - [x] **C1.2 Module registry and activation:** a workbench decides which modules are enabled; a module that is not enabled never runs, and a WASM one is not loaded.
 - [x] **C1.19 Policy crate:** the module registry and signature checks, and later settings layers, trust, grants, manifests and archives, live in a crate with no UI, no WASM runtime and no unsafe code. It comes right after C1.2.
 - [x] **C1.20 Caller chain:** the core issues the handle that carries a request's chain of callers and refuses a request without one; a module asks for its own handle for work it starts itself. A prototype covers a direct call, a deferred call, a timer and a request without a handle. It comes before C1.3, C1.7 and C1.8.
+- [x] **C1.21 Module manifest:** a module's file carries its ID, version and interface version in one section, with one reader, set limits and a tool that writes it before signing. It comes before C1.6, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
 - [x] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings, and no project sets a program, its arguments, its environment or a network host. Every store that windows share follows the design's one rule for changing it.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities, what it adds and the events it subscribes to.
-- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability; running programs and writing files are shown as full access. Search returns a module only what its file read grant covers. Withdrawn access is refused at the next check and ends what relied on it, in every window. The design's access test, with a plugin that has no grants, passes.
+- [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability. Implement the file dialog, document handles and the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules), including search and withdrawal. The design's access test, with a plugin that has no grants, passes.
+- [ ] **C1.22 Lifecycle hook:** implement the [lifecycle hook](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook) for changes and exits.
 - [ ] **C1.9 Shared views:** list, tree, table, form and popup views that modules fill and the core draws.
-- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed.
+- [ ] **C1.10 Plugin install from disk:** a sample plugin installs, updates and uninstalls; an update that wants more asks again. An invalid publisher signature refuses the install, and a version that is not newer is refused unless confirmed. Use [C1.22](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook) for replacement and the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules) for removal.
 - [ ] **C1.11 Project trust enforcement:** the host services start no process for an untrusted project. Trust belongs to a folder's path and filesystem identity, and a replaced folder asks again.
 - [ ] **C1.12 Module signing:** signatures on Argone's WASM modules cover id, version, interface version, manifest and code; the core holds the list of trusted keys, a key is replaced or revoked by a new release, and where the private keys live is decided.
 - [ ] **C1.13 Module packaging:** each of Argone's WASM modules builds into its own signed file, starting with the minimal module.
-- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's WASM modules; a version that is not newer is refused unless confirmed; a damaged one, one signed by an unlisted key, or one with an interface version the core does not support falls back to the shipped copy. A newer shipped copy replaces an installed one, unless you confirmed keeping the older one.
+- [ ] **C1.14 Module updates from a file:** install a newer version of one of Argone's WASM modules; a version that is not newer is refused unless confirmed; a damaged one, one signed by an unlisted key, or one with an interface version the core does not support falls back to the shipped copy. A newer shipped copy replaces an installed one, unless you confirmed keeping the older one. Use [C1.22](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook) for replacement.
 - [ ] **C1.15 Module storage and toolchain sources:** private storage bound to the module's identity, and a read grant over toolchain and dependency sources limited to roots the core chooses.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
-- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one.
+- [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one. Apply the same safeguards to the file dialog.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
 
 ## M2: Editor
@@ -61,22 +63,22 @@ Done when: You can open a folder and edit its files comfortably.
 - [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps, and the undo history limit comes from the settings. The program links the editor in through `argone-abi`, and still runs when a workbench leaves it out.
 - [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
-- [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up.
-- [ ] **C2.6 Tabs and splits:** open files in tabs and split the editor area.
+- [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up. The [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views) uses the C1.8 dialog to open and save files inside and outside the project.
+- [ ] **C2.6 Tabs and splits:** open files in the shell's tabs, reorder and close tabs and split the main area.
 - [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
 - [ ] **C2.8 Find and replace:** in the file, by the editor, and across the project, by the `search` module.
-- [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git.
-- [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text; a project file needs the file grants.
-- [ ] **C2.11 Editor slots:** tabs, gutter, inlay and diagnostics that modules fill, and popups placed at a position in the text; the text of a file needs the file grants.
+- [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git. Use the [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views).
+- [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text under the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules).
+- [ ] **C2.11 Editor slots:** gutter, inlay and diagnostics that modules fill, and popups placed at a position in the text. The editor publishes text edits under the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules).
 
 ## M3: Workbenches
 
 Done when: You can pick, customize, export and import a workbench.
 
 - [ ] **C3.1 Workbench file format:** the `.argone-workbench` zip is specified, with its entry names, limits, manifest checks and refusals, and the card's description, icon and color.
-- [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE.
+- [ ] **C3.2 Built-in Rust and Plain text workbenches:** both ship with the IDE and enable the [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views).
 - [ ] **C3.3 Welcome and new project screens:** recent projects; open or create a folder with a chosen workbench; a created folder that was not empty is not trusted.
-- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, reset your changes to a workbench after confirming, and list your workbenches on one page. A list shows the grants and program approvals you gave, and you can withdraw each one. A change that would close a document you never saved asks first, and you can cancel it.
+- [ ] **C3.4 Workbench switcher and settings page:** switch workbenches, turn modules and plugins on or off, reset your changes to a workbench after confirming, and list your workbenches on one page. A list shows the grants and program approvals you gave, and you can withdraw each one. Use [C1.22](docs/design/2026-12-22-argone-ide-design.md#lifecycle-hook) for switches, updates and turning off modules.
 - [ ] **C3.5 Export and import:** your changes merge into a new workbench file; import shows what it installs and asks; tests use hostile archives.
 - [ ] **C3.6 Themes:** Default Dark, Default Light and Argone, and modules can add more.
 - [ ] **C3.7 Project trust prompt:** trust a project, keep it untrusted, or withdraw its trust later.
@@ -91,7 +93,7 @@ Done when: Writing Rust gives completion, errors, navigation and refactoring thr
 - [ ] **C4.4 Navigation:** go to definition and find usages.
 - [ ] **C4.5 Rename, format and quick fixes:** with a preview for rename.
 - [ ] **C4.6 Inlay hints:** types, parameter names and mutability.
-- [ ] **C4.7 Check and clippy on save:** their results appear beside rust-analyzer's.
+- [ ] **C4.7 Check and clippy on save:** their results appear beside rust-analyzer's. Use the saved event from the [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views).
 - [ ] **C4.8 Search Everywhere:** double Shift opens a window of the core that searches files, symbols, actions and settings; modules provide the results.
 - [ ] **C4.9 Rust project templates:** create a binary or library project from the new project screen.
 

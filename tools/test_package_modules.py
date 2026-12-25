@@ -86,15 +86,73 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(len(signed), len(unsigned) + 116)
             self.assertTrue(signed.startswith(unsigned))
 
+    def module(self, tool, name):
+        directory = self.root / name
+        directory.mkdir()
+        manifest = directory / "manifest.toml"
+        manifest.write_text(
+            f"id='{name}'\nname='Example'\nversion='1.2.3'\ninterface='0.1.0'\n", encoding="utf-8",
+        )
+        return tool["Module"](directory / "artifact.wasm", manifest, "1.2.3")
+
+    def test_refuses_another_version(self):
+        tool = runpy.run_path(str(TOOL))
+        packages = {name: self.module(tool, name) for name in ("first", "second")}
+        manifest = packages["second"].manifest
+        for version in (b"version='1.2.4'", b"version='1.2'", b"version=123", b"", b"version=[", b"\xff"):
+            with self.subTest(version=version), mock.patch("subprocess.run") as run:
+                manifest.write_bytes(b"id='second'\n" + version)
+                with self.assertRaises(ValueError) as raised:
+                    tool["prepare"](packages, self.unsigned)
+                self.assertIn(str(manifest), str(raised.exception))
+                run.assert_not_called()
+        manifest.unlink()
+        with mock.patch("subprocess.run") as run:
+            with self.assertRaises(FileNotFoundError):
+                tool["prepare"](packages, self.unsigned)
+            run.assert_not_called()
+
+    def test_refuses_an_inherited_version(self):
+        root = self.workspace([("features/a", "first", "first")])
+        with (root / "Cargo.toml").open("a", encoding="utf-8") as file:
+            file.write('[workspace.package]\nversion = "0.1.0"\n')
+        package = root / "features/a/Cargo.toml"
+        text = package.read_text(encoding="utf-8").replace('version = "0.1.0"', "version.workspace = true")
+        package.write_text(text, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "first must set its own version"):
+            runpy.run_path(str(TOOL))["modules"](root)
+
+    def test_refuses_a_missing_or_non_text_id(self):
+        tool = runpy.run_path(str(TOOL))
+        package = self.module(tool, "first")
+        for entry in ("", "id=[]"):
+            with self.subTest(entry=entry), mock.patch("subprocess.run") as run:
+                package.manifest.write_text(f"version='1.2.3'\n{entry}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "module ID"):
+                    tool["prepare"]({"first": package}, self.unsigned)
+                run.assert_not_called()
+
+    def test_refuses_a_repeated_id(self):
+        tool = runpy.run_path(str(TOOL))
+        packages = {name: self.module(tool, name) for name in ("first", "second")}
+        first = packages["first"].manifest
+        second = packages["second"].manifest
+        second.write_bytes(first.read_bytes())
+        with mock.patch("subprocess.run") as run:
+            with self.assertRaises(ValueError) as raised:
+                tool["prepare"](packages, self.unsigned)
+            run.assert_not_called()
+        self.assertIn(str(first), str(raised.exception))
+        self.assertIn(str(second), str(raised.exception))
+
     def test_packages_every_module(self):
         tool = runpy.run_path(str(TOOL))
-        packages = {}
-        for name in ("first", "second"):
-            packages[name] = self.root / f"{name}-artifact"
-            packages[name].write_text(name)
+        packages = {name: self.module(tool, name) for name in ("first", "second")}
         self.unsigned.mkdir()
         with mock.patch("subprocess.run") as run:
             tool["prepare"](packages, self.unsigned)
+            for name in packages:
+                (self.unsigned / f"{name}.wasm").touch()
             tool["finish"](packages, self.unsigned, self.key, self.signed)
 
         commands = [call.args[0] for call in run.call_args_list]
@@ -104,7 +162,7 @@ class PackagingTests(unittest.TestCase):
         expected = []
         for name in packages:
             module = self.unsigned / f"{name}.wasm"
-            self.assertEqual(module.read_text(), name)
+            expected.append(("embed", packages[name].artifact, packages[name].manifest, module))
             expected.append(("message", module, module.with_suffix(".message")))
         for name in packages:
             module = self.unsigned / f"{name}.wasm"
@@ -200,7 +258,7 @@ class PackagingTests(unittest.TestCase):
         ])
         modules = runpy.run_path(str(TOOL))["modules"](root)
         self.assertEqual(
-            {name: path.name for name, path in modules.items()},
+            {name: module.artifact.name for name, module in modules.items()},
             {"first-module": "first.wasm", "second-module": "second.wasm"},
         )
 

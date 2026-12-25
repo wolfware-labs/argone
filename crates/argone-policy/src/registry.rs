@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::module::ModuleId;
+
 /// Tracks enabled modules, their load state and the services they provide.
 #[derive(Debug)]
 pub struct Registry {
-    modules: BTreeMap<String, Module>,
+    modules: BTreeMap<ModuleId, Module>,
 }
 
 #[derive(Debug)]
@@ -41,7 +43,10 @@ impl Registry {
     ///
     /// The core resolves identities before building the catalog. IDs match exactly.
     /// All selected modules start inactive.
-    pub fn new(catalog: BTreeMap<String, BTreeSet<String>>, enabled: &BTreeSet<String>) -> Self {
+    pub fn new(
+        catalog: BTreeMap<ModuleId, BTreeSet<String>>,
+        enabled: &BTreeSet<ModuleId>,
+    ) -> Self {
         let modules = catalog
             .into_iter()
             .filter(|(id, _)| enabled.contains(id))
@@ -63,7 +68,7 @@ impl Registry {
     /// Load only on [`Start::Load`], outside any lock on the registry.
     /// Call [`Self::finish_load`] for every such load, even on failure.
     /// Otherwise later requests keep returning [`Start::Loading`].
-    pub fn begin_load(&mut self, id: &str) -> Start {
+    pub fn begin_load(&mut self, id: &ModuleId) -> Start {
         let Some(module) = self.modules.get_mut(id) else {
             return Start::NotEnabled;
         };
@@ -80,7 +85,7 @@ impl Registry {
     /// Records a load result. After a failed load the module provides
     /// no services until [`Self::begin_load`] starts it again.
     /// Ignores the result if there is no load in progress.
-    pub fn finish_load(&mut self, id: &str, loaded: bool) {
+    pub fn finish_load(&mut self, id: &ModuleId, loaded: bool) {
         if let Some(module) = self.modules.get_mut(id)
             && module.state == State::Loading
         {
@@ -89,7 +94,7 @@ impl Registry {
     }
 
     /// Returns whether the module has loaded successfully.
-    pub fn is_active(&self, id: &str) -> bool {
+    pub fn is_active(&self, id: &ModuleId) -> bool {
         self.modules
             .get(id)
             .is_some_and(|module| module.state == State::Active)

@@ -5,7 +5,9 @@ use std::fmt;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+use crate::component::{Malformed, custom_sections};
+
+pub(crate) const SECTION_NAME: &[u8] = b"argone:signature";
 const SECTION: &[u8] = b"\0\x72\x10argone:signature\x01";
 
 /// An Ed25519 public key. Its presence alone says nothing about trust.
@@ -67,43 +69,22 @@ impl fmt::Display for SignatureError {
 
 impl std::error::Error for SignatureError {}
 
-/// Reads an unsigned 32-bit WebAssembly length, including padded encodings.
-fn read_length(bytes: &mut &[u8]) -> Result<usize, SignatureError> {
-    let mut value = 0u32;
-    for shift in (0..=28).step_by(7) {
-        let (&byte, rest) = bytes.split_first().ok_or(SignatureError::NotAComponent)?;
-        *bytes = rest;
-        let payload = byte & 0x7f;
-        if shift == 28 && payload > 0x0f {
-            return Err(SignatureError::NotAComponent);
-        }
-        value |= u32::from(payload) << shift;
-        if byte & 0x80 == 0 {
-            return Ok(value as usize);
-        }
+impl From<Malformed> for SignatureError {
+    fn from(_: Malformed) -> Self {
+        Self::NotAComponent
     }
-    Err(SignatureError::NotAComponent)
 }
 
 /// Splits off the final signature section, leaving nested sections opaque.
 fn split_signature(file: &[u8]) -> Result<(&[u8], &[u8]), SignatureError> {
-    use SignatureError::NotAComponent;
-
-    let mut remaining = file.strip_prefix(COMPONENT).ok_or(NotAComponent)?;
-    while let Some((&id, mut body)) = remaining.split_first() {
-        let size = read_length(&mut body)?;
-        let (mut section, rest) = body.split_at_checked(size).ok_or(NotAComponent)?;
-        if id == 0 {
-            let len = read_length(&mut section)?;
-            let (name, _) = section.split_at_checked(len).ok_or(NotAComponent)?;
-            if name == b"argone:signature" {
-                if !rest.is_empty() {
-                    return Err(SignatureError::Misplaced);
-                }
-                return Ok(file.split_at(file.len() - remaining.len()));
+    for section in custom_sections(file)? {
+        let section = section?;
+        if section.name == SECTION_NAME {
+            if section.end != file.len() {
+                return Err(SignatureError::Misplaced);
             }
+            return Ok(file.split_at(section.start));
         }
-        remaining = rest;
     }
     Ok((file, &[]))
 }
@@ -158,16 +139,4 @@ pub fn attach(
         return Err(SignatureError::Invalid);
     }
     Ok(signed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_largest_section_length() {
-        let mut bytes = &b"\xff\xff\xff\xff\x0f!"[..];
-        assert_eq!(read_length(&mut bytes), Ok(u32::MAX as usize));
-        assert_eq!(bytes, b"!");
-    }
 }

@@ -5,6 +5,9 @@
 #![forbid(unsafe_code)]
 
 pub mod chain;
+mod component;
+pub mod manifest;
+pub mod module;
 pub mod registry;
 pub mod settings;
 pub mod signature;

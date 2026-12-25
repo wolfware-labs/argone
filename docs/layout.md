@@ -20,7 +20,7 @@ the results of the WASM call spike (#18).
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
-| `crates/argone-policy` | `argone-policy` | Module registry, [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
+| `crates/argone-policy` | `argone-policy` | Module registry, module identities and [manifests](manifest.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
@@ -34,6 +34,12 @@ another module.
 The editor is a crate of its own that becomes part of the `argone` program.
 The editing view work (#42) links it in. Until then the launcher does not use
 it, and the workspace build only checks that it compiles.
+
+The planned [files module](design/2026-12-22-argone-ide-design.md#files-and-views)
+in `features/files` will use the core's file service under the
+[access rules](design/2026-12-22-argone-ide-design.md#access-rules).
+The shell will provide tabs and the dialog for the
+[lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 
 `features/minimal` checks the component build, and stands in for Argone's
 own WebAssembly modules when M1 tests packaging, signing and updates. Remove
