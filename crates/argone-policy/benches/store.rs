@@ -14,11 +14,12 @@ use toml_edit::value;
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../tests/support/private.rs"]
+mod private;
 
 fn prepare_store(folder: &Path, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    private::make_private(folder)?;
     let path = folder.join("settings.toml");
     fs::write(&path, text)?;
     #[cfg(unix)]
