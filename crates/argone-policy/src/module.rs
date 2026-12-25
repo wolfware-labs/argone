@@ -47,8 +47,7 @@ impl FromStr for ModuleId {
         if text.len() > MAX_ID_BYTES {
             return Err(ModuleError::InvalidId);
         }
-        let mut parts = text.split('.');
-        let first = parts.next().ok_or(ModuleError::InvalidId)?;
+        let first = text.split_once('.').map_or(text, |(first, _)| first);
         if matches!(
             first.as_bytes(),
             b"core"
@@ -58,8 +57,7 @@ impl FromStr for ModuleId {
                 | b"nul"
                 | [b'c', b'o', b'm', b'0'..=b'9']
                 | [b'l', b'p', b't', b'0'..=b'9']
-        ) || !is_part(first)
-            || !parts.all(is_part)
+        ) || !text.split('.').all(is_part)
         {
             return Err(ModuleError::InvalidId);
         }

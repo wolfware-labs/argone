@@ -12,8 +12,8 @@ use std::str::FromStr;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::component::{custom_sections, write_length};
-use crate::module::{Identity, ModuleId, Owner, is_part};
+use crate::component::{Malformed, custom_sections, write_length};
+use crate::module::{Identity, ModuleError, ModuleId, Owner, is_part};
 use crate::signature;
 use crate::signer::Signer;
 
@@ -118,7 +118,7 @@ impl fmt::Display for ManifestError {
             Self::NewerFormat => f.write_str("the module needs a newer Argone"),
             Self::TooLarge => write!(f, "manifest exceeds {MAX_BYTES} bytes"),
             Self::TooManyItems => write!(f, "manifest lists exceed {MAX_ITEMS} items in total"),
-            Self::ReservedId => f.write_str("module IDs without a dot belong to Argone"),
+            Self::ReservedId => ModuleError::ReservedId.fmt(f),
             Self::Malformed(reason) => write!(f, "malformed manifest: {reason}"),
             Self::Invalid(key) => write!(f, "invalid manifest value for {key}"),
         }
@@ -127,11 +127,17 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
+impl From<Malformed> for ManifestError {
+    fn from(_: Malformed) -> Self {
+        Self::NotAComponent
+    }
+}
+
 /// Read the declarations without checking the signer or the right to use the ID.
 pub fn read(file: &[u8]) -> Result<Manifest, ManifestError> {
     let mut data = None;
-    for section in custom_sections(file).map_err(|_| ManifestError::NotAComponent)? {
-        let section = section.map_err(|_| ManifestError::NotAComponent)?;
+    for section in custom_sections(file)? {
+        let section = section?;
         if section.name == SECTION_NAME && data.replace(section.data).is_some() {
             return Err(ManifestError::Repeated);
         }
@@ -162,8 +168,8 @@ pub fn identify(file: &[u8], signer: Signer) -> Result<(Identity, Manifest), Man
 pub fn embed(file: &[u8], text: &[u8]) -> Result<Vec<u8>, ManifestError> {
     parse(text)?;
     let mut found = false;
-    for section in custom_sections(file).map_err(|_| ManifestError::NotAComponent)? {
-        let section = section.map_err(|_| ManifestError::NotAComponent)?;
+    for section in custom_sections(file)? {
+        let section = section?;
         if section.name == signature::SECTION_NAME {
             return Err(ManifestError::Signed);
         }
