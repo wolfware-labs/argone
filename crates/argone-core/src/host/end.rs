@@ -1,8 +1,9 @@
 //! Record why a module ended and contain failures during cleanup.
 
 use futures_util::task::AtomicWaker;
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::task::Waker;
 use wasmtime::{Error, Result};
 
@@ -16,6 +17,18 @@ pub enum Ended {
     /// Loading, execution or a host function failed. The text describes the error.
     Failed(String),
 }
+
+/// Only the module's end can confirm that a failure has been recorded.
+#[derive(Debug)]
+pub(super) struct Recorded(());
+
+impl fmt::Display for Recorded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The host recorded a failure.")
+    }
+}
+
+impl std::error::Error for Recorded {}
 
 #[derive(Default)]
 pub(super) struct End {
@@ -45,61 +58,30 @@ impl End {
         self.record(Ended::Failed(plain(error)));
     }
 
-    pub fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Option<T> {
+    pub fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T, Recorded> {
         let result = catch(|| match f() {
-            Ok(value) => Some(value),
+            Ok(value) => Ok(value),
             Err(error) => {
                 self.fail(&error);
-                None
+                Err(Recorded(()))
             }
         });
         result.unwrap_or_else(|panic| {
             self.fail(&panic);
-            None
+            Err(Recorded(()))
         })
     }
 
     pub fn discard(&self, value: impl Sized) {
-        self.attempt(|| {
+        let _ = self.attempt(|| {
             drop(value);
             Ok(())
         });
-    }
-
-    pub fn contain<T>(self: &Arc<Self>, value: T) -> Contained<T> {
-        Contained {
-            end: self.clone(),
-            value: Some(value),
-        }
     }
 }
 
 fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::msg("A host function panicked."))
-}
-
-/// Keep one request's cleanup from interrupting the others.
-pub(super) struct Contained<T> {
-    end: Arc<End>,
-    value: Option<T>,
-}
-
-impl<T> Contained<T> {
-    pub fn take(mut self) -> T {
-        self.value.take().unwrap()
-    }
-
-    pub fn get_mut(&mut self) -> &mut T {
-        self.value.as_mut().unwrap()
-    }
-}
-
-impl<T> Drop for Contained<T> {
-    fn drop(&mut self) {
-        if let Some(value) = self.value.take() {
-            self.end.discard(value);
-        }
-    }
 }
 
 fn plain(error: &wasmtime::Error) -> String {
@@ -147,10 +129,10 @@ mod tests {
                 Cause::Stop => end.record(Ended::Stopped),
                 Cause::Limit => end.record(Ended::Overran),
                 Cause::Error => {
-                    end.attempt::<()>(|| wasmtime::bail!("call failed"));
+                    let _ = end.attempt::<()>(|| wasmtime::bail!("call failed"));
                 }
                 Cause::Panic => {
-                    end.attempt::<()>(|| panic!("test failure"));
+                    let _ = end.attempt::<()>(|| panic!("test failure"));
                 }
             }
         }

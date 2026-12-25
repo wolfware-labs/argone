@@ -1,10 +1,14 @@
 //! Run WebAssembly components with a separate store for each module.
 
+#[cfg(not(panic = "unwind"))]
+compile_error!("The WASM host needs panic = \"unwind\" to contain failures in host code.");
+
 mod end;
 mod engine;
 mod limits;
 mod module;
 mod permit;
+mod reply;
 mod request;
 
 pub use end::Ended;

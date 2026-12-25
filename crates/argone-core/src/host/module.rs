@@ -1,10 +1,10 @@
 //! Load a component, deliver requests and report how the module ended.
 
-use super::end::End;
 use super::engine::Watch;
-use super::request::{Request, Requests};
+use super::reply::{Contained, Reply};
+use super::request::Requests;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
-use futures_channel::{mpsc, oneshot};
+use futures_channel::mpsc;
 use futures_executor::{block_on, block_on_stream};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -31,51 +31,6 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
-// Fields drop in declaration order. Release the request before the sender wakes the caller.
-struct Reply<T> {
-    request: Arc<Request>,
-    send: oneshot::Sender<Result<(T, Arc<Request>), RequestError>>,
-    end: Arc<End>,
-}
-
-impl<T> Reply<T> {
-    fn finish(self, result: Option<(T, usize)>) -> Result<()> {
-        let Some((answer, bytes)) = result else {
-            // End the run in this poll, before another ready call can answer.
-            wasmtime::bail!("call failed");
-        };
-        let result = match self.request.grow(bytes) {
-            Ok(()) => Ok((answer, self.request)),
-            Err(error) => {
-                self.end.discard(answer);
-                drop(self.request);
-                Err(error)
-            }
-        };
-        if let Err(unsent) = self.send.send(result) {
-            self.end.discard(unsent);
-        }
-        Ok(())
-    }
-}
-
-struct Queued<T>(Option<Reply<T>>);
-
-impl<T> Queued<T> {
-    fn start(mut self) -> Reply<T> {
-        self.0.take().unwrap()
-    }
-}
-
-impl<T> Drop for Queued<T> {
-    fn drop(&mut self) {
-        if let Some(reply) = self.0.take() {
-            drop(reply.request);
-            let _ = reply.send.send(Err(RequestError::Unavailable));
-        }
-    }
-}
-
 /// Handle to a module on its own thread. Dropping the handle stops it.
 pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
@@ -90,56 +45,37 @@ impl Module {
     /// for every caller. Return expected errors inside the answer.
     /// A full receiver returns [`RequestError::Busy`] without queuing work.
     pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
+        let call = Contained::new(self.watch.end.clone(), call);
         let requests = self.requests.clone();
         let request = match requests.reserve(permit) {
             Ok(request) => request,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let (send, receive) = oneshot::channel();
         let watch = self.watch.clone();
-        let queued = Queued(Some(Reply {
-            send,
-            request,
-            end: watch.end.clone(),
-        }));
+        let (reply, answer) = Reply::new(request, watch.end.clone());
         let work = watch.engine.working();
         let delivery: Delivery = Box::new(move |accessor, instance| {
-            let call = watch.end.contain(call);
             accessor.spawn(async move |cx| {
                 let _work = work;
+                let mut reply = reply;
                 if watch.end.is_set() {
                     return Ok(());
                 }
-                let reply = queued.start();
                 watch.reset();
-                let result = requests
-                    .track(&reply.request, async {
-                        let future = watch.end.attempt(|| Ok(call.take()(cx, instance)))?;
-                        let mut future = watch.end.contain(future);
-                        poll_fn(|context| {
-                            let poll = watch
-                                .end
-                                .attempt(|| Ok(future.get_mut().as_mut().poll(context)?));
-                            match poll {
-                                Some(poll) => poll.map(Some),
-                                None => Poll::Ready(None),
-                            }
-                        })
-                        .await
+                let answer = reply
+                    .run(&requests, async {
+                        call.map(|call| call(cx, instance))?.await
                     })
                     .await;
                 watch.reset();
-                reply.finish(result)
+                // An error ends the run in this poll, before another ready call can answer.
+                reply.answer(answer?);
+                Ok(())
             })?;
             Ok(())
         });
-        if let Err(error) = self.queue.unbounded_send(delivery) {
-            self.watch.end.discard(error);
-        }
-        Box::pin(async move {
-            let (answer, _) = receive.await.map_err(|_| RequestError::Interrupted)??;
-            Ok(answer)
-        })
+        let _ = self.queue.unbounded_send(delivery);
+        answer
     }
 
     /// Stop this module even during a computation. Dropping it does the same.
@@ -179,7 +115,7 @@ pub fn start(
         let mut link = Some(link);
         let mut linker = None;
         let mut store = None;
-        end.attempt(|| {
+        let _ = end.attempt(|| {
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));
@@ -210,7 +146,7 @@ pub fn start(
         end.discard(store);
         calls.close();
         for delivery in block_on_stream(calls) {
-            end.discard(delivery);
+            drop(delivery);
         }
         ended(end.report());
     })?;

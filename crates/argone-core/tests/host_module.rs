@@ -618,6 +618,50 @@ fn a_panic_during_cleanup_is_still_reported() {
 }
 
 #[test]
+fn a_waker_that_panics_leaves_the_others_their_results() {
+    struct PanicOnWake;
+
+    impl Wake for PanicOnWake {
+        fn wake(self: Arc<Self>) {
+            panic!("caller failed to wake");
+        }
+    }
+
+    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+    let permits = Permits::new(Limits::default());
+    let (send, started) = mpsc::channel();
+    let mut answers = [(); 3].map(|()| {
+        let send = send.clone();
+        module.request::<()>(
+            permits.take(0, 0).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    std::future::pending().await
+                })
+            }),
+        )
+    });
+    let waker = Waker::from(Arc::new(PanicOnWake));
+    let mut cx = Context::from_waker(&waker);
+    assert!(answers[1].as_mut().poll(&mut cx).is_pending());
+    resume.send(()).unwrap();
+    for _ in &answers {
+        started.recv_timeout(WAIT).unwrap();
+    }
+    module.stop();
+    let report = reports.recv_timeout(WAIT);
+    let answers = answers.map(FutureExt::now_or_never);
+    assert_eq!(
+        (report, answers),
+        (
+            Ok(Ended::Stopped),
+            [Some(Err(RequestError::Interrupted)); 3]
+        )
+    );
+}
+
+#[test]
 fn a_panic_in_one_request_still_frees_the_others() {
     let results = [Cleanup::Started, Cleanup::Unpolled].map(cleanup);
     let interrupted = Some(Err(RequestError::Interrupted));
