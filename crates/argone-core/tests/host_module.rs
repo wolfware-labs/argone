@@ -357,6 +357,100 @@ fn a_failed_call_ends_the_run_at_once() {
     );
 }
 
+#[test]
+fn a_panic_in_any_cleanup_step_is_still_reported() {
+    fn link_with_guard(linker: &mut Linker<State>) -> wasmtime::Result<()> {
+        let guard = PanicOnDrop;
+        linker.root().func_wrap("record", move |_, ()| {
+            let _ = &guard;
+            Ok(())
+        })
+    }
+
+    let guard = PanicOnDrop;
+    let (loading, resume, reports) = held_module(
+        |_| wasmtime::bail!("load failed"),
+        move |_| {
+            let _guard = guard;
+            Ok(())
+        },
+    );
+    let answer = ping(&loading);
+    resume.send(()).unwrap();
+    let link = (reports.recv_timeout(WAIT), answer.now_or_never());
+
+    let (linking, resume, reports) = held_module(
+        |engine| {
+            let text = r#"(component (import "record" (func)) (import "missing" (func)))"#;
+            Component::from_binary(engine, &wat::parse_str(text).unwrap())
+        },
+        link_with_guard,
+    );
+    let answer = ping(&linking);
+    resume.send(()).unwrap();
+    let linker = (reports.recv_timeout(WAIT), answer.now_or_never());
+
+    let (running, reports) = module(IMPORT, link_with_guard);
+    let (send, started) = mpsc::channel();
+    let answer = running.request::<()>(
+        Permits::new(Limits::default()).take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            Box::pin(async move {
+                send.send(()).unwrap();
+                std::future::pending().await
+            })
+        }),
+    );
+    started.recv_timeout(WAIT).unwrap();
+    running.stop();
+    let store = (reports.recv_timeout(WAIT), answer.now_or_never());
+
+    let unavailable = Some(Err(RequestError::Unavailable));
+    assert_eq!(
+        link,
+        (Ok(Ended::Failed("load failed".into())), unavailable),
+        "{link:?}, {linker:?}, {store:?}"
+    );
+    assert!(
+        matches!(&linker.0, Ok(Ended::Failed(text)) if text.contains("`missing`")),
+        "{link:?}, {linker:?}, {store:?}"
+    );
+    assert_eq!(linker.1, unavailable, "{link:?}, {linker:?}, {store:?}");
+    assert_eq!(
+        store,
+        (Ok(Ended::Stopped), Some(Err(RequestError::Interrupted))),
+        "{link:?}, {linker:?}, {store:?}"
+    );
+}
+
+#[test]
+fn a_late_request_that_panics_when_dropped_is_unavailable() {
+    let (module, reports) = start_module(
+        &engine().unwrap(),
+        Limits::default(),
+        |_| wasmtime::bail!("load failed"),
+        |_| Ok(()),
+    );
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok(Ended::Failed("load failed".into()))
+    );
+    let permits = Permits::new(Limits {
+        requests: 1,
+        ..Limits::default()
+    });
+    let guard = PanicOnDrop;
+    let answer = module.request(
+        permits.take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            let _guard = guard;
+            Box::pin(async { Ok(((), 0)) })
+        }),
+    );
+    assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
+    assert!(permits.take(0, 0).is_ok());
+}
+
 #[derive(Clone, Copy)]
 enum Cleanup {
     Queued,
