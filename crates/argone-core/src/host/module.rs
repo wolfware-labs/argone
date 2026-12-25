@@ -1,6 +1,6 @@
 //! Load a component, deliver requests and report how the module ended.
 
-use super::end::{End, catch};
+use super::end::End;
 use super::engine::Watch;
 use super::request::{Request, Requests};
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
@@ -22,6 +22,8 @@ pub type Answer<T> = BoxFuture<'static, Result<T, RequestError>>;
 /// Work on the receiver that returns an answer and its size in bytes.
 /// Work started through a separate `accessor.spawn` does not count toward this request.
 /// An `Err`, including a missing export, stops the receiver for every caller.
+/// If the call itself drops the module's last handle before it fails,
+/// the module reports [`Ended::Stopped`].
 /// Return expected errors inside the answer.
 pub type Call<T> = Box<
     dyn for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, Result<(T, usize)>> + Send,
@@ -36,17 +38,22 @@ struct Reply<T> {
 }
 
 impl<T> Reply<T> {
-    fn finish(self, result: Result<(T, usize)>) -> Result<()> {
-        let (answer, bytes) = match result {
-            Ok(answer) => answer,
+    fn finish(self, result: Option<(T, usize)>) -> Result<()> {
+        let Some((answer, bytes)) = result else {
+            drop(self.send);
+            // End the run in this poll, before another ready call can answer.
+            wasmtime::bail!("call failed");
+        };
+        let result = match self.request.grow(bytes) {
+            Ok(()) => Ok((answer, self.request)),
             Err(error) => {
-                self.end.fail(&error);
-                drop(self.send);
-                return Err(error);
+                self.end.discard(answer);
+                Err(error)
             }
         };
-        let result = self.request.grow(bytes).map(|()| (answer, self.request));
-        let _ = self.send.send(result);
+        if let Err(unsent) = self.send.send(result) {
+            self.end.discard(unsent);
+        }
         Ok(())
     }
 }
@@ -105,11 +112,16 @@ impl Module {
                 watch.reset();
                 let result = requests
                     .track(&reply.request, async {
-                        let future = catch(|| call.take()(cx, instance))?;
+                        let future = watch.end.attempt(|| Ok(call.take()(cx, instance)))?;
                         let mut future = watch.end.contain(future);
                         poll_fn(|context| {
-                            catch(|| future.get_mut().as_mut().poll(context))
-                                .unwrap_or_else(|error| Poll::Ready(Err(error)))
+                            let poll = watch
+                                .end
+                                .attempt(|| Ok(future.get_mut().as_mut().poll(context)?));
+                            match poll {
+                                Some(poll) => poll.map(Some),
+                                None => Poll::Ready(None),
+                            }
                         })
                         .await
                     })
@@ -165,7 +177,7 @@ pub fn start(
         let mut link = Some(link);
         let mut linker = None;
         let mut store = None;
-        end.step(|| {
+        end.attempt(|| {
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));

@@ -118,9 +118,10 @@ The first cause recorded decides the report.
 
 - `Stopped` means someone stopped the module or dropped its handle,
   even while it was loading. A later host panic still appears on
-  standard error and leaves the report as `Stopped`.
+  standard error and leaves the report as `Stopped`. If a call itself
+  drops the last handle before it fails, the report is `Stopped`.
 - `Overran` means the module reached its computing limit.
-- `Failed` reports a load error, trap or host panic. A call that fails
+- `Failed` reports a load error, trap or host panic. A failed call
   records the error before waking its caller, so stopping the module
   in response leaves the report as `Failed`.
 

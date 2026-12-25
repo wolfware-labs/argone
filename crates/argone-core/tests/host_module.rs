@@ -175,6 +175,188 @@ impl Drop for PanicOnDrop {
     }
 }
 
+fn held_module(
+    load: impl FnOnce(&wasmtime::Engine) -> wasmtime::Result<Component> + Send + 'static,
+    link: impl FnOnce(&mut Linker<State>) -> wasmtime::Result<()> + Send + 'static,
+) -> (Module, mpsc::Sender<()>, mpsc::Receiver<Ended>) {
+    let (resume, loading) = mpsc::channel();
+    let (module, reports) = start_module(
+        &engine().unwrap(),
+        Limits::default(),
+        move |engine| {
+            loading.recv_timeout(WAIT).unwrap();
+            load(engine)
+        },
+        link,
+    );
+    (module, resume, reports)
+}
+
+fn load_ping(engine: &wasmtime::Engine) -> wasmtime::Result<Component> {
+    Component::from_binary(engine, &wat::parse_str(PING).unwrap())
+}
+
+fn stop_on_wake<T>(module: Module, answer: &mut argone_core::host::Answer<T>) -> Arc<StopOnWake> {
+    let stop = Arc::new(StopOnWake(Mutex::new(Some(module))));
+    let waker = Waker::from(stop.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(answer.as_mut().poll(&mut cx).is_pending());
+    stop
+}
+
+#[test]
+fn a_failed_call_is_reported_before_its_future_is_dropped() {
+    let results = [true, false].map(|owns_module| {
+        let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+        let module = Arc::new(module);
+        let last = owns_module.then(|| module.clone());
+        let guard = if owns_module { None } else { Some(PanicOnDrop) };
+        let answer = module.request::<()>(
+            Permits::new(Limits::default()).take(0, 0).unwrap(),
+            Box::new(move |_, _| {
+                // An async block would drop its values inside the poll,
+                // before the host could record the error.
+                Box::pin(poll_fn(move |_| {
+                    let _ = (&last, &guard);
+                    Poll::Ready(Err(wasmtime::Error::msg("call failed")))
+                }))
+            }),
+        );
+        if owns_module {
+            drop(module);
+        }
+        resume.send(()).unwrap();
+        (reports.recv_timeout(WAIT), answer.now_or_never())
+    });
+    let expected = (
+        Ok(Ended::Failed("call failed".into())),
+        Some(Err(RequestError::Interrupted)),
+    );
+    assert_eq!(results, [expected.clone(), expected], "{results:?}");
+}
+
+#[test]
+fn a_refused_answer_that_panics_is_still_reported() {
+    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+    let limits = Limits::default();
+    let mut answer = module.request(
+        Permits::new(limits).take(0, 0).unwrap(),
+        Box::new(move |_, _| Box::pin(async move { Ok((PanicOnDrop, limits.bytes_per_peer + 1)) })),
+    );
+    let stop = stop_on_wake(module, &mut answer);
+    resume.send(()).unwrap();
+    let report = reports.recv_timeout(WAIT);
+    let result = answer.now_or_never().map(Result::err);
+    let stopped = stop.0.lock().unwrap().is_none();
+    assert_eq!(
+        (report, result, stopped),
+        (
+            Ok(Ended::Failed("A host function panicked.".into())),
+            Some(Some(RequestError::AnswerDropped)),
+            true,
+        )
+    );
+}
+
+#[test]
+fn a_faulty_error_is_still_reported() {
+    #[derive(Debug)]
+    enum FaultyError {
+        Display,
+        Drop,
+    }
+
+    impl std::fmt::Display for FaultyError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            assert!(!matches!(self, Self::Display), "display failed");
+            f.write_str("load failed")
+        }
+    }
+
+    impl std::error::Error for FaultyError {}
+
+    impl Drop for FaultyError {
+        fn drop(&mut self) {
+            assert!(!matches!(self, Self::Drop), "drop failed");
+        }
+    }
+
+    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+    let mut answer = module.request::<()>(
+        Permits::new(Limits::default()).take(0, 0).unwrap(),
+        Box::new(|_, _| Box::pin(async { Err(wasmtime::Error::new(FaultyError::Display)) })),
+    );
+    let stop = stop_on_wake(module, &mut answer);
+    resume.send(()).unwrap();
+    let call = (reports.recv_timeout(WAIT), answer.now_or_never());
+    let stopped = stop.0.lock().unwrap().is_none();
+    let loads = [FaultyError::Display, FaultyError::Drop].map(|error| {
+        let (module, resume, reports) =
+            held_module(move |_| Err(wasmtime::Error::new(error)), |_| Ok(()));
+        let answer = ping(&module);
+        resume.send(()).unwrap();
+        (reports.recv_timeout(WAIT), answer.now_or_never())
+    });
+    let panic = Ok(Ended::Failed("A host function panicked.".into()));
+    let unavailable = Some(Err(RequestError::Unavailable));
+    assert_eq!(
+        (call, stopped, loads),
+        (
+            (panic.clone(), Some(Err(RequestError::Interrupted))),
+            true,
+            [
+                (panic, unavailable),
+                (Ok(Ended::Failed("load failed".into())), unavailable),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_failed_call_ends_the_run_at_once() {
+    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+    let permits = Permits::new(Limits::default());
+    let (started, waiting) = mpsc::channel();
+    let first_started = started.clone();
+    let (fail, ready) = futures_channel::oneshot::channel();
+    let (wake, woken) = futures_channel::oneshot::channel();
+    let first = module.request::<()>(
+        permits.take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            Box::pin(async move {
+                first_started.send(()).unwrap();
+                ready.await.unwrap();
+                wake.send(()).unwrap();
+                wasmtime::bail!("call failed")
+            })
+        }),
+    );
+    let second = module.request(
+        permits.take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            Box::pin(async move {
+                started.send(()).unwrap();
+                woken.await.unwrap();
+                Ok(((), 0))
+            })
+        }),
+    );
+    resume.send(()).unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    fail.send(()).unwrap();
+    let report = reports.recv_timeout(WAIT);
+    let interrupted = Some(Err(RequestError::Interrupted));
+    assert_eq!(
+        (report, first.now_or_never(), second.now_or_never()),
+        (
+            Ok(Ended::Failed("call failed".into())),
+            interrupted,
+            interrupted
+        )
+    );
+}
+
 #[derive(Clone, Copy)]
 enum Cleanup {
     Queued,

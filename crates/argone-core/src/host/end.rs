@@ -41,18 +41,26 @@ impl End {
         self.cause.get().cloned().unwrap_or(Ended::Stopped)
     }
 
-    pub fn fail(&self, error: &Error) {
+    fn fail(&self, error: &Error) {
         self.record(Ended::Failed(plain(error)));
     }
 
-    pub fn step(&self, f: impl FnOnce() -> Result<()>) {
-        if let Err(error) = catch(f).flatten() {
-            self.fail(&error);
-        }
+    pub fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Option<T> {
+        let result = catch(|| match f() {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.fail(&error);
+                None
+            }
+        });
+        result.unwrap_or_else(|panic| {
+            self.fail(&panic);
+            None
+        })
     }
 
     pub fn discard(&self, value: impl Sized) {
-        self.step(|| {
+        self.attempt(|| {
             drop(value);
             Ok(())
         });
@@ -66,7 +74,7 @@ impl End {
     }
 }
 
-pub(super) fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
+fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::msg("A host function panicked."))
 }
 
@@ -138,8 +146,12 @@ mod tests {
             match cause {
                 Cause::Stop => end.record(Ended::Stopped),
                 Cause::Limit => end.record(Ended::Overran),
-                Cause::Error => end.step(|| wasmtime::bail!("call failed")),
-                Cause::Panic => end.step(|| panic!("test failure")),
+                Cause::Error => {
+                    end.attempt::<()>(|| wasmtime::bail!("call failed"));
+                }
+                Cause::Panic => {
+                    end.attempt::<()>(|| panic!("test failure"));
+                }
             }
         }
 
