@@ -1,14 +1,14 @@
 //! Exercise the component host with small in-memory modules.
 
 use argone_core::host::{
-    Ended, Engine, Limits, Module, Permits, engine, engine_with_manual_ticks, start,
+    Ended, Limits, Module, Permits, TimedEngine, engine, engine_with_manual_ticks,
 };
 use futures_executor::block_on;
 use std::hint::black_box;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, wait};
+use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
 use wasmtime::component::Component;
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -30,15 +30,11 @@ fn main() -> io::Result<()> {
     let bytes: Arc<[u8]> = wat::parse_str(PING).unwrap().into();
     let launch = || {
         let bytes = black_box(bytes.clone());
-        let (send, reports) = mpsc::channel();
-        let module = start(
+        let (module, reports) = start_module(
             &engine,
             Limits::default(),
             move |engine| Component::from_binary(engine, &bytes),
             |_| Ok(()),
-            move |end| {
-                let _ = send.send(end);
-            },
         );
         let answer = block_on(ping_with(&module, take())).unwrap();
         ((module, reports), answer)
@@ -151,10 +147,9 @@ const LOOP: &str = r#"(component
         (with "" (instance (export "started" (func $started))))))
     (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
 
-fn computing(engine: &Engine, ticks: u64) -> Running {
-    let (send, reports) = mpsc::channel();
+fn computing(engine: &TimedEngine, ticks: u64) -> Running {
     let (started, running) = mpsc::channel();
-    let guest = start(
+    let (guest, reports) = start_module(
         engine,
         Limits {
             ticks,
@@ -167,7 +162,6 @@ fn computing(engine: &Engine, ticks: u64) -> Running {
                 Ok(())
             })
         },
-        move |end| send.send(end).unwrap(),
     );
     drop(ping(&guest));
     running.recv_timeout(WAIT).unwrap();

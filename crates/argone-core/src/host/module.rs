@@ -1,5 +1,7 @@
+//! Load a component, deliver requests and report how the module ended.
+
 use super::engine::Watch;
-use super::{Engine, Limits, Permit, Refused, State};
+use super::{Limits, Permit, Refused, State, TimedEngine};
 use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
 use futures_util::StreamExt;
@@ -12,14 +14,23 @@ use std::thread;
 use wasmtime::component::{Accessor, Component, Instance, Linker};
 use wasmtime::{Result, Trap};
 
+/// The outcome reported once a module ends.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Ended {
+    /// The module was stopped explicitly or its handle was dropped.
     Stopped,
+    /// Continuous computation reached the tick limit.
     Overran,
+    /// Loading, execution or a host function failed. The text describes the error.
     Failed(String),
 }
 
+/// A pending reply. Dropping it ends the wait but does not cancel the work.
 pub type Answer<T> = BoxFuture<'static, Result<T, Refused>>;
+
+/// Work on the receiver that returns an answer and its size in bytes.
+/// An `Err`, including a missing export, stops the receiver for every caller.
+/// Return expected errors inside the answer.
 pub type Call<T> = Box<
     dyn for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, Result<(T, usize)>> + Send,
 >;
@@ -44,6 +55,7 @@ impl<T> Drop for Queued<T> {
     }
 }
 
+/// Handle to a module on its own thread. Dropping the handle stops it.
 pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
     watch: Arc<Watch>,
@@ -53,6 +65,8 @@ pub struct Module {
 impl Module {
     /// Queue work even while the module loads. The permit covers the request.
     /// The call returns its answer and the number of bytes in that answer.
+    /// An `Err` from the call, including a missing export, stops the receiver
+    /// for every caller. Return expected errors inside the answer.
     pub fn request<T: Send + 'static>(&self, mut permit: Permit, call: Call<T>) -> Answer<T> {
         let (send, receive) = oneshot::channel();
         let queued = Queued(Some(send));
@@ -100,7 +114,7 @@ impl Drop for Module {
 /// the report to the window with artic's `Dispatcher::post`. If the thread
 /// cannot start, the caller receives the report on its own thread.
 pub fn start(
-    engine: &Engine,
+    engine: &TimedEngine,
     limits: Limits,
     load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
@@ -117,14 +131,13 @@ pub fn start(
     let report = Report(Some(ended));
     let _ = thread::Builder::new().spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let engine = &watch.engine;
+            let engine = watch.engine.wasmtime();
             let component = load(engine)?;
             let mut linker = Linker::new(engine);
             link(&mut linker)?;
             let mut store = limits.store(engine);
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
-            store.set_epoch_deadline(1);
             if watch.stopped() {
                 return Ok(());
             }
@@ -136,7 +149,7 @@ pub fn start(
             };
             let mut run = pin!(run);
             let work = poll_fn(|cx| {
-                let _work = engine.working();
+                let _work = watch.engine.working();
                 watch.reset();
                 run.as_mut().poll(cx)
             });

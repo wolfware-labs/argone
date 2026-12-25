@@ -1,18 +1,25 @@
+//! Set per-module resource limits and account for memory and table growth.
+
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
 /// Limits for one module. Sizes are in bytes. The defaults have not yet
 /// been measured against a real module.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Combined budget for linear memories and tables.
     pub memory: usize,
+    /// Maximum observed ticks of continuous computation. One tick is 100 ms.
     pub ticks: u64,
+    /// Maximum number of component handles in the store.
     pub handles: usize,
-    pub callers: usize,
+    /// Maximum requests this caller can have outstanding across all receivers.
     pub requests: usize,
+    /// Maximum outstanding requests from this caller to one receiver.
     pub requests_per_peer: usize,
+    /// Total allowance for this caller's requests and answers.
     pub bytes: usize,
+    /// Allowance for requests and answers between this caller and one receiver.
     pub bytes_per_peer: usize,
-    pub file: usize,
 }
 
 impl Default for Limits {
@@ -21,21 +28,21 @@ impl Default for Limits {
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
-            callers: 1024,
             requests: 256,
             requests_per_peer: 64,
             bytes: 128 << 20,
             bytes_per_peer: 32 << 20,
-            file: 64 << 20,
         }
     }
 }
 
+/// Per-module store data shared by host functions.
 pub struct State {
     budget: Budget,
 }
 
 impl Limits {
+    /// Create a store that checks its deadline at the next epoch.
     pub fn store(self, engine: &Engine) -> Store<State> {
         let state = State {
             budget: Budget {
@@ -46,7 +53,7 @@ impl Limits {
         store.limiter(|state| &mut state.budget);
         store.set_max_component_handles(self.handles);
         store.set_hostcall_fuel(self.bytes_per_peer);
-        store.set_epoch_deadline(self.ticks);
+        store.set_epoch_deadline(1);
         store
     }
 }

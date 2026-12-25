@@ -1,4 +1,8 @@
-use argone_core::host::{Ended, Limits, Module, Permit, Permits, Refused, State, engine, start};
+//! Components and helpers shared by host tests and benchmarks.
+
+use argone_core::host::{
+    Ended, Limits, Module, Permit, Permits, Refused, State, TimedEngine, engine, start,
+};
 use futures_executor::block_on;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -19,16 +23,24 @@ pub fn module(
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
 ) -> (Module, Receiver<Ended>) {
     let bytes = wat::parse_str(text).unwrap();
-    let (send, reports) = mpsc::channel();
-    let module = start(
+    start_module(
         &engine().unwrap(),
-        Default::default(),
+        Limits::default(),
         move |engine| Component::from_binary(engine, &bytes),
         link,
-        move |end| {
-            let _ = send.send(end);
-        },
-    );
+    )
+}
+
+pub fn start_module(
+    engine: &TimedEngine,
+    limits: Limits,
+    load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
+    link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
+) -> (Module, Receiver<Ended>) {
+    let (send, reports) = mpsc::channel();
+    let module = start(engine, limits, load, link, move |end| {
+        let _ = send.send(end);
+    });
     (module, reports)
 }
 

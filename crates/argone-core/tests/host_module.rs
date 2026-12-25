@@ -1,13 +1,15 @@
+//! Test loading, running and stopping a module on its own thread.
+
 mod support;
 
 use argone_core::host::{
-    Ended, Engine, Limits, Module, Refused, State, engine, engine_with_manual_ticks, start,
+    Ended, Limits, Module, Refused, State, TimedEngine, engine, engine_with_manual_ticks,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use support::{PING, WAIT, module, ping, wait};
+use support::{PING, WAIT, module, ping, start_module, wait};
 use wasmtime::component::{Component, Linker};
 
 const IMPORT: &str = r#"(component
@@ -37,7 +39,7 @@ fn answers_off_the_calling_thread() {
 #[test]
 fn calls_made_while_loading_wait() {
     let (resume, loading) = mpsc::channel();
-    let module = start(
+    let (module, _) = start_module(
         &engine().unwrap(),
         Default::default(),
         move |engine| {
@@ -45,7 +47,6 @@ fn calls_made_while_loading_wait() {
             Component::from_binary(engine, &wat::parse_str(PING).unwrap())
         },
         |_| Ok(()),
-        |_| {},
     );
     let answer = ping(&module);
     resume.send(()).unwrap();
@@ -68,8 +69,7 @@ fn a_trap_ends_only_that_module() {
 fn a_bad_file_fails_and_releases_waiting_calls() {
     for bytes in [vec![1, 2, 3], wat::parse_str(IMPORT).unwrap()] {
         let (resume, loading) = mpsc::channel();
-        let (send, reports) = mpsc::channel();
-        let module = start(
+        let (module, reports) = start_module(
             &engine().unwrap(),
             Default::default(),
             move |engine| {
@@ -77,7 +77,6 @@ fn a_bad_file_fails_and_releases_waiting_calls() {
                 Component::from_binary(engine, &bytes)
             },
             |_| Ok(()),
-            move |end| send.send(end).unwrap(),
         );
         let answer = ping(&module);
         resume.send(()).unwrap();
@@ -130,14 +129,13 @@ fn error_text_is_short_and_plain() {
 }
 
 fn timed(
-    engine: &Engine,
+    engine: &TimedEngine,
     ticks: u64,
     text: &str,
     link: impl FnOnce(&mut Linker<State>) -> wasmtime::Result<()> + Send + 'static,
 ) -> (Module, mpsc::Receiver<Ended>) {
     let bytes = wat::parse_str(text).unwrap();
-    let (send, reports) = mpsc::channel();
-    let module = start(
+    start_module(
         engine,
         Limits {
             ticks,
@@ -145,11 +143,7 @@ fn timed(
         },
         move |engine| Component::from_binary(engine, &bytes),
         link,
-        move |end| {
-            let _ = send.send(end);
-        },
-    );
-    (module, reports)
+    )
 }
 
 #[test]

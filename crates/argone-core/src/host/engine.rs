@@ -1,33 +1,28 @@
-use std::ops::Deref;
+//! Track computing time and interrupt modules on a shared clock.
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wasmtime::{Config, Result, UpdateDeadline};
 
+/// A Wasmtime engine and the ticker shared by its modules.
 #[derive(Clone)]
-pub struct Engine(Arc<Ticker>);
+pub struct TimedEngine(Arc<Ticker>);
 
-impl Deref for Engine {
-    type Target = wasmtime::Engine;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.clock.engine
-    }
-}
-
-pub fn engine() -> Result<Engine> {
+/// Create an engine that ticks every 100 ms while it has work.
+pub fn engine() -> Result<TimedEngine> {
     let mut ticker = Ticker::new()?;
     let clock = ticker.clock.clone();
     ticker.thread = Some(thread::Builder::new().spawn(move || clock.run())?);
-    Ok(Engine(Arc::new(ticker)))
+    Ok(TimedEngine(Arc::new(ticker)))
 }
 
 /// For tests and benchmarks. Only the returned function advances time.
-pub fn engine_with_manual_ticks() -> Result<(Engine, impl Fn() + Send + Sync + 'static)> {
+pub fn engine_with_manual_ticks() -> Result<(TimedEngine, impl Fn() + Send + Sync + 'static)> {
     let ticker = Ticker::new()?;
     let clock = ticker.clock.clone();
-    Ok((Engine(Arc::new(ticker)), move || clock.tick()))
+    Ok((TimedEngine(Arc::new(ticker)), move || clock.tick()))
 }
 
 struct Ticker {
@@ -101,7 +96,12 @@ impl Clock {
 
 pub(super) struct Work(Arc<Ticker>);
 
-impl Engine {
+impl TimedEngine {
+    /// Borrow the engine used to compile components and create stores.
+    pub fn wasmtime(&self) -> &wasmtime::Engine {
+        &self.0.clock.engine
+    }
+
     pub(super) fn working(&self) -> Work {
         let clock = &self.0.clock;
         let mut work = clock.work.lock().unwrap();
@@ -131,7 +131,7 @@ impl Drop for Work {
 }
 
 pub(super) struct Watch {
-    pub engine: Engine,
+    pub engine: TimedEngine,
     stopped: AtomicBool,
     counter: Mutex<Counter>,
     limit: u64,
@@ -144,7 +144,7 @@ struct Counter {
 }
 
 impl Watch {
-    pub fn new(engine: &Engine, limit: u64) -> Self {
+    pub fn new(engine: &TimedEngine, limit: u64) -> Self {
         Self {
             engine: engine.clone(),
             stopped: AtomicBool::new(false),
@@ -162,7 +162,7 @@ impl Watch {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        self.engine.increment_epoch();
+        self.engine.wasmtime().increment_epoch();
     }
 
     pub fn stopped(&self) -> bool {

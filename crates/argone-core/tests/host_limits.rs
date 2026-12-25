@@ -1,12 +1,14 @@
+//! Test resource limits during component instantiation.
+
 use argone_core::host::{Limits, engine};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
 
 fn instantiate(text: &str, limits: Limits) -> Result<()> {
     let engine = engine()?;
-    let component = Component::from_binary(&engine, &wat::parse_str(text).unwrap())?;
-    let mut store = limits.store(&engine);
-    Linker::new(&engine).instantiate(&mut store, &component)?;
+    let component = Component::from_binary(engine.wasmtime(), &wat::parse_str(text).unwrap())?;
+    let mut store = limits.store(engine.wasmtime());
+    Linker::new(engine.wasmtime()).instantiate(&mut store, &component)?;
     Ok(())
 }
 
