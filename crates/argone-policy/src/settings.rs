@@ -58,7 +58,7 @@ impl std::error::Error for SettingError {}
 /// Settings declared so far, with one declaration per key.
 #[derive(Clone, Debug, Default)]
 pub struct Declarations {
-    settings: BTreeMap<String, Setting>,
+    settings: BTreeMap<String, (ModuleId, Setting)>,
 }
 
 /// Why a batch of setting declarations was refused.
@@ -91,7 +91,7 @@ impl Declarations {
             if self.settings.contains_key(&key) || pending.contains_key(&key) {
                 return Err(DeclarationError::RepeatedKey(key));
             }
-            pending.insert(key, setting);
+            pending.insert(key, (module.clone(), setting));
         }
         self.settings.extend(pending);
         Ok(())
@@ -180,7 +180,7 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
     declarations
         .settings
         .iter()
-        .map(|(key, setting)| (key.clone(), setting.resolve(key, layers)))
+        .map(|(key, (module, setting))| (key.clone(), setting.resolve(module, layers)))
         .collect()
 }
 
@@ -233,7 +233,7 @@ impl Setting {
         })
     }
 
-    fn resolve(&self, key: &str, layers: &Layers<'_>) -> Value {
+    fn resolve(&self, module: &ModuleId, layers: &Layers<'_>) -> Value {
         let permitted = match self.policy.effect {
             Effect::Inert => true,
             Effect::Ordinary => layers.trusted,
@@ -241,11 +241,11 @@ impl Setting {
         };
         if self.policy.project
             && permitted
-            && let Some(value) = self.value(key, layers.project, None)
+            && let Some(value) = self.value(module, layers.project, None)
         {
             return value;
         }
-        if let Some(value) = self.value(key, layers.yours, None) {
+        if let Some(value) = self.value(module, layers.yours, None) {
             return value;
         }
         let approval = match self.policy.effect {
@@ -253,7 +253,7 @@ impl Setting {
             Effect::Access => Some(layers.approved),
         };
         if self.policy.workbench
-            && let Some(value) = self.value(key, layers.workbench, approval)
+            && let Some(value) = self.value(module, layers.workbench, approval)
         {
             return value;
         }
@@ -263,9 +263,13 @@ impl Setting {
         }
     }
 
-    fn value<'a>(&self, key: &str, layer: &'a Table, approval: Option<&'a Table>) -> Option<Value> {
-        let (module, name) = key.rsplit_once('.')?;
-        let find = |table: &'a Table| table.get(module)?.get(name);
+    fn value<'a>(
+        &self,
+        module: &ModuleId,
+        layer: &'a Table,
+        approval: Option<&'a Table>,
+    ) -> Option<Value> {
+        let find = |table: &'a Table| table.get(module.as_str())?.get(self.name.as_str());
         let item = find(layer)?;
         match self.kind {
             Kind::Limit { min, max, .. } => {
