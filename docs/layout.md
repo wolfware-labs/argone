@@ -19,7 +19,7 @@ the results of the WASM call spike (#18).
 | Path | Package | Role |
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
-| `crates/argone-core` | `argone-core` | Shell and module host |
+| `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
 | `crates/argone-policy` | `argone-policy` | Module registry, [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Editor library |
