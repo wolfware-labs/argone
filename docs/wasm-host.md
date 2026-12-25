@@ -129,7 +129,8 @@ Before sending the report, the host releases waiting callers. A
 request that never started gets `Unavailable`. A request that started
 but produced no answer gets `Interrupted`. The host cleans up each
 request separately so a panic while dropping one call or its future
-still lets the other callers receive their results.
+still lets the other callers receive their results. The same holds if
+a caller's waker panics.
 
 The error text starts with the cause. The host replaces control,
 line-break and text-direction characters with spaces and limits the
