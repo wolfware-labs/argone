@@ -11,6 +11,7 @@ use argone_core::host::{
 use futures_util::FutureExt;
 use loop_wait::LOOP_WAIT;
 use std::future::poll_fn;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -493,6 +494,46 @@ fn a_panic_in_any_cleanup_step_is_still_reported() {
         store,
         (Ok(Ended::Stopped), Some(Err(RequestError::Interrupted))),
         "{link:?}, {linker:?}, {store:?}"
+    );
+}
+
+#[test]
+fn a_refused_call_that_panics_leaves_the_receiver_running() {
+    let (resume, loading) = mpsc::channel();
+    let (module, reports) = start_module(
+        &engine().unwrap(),
+        Limits {
+            unfinished: 1,
+            ..Limits::default()
+        },
+        move |engine| {
+            loading.recv_timeout(WAIT).unwrap();
+            load_ping(engine)
+        },
+        |_| Ok(()),
+    );
+    let first = ping(&module);
+    let permits = Permits::new(Limits {
+        requests: 1,
+        ..Limits::default()
+    });
+    let permit = permits.take(0, 0).unwrap();
+    let guard = PanicOnDrop;
+    let call: argone_core::host::Call<()> = Box::new(move |_, _| {
+        let _guard = guard;
+        Box::pin(async { Ok(((), 0)) })
+    });
+    let second = catch_unwind(AssertUnwindSafe(|| module.request(permit, call)))
+        .map(FutureExt::now_or_never);
+
+    resume.send(()).unwrap();
+    let first = wait(first);
+    module.stop();
+    let report = reports.recv_timeout(WAIT);
+    let permit_back = permits.take(0, 0).is_ok();
+    assert!(
+        second.is_err() && first == Ok(42) && report == Ok(Ended::Stopped) && permit_back,
+        "{second:?}, {first:?}, {report:?}, {permit_back:?}"
     );
 }
 

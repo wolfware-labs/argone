@@ -45,12 +45,13 @@ impl Module {
     /// for every caller. Return expected errors inside the answer.
     /// A full receiver returns [`RequestError::Busy`] without queuing work.
     pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
-        let call = Contained::new(self.watch.end.clone(), call);
         let requests = self.requests.clone();
         let request = match requests.reserve(permit) {
             Ok(request) => request,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
+        // The receiver answers only for work it has accepted.
+        let call = Contained::new(self.watch.end.clone(), call);
         let watch = self.watch.clone();
         let (reply, answer) = Reply::new(request, watch.end.clone());
         let work = watch.engine.working();
