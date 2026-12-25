@@ -3,7 +3,7 @@
 use argone_policy::manifest::{
     CommandRef, Entry, ManifestError, Version, embed, identify, parse, read,
 };
-use argone_policy::module::{ModuleId, Owner};
+use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::signature::{PublicKey, attach, signed_message, verify};
 use argone_policy::signer::{Signer, TrustedKeys};
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -119,6 +119,11 @@ fn refuses_a_damaged_file_or_unknown_format() {
         &damaged,
     ] {
         assert_eq!(read(bytes), Err(ManifestError::NotAComponent), "{bytes:?}");
+        assert_eq!(
+            embed(bytes, HEAD.as_bytes()),
+            Err(ManifestError::NotAComponent),
+            "{bytes:?}"
+        );
     }
     for byte in [2, 255] {
         let newer = [COMPONENT, b"\0\x12\x0fargone:manifest", &[byte, 255]].concat();
@@ -178,6 +183,10 @@ fn identifies_a_file_by_its_signer_or_content() {
 
 #[test]
 fn refuses_a_reserved_id_from_anyone_but_argone() {
+    assert_eq!(
+        ManifestError::ReservedId.to_string(),
+        ModuleError::ReservedId.to_string()
+    );
     let text = HEAD.replace("dev.example.hello", "git");
     let file = embed(COMPONENT, text.as_bytes()).unwrap();
     for signer in [Signer::Unsigned, Signer::Publisher(PublicKey([1; 32]))] {
@@ -423,11 +432,20 @@ fn limits_size_and_items() {
     assert_eq!(parse(&text), Err(ManifestError::TooLarge));
     assert_eq!(embed(COMPONENT, &text), Err(ManifestError::TooLarge));
 
-    let mut items = format!("{HEAD}services = [");
-    for i in 0..251 {
-        items.push_str(&format!("'s{i}',"));
-    }
-    items.push_str("]\nsubscriptions=['a']\nmenu=['x.a']\ntoolbar=['x.a']\n");
+    let services = |count| {
+        let mut text = format!("{HEAD}services = [");
+        for i in 0..count {
+            text.push_str(&format!("'s{i}',"));
+        }
+        text.push(']');
+        text
+    };
+    assert_eq!(
+        parse(services(257).as_bytes()),
+        Err(ManifestError::TooManyItems)
+    );
+    let mut items = services(251);
+    items.push_str("\nsubscriptions=['a']\nmenu=['x.a']\ntoolbar=['x.a']\n");
     items.push_str("commands=[{id='a',label='A'}]\ntool-windows=[{id='a',label='A'}]");
     assert!(parse(items.as_bytes()).is_ok());
     let extra = items.replace("subscriptions=['a']", "subscriptions=['a','b']");

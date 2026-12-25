@@ -27,18 +27,27 @@ pub const MAX_ITEMS: usize = 256;
 /// What a module declares before it runs.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Manifest {
+    /// The module ID claimed by this file. [`identify`] checks reserved IDs.
     pub id: ModuleId,
+    /// Display name of up to 60 characters.
     pub name: String,
+    /// This module's own version.
     pub version: Version,
+    /// The version of the Argone interface the module expects.
     pub interface: Version,
+    /// A single line of up to 200 characters, empty if omitted.
     pub description: String,
     /// Opaque service names. Compare the whole name, including any version.
     pub services: Vec<String>,
     /// Opaque event names. Compare the whole name, including any version.
     pub subscriptions: Vec<String>,
+    /// Commands this module provides.
     pub commands: Vec<Entry>,
+    /// Tool windows this module provides.
     pub tool_windows: Vec<Entry>,
+    /// Menu commands in the order the module requests.
     pub menu: Vec<CommandRef>,
+    /// Toolbar commands in the order the module requests.
     pub toolbar: Vec<CommandRef>,
 }
 
@@ -96,15 +105,25 @@ impl FromStr for Version {
 /// Why a manifest could not be read, written or attributed to a signer.
 #[derive(Debug, Eq, PartialEq)]
 pub enum ManifestError {
+    /// The component header or a section boundary is invalid.
     NotAComponent,
+    /// No top-level section holds a manifest.
     Missing,
+    /// The component has or would gain a second manifest section.
     Repeated,
+    /// A signature section prevents embedding a manifest.
     Signed,
+    /// The format byte requires a newer Argone.
     NewerFormat,
+    /// The TOML text exceeds [`MAX_BYTES`].
     TooLarge,
+    /// The six lists together exceed [`MAX_ITEMS`].
     TooManyItems,
+    /// A publisher or unsigned module claimed an ID reserved for Argone.
     ReservedId,
+    /// Invalid format or document. The reason is escaped and may be truncated.
     Malformed(String),
+    /// The named key has a value outside the manifest rules.
     Invalid(&'static str),
 }
 
@@ -203,8 +222,10 @@ struct Document {
     services: Vec<String>,
     #[serde(default)]
     subscriptions: Vec<String>,
+    /// Maps require named fields. A derived struct also accepts `['greet', 'Say hello']`.
     #[serde(default)]
     commands: Vec<BTreeMap<String, String>>,
+    /// Maps reject positional arrays for tool windows just as they do for commands.
     #[serde(default)]
     tool_windows: Vec<BTreeMap<String, String>>,
     #[serde(default)]

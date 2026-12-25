@@ -27,6 +27,7 @@ fn accepts_ids_of_dotted_parts() {
 
 #[test]
 fn refuses_every_other_spelling() {
+    assert_eq!(ModuleError::InvalidId.to_string(), "invalid module ID");
     for text in [
         "",
         " ",
@@ -72,6 +73,10 @@ fn refuses_every_other_spelling() {
 
 #[test]
 fn reserves_ids_without_a_dot_for_argone() {
+    assert_eq!(
+        ModuleError::ReservedId.to_string(),
+        "module IDs without a dot belong to Argone"
+    );
     let publisher = Owner::Publisher(PublicKey([1; 32]));
     let content = Owner::Content([1; 32]);
     let git = "git".parse::<ModuleId>().unwrap();
