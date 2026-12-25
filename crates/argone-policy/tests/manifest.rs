@@ -37,6 +37,13 @@ label = 'Greetings'
 ";
 
 #[test]
+fn refuses_the_text_that_stopped_the_parser() {
+    let text = format!("k={{{},b}}\n[t]\n", vec!["a"; 81].join("."));
+    let result = parse(text.as_bytes());
+    assert!(matches!(result, Err(ManifestError::Malformed(_))));
+}
+
+#[test]
 fn reads_what_was_embedded() {
     let file = embed(COMPONENT, FULL.as_bytes()).unwrap();
     let manifest = read(&file).unwrap();
