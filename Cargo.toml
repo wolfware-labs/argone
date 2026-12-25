@@ -4,6 +4,7 @@ members = [
     "crates/argone",
     "crates/argone-abi",
     "crates/argone-core",
+    "crates/argone-os",
     "crates/argone-policy",
     "native/editor",
     "features/minimal",
@@ -34,3 +35,4 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 sha2 = { version = "0.11.3", default-features = false }
 toml_edit = "0.25.21"
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
