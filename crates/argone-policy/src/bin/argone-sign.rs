@@ -1,4 +1,4 @@
-//! Prepare signing messages, attach signatures and check who signed a component.
+//! Embed manifests, prepare signing messages, attach signatures and check signed components.
 #![forbid(unsafe_code)]
 
 use std::env;
@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use argone_policy::manifest;
 use argone_policy::signature::{PublicKey, SignatureError, attach, signed_message};
 use argone_policy::signer::{Signer, TrustedKeys};
 
@@ -30,6 +31,20 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn read_module(module: &Path) -> Result<Vec<u8>, String> {
     fs::read(module).map_err(|error| format!("{module:?}: {error}"))
+}
+
+fn embed_file(module: &Path, source: &Path, output: &Path) -> Result<(), String> {
+    let file = read_module(module)?;
+    let mut text = Vec::new();
+    File::open(source)
+        .and_then(|file| {
+            file.take(manifest::MAX_BYTES as u64 + 1)
+                .read_to_end(&mut text)
+        })
+        .map_err(|error| format!("{source:?}: {error}"))?;
+    let packed = manifest::embed(&file, &text)
+        .map_err(|error| format!("{module:?} with {source:?}: {error}"))?;
+    save(output, &packed)
 }
 
 fn message(module: &Path, output: &Path) -> Result<(), String> {
@@ -84,17 +99,27 @@ fn require_argone(signer: Signer) -> Result<(), &'static str> {
     }
 }
 
+fn require_packaged(signer: Signer, file: &[u8]) -> Result<(), String> {
+    require_argone(signer)?;
+    manifest::read(file)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 fn check(module: &Path) -> Result<(), String> {
     let file = read_module(module)?;
     let signer = TrustedKeys::built_in()
         .signer(&file)
         .map_err(|error| format!("{module:?}: {error}"))?;
-    require_argone(signer).map_err(|error| format!("{module:?}: {error}"))
+    require_packaged(signer, &file).map_err(|error| format!("{module:?}: {error}"))
 }
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
     let result = match args.as_slice() {
+        [cmd, module, source, output] if cmd.as_os_str() == "embed" => {
+            embed_file(module, source, output)
+        }
         [cmd, module] if cmd.as_os_str() == "check" => check(module),
         [cmd, module, output] if cmd.as_os_str() == "message" => message(module, output),
         [cmd, module, key, signature, output] if cmd.as_os_str() == "attach" => {
@@ -102,7 +127,8 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: argone-sign message <module.wasm> <message.bin> or \
+                "usage: argone-sign embed <module.wasm> <manifest.toml> <packed.wasm> or \
+                 argone-sign message <module.wasm> <message.bin> or \
                  argone-sign attach <module.wasm> <key.hex> <signature.bin> <signed.wasm> or \
                  argone-sign check <module.wasm>"
             );
@@ -125,6 +151,22 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packaged_module_needs_a_manifest() {
+        let component = b"\0asm\x0d\0\x01\0";
+        let text = b"id='git'\nname='Git'\nversion='1.2.3'\ninterface='0.1.0'\n";
+        let packed = manifest::embed(component, text).unwrap();
+        assert_eq!(require_packaged(Signer::Argone, &packed), Ok(()));
+        assert_eq!(
+            require_packaged(Signer::Argone, component).unwrap_err(),
+            "no manifest section"
+        );
+        assert_eq!(
+            require_packaged(Signer::Unsigned, component).unwrap_err(),
+            "not signed"
+        );
+    }
 
     #[test]
     fn accepts_only_argone() {

@@ -1,15 +1,17 @@
 //! Resolve declared settings without reading files or starting programs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::RangeInclusive;
 
 use toml_edit::{Item, Table};
 
-/// A checked declaration for a dotted key in the settings tables.
+use crate::module::{ModuleId, is_part};
+
+/// A checked setting name and declaration within one module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Setting {
-    key: String,
+    name: String,
     kind: Kind,
     policy: Policy,
 }
@@ -28,6 +30,8 @@ pub struct Policy {
 /// Why a setting could not be constructed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingError {
+    /// The name is not a single module ID part.
+    InvalidName(String),
     /// The limit has no allowed values.
     EmptyRange(String),
     /// The limit's default falls outside its inclusive bounds.
@@ -39,9 +43,12 @@ pub enum SettingError {
 impl fmt::Display for SettingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyRange(key) => write!(f, "limit {key:?} has an empty range"),
-            Self::DefaultOutOfRange(key) => write!(f, "default for limit {key:?} is out of range"),
-            Self::InertText(key) => write!(f, "text setting {key:?} cannot be inert"),
+            Self::InvalidName(name) => write!(f, "invalid setting name {name:?}"),
+            Self::EmptyRange(name) => write!(f, "limit {name:?} has an empty range"),
+            Self::DefaultOutOfRange(name) => {
+                write!(f, "default for limit {name:?} is out of range")
+            }
+            Self::InertText(name) => write!(f, "text setting {name:?} cannot be inert"),
         }
     }
 }
@@ -51,7 +58,7 @@ impl std::error::Error for SettingError {}
 /// Settings declared so far, with one declaration per key.
 #[derive(Clone, Debug, Default)]
 pub struct Declarations {
-    settings: BTreeMap<String, Setting>,
+    settings: BTreeMap<String, (ModuleId, Setting)>,
 }
 
 /// Why a batch of setting declarations was refused.
@@ -72,21 +79,21 @@ impl fmt::Display for DeclarationError {
 impl std::error::Error for DeclarationError {}
 
 impl Declarations {
-    /// Add one batch of settings. Keys match exactly.
+    /// Add one module's settings. Each key is the module ID, a dot and the name.
     ///
     /// # Errors
     /// Returns [`DeclarationError::RepeatedKey`] if a key was already declared
     /// or appears twice in this batch. All declarations stay unchanged on error.
-    pub fn add(&mut self, batch: Vec<Setting>) -> Result<(), DeclarationError> {
-        let mut keys = BTreeSet::new();
-        for setting in &batch {
-            if self.settings.contains_key(&setting.key) || !keys.insert(&setting.key) {
-                return Err(DeclarationError::RepeatedKey(setting.key.clone()));
-            }
-        }
+    pub fn add(&mut self, module: &ModuleId, batch: Vec<Setting>) -> Result<(), DeclarationError> {
+        let mut pending = BTreeMap::new();
         for setting in batch {
-            self.settings.insert(setting.key.clone(), setting);
+            let key = format!("{module}.{}", setting.name);
+            if self.settings.contains_key(&key) || pending.contains_key(&key) {
+                return Err(DeclarationError::RepeatedKey(key));
+            }
+            pending.insert(key, (module.clone(), setting));
         }
+        self.settings.extend(pending);
         Ok(())
     }
 }
@@ -150,17 +157,21 @@ pub struct Layers<'a> {
 /// Interim home of the editor's declarations until it supplies them through the ABI.
 ///
 /// # Panics
-/// Panics if the built-in undo limit has an invalid range or default.
-pub fn built_in() -> Vec<Setting> {
+/// Panics if the editor ID or a built-in declaration is invalid, or a key repeats.
+pub fn built_in() -> Declarations {
     let policy = Policy {
         effect: Effect::Inert,
         workbench: true,
         project: true,
     };
-    vec![
-        Setting::limit("editor.undo-limit-mib".into(), 16, 1..=256, policy)
-            .expect("the built-in undo limit is within its bounds"),
-    ]
+    let editor = "editor".parse().expect("valid editor ID");
+    let undo =
+        Setting::limit("undo-limit-mib".into(), 16, 1..=256, policy).expect("valid undo limit");
+    let mut declarations = Declarations::default();
+    declarations
+        .add(&editor, vec![undo])
+        .expect("distinct editor settings");
+    declarations
 }
 
 /// Resolve each declared key. Later usable values win in the order
@@ -169,7 +180,7 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
     declarations
         .settings
         .iter()
-        .map(|(key, setting)| (key.clone(), setting.resolve(layers)))
+        .map(|(key, (module, setting))| (key.clone(), setting.resolve(module, layers)))
         .collect()
 }
 
@@ -177,23 +188,27 @@ impl Setting {
     /// Declare a numeric limit. Only values from layers are clamped.
     ///
     /// # Errors
+    /// Returns [`SettingError::InvalidName`] unless the name is a single module ID part.
     /// Returns [`SettingError::EmptyRange`] for an empty range or
     /// [`SettingError::DefaultOutOfRange`] if the default lies outside it.
     pub fn limit(
-        key: String,
+        name: String,
         default: u64,
         bounds: RangeInclusive<u64>,
         policy: Policy,
     ) -> Result<Self, SettingError> {
+        if !is_part(&name) {
+            return Err(SettingError::InvalidName(name));
+        }
         if bounds.is_empty() {
-            return Err(SettingError::EmptyRange(key));
+            return Err(SettingError::EmptyRange(name));
         }
         if !bounds.contains(&default) {
-            return Err(SettingError::DefaultOutOfRange(key));
+            return Err(SettingError::DefaultOutOfRange(name));
         }
         let (min, max) = bounds.into_inner();
         Ok(Self {
-            key,
+            name,
             kind: Kind::Limit { default, min, max },
             policy,
         })
@@ -202,19 +217,23 @@ impl Setting {
     /// Declare a text setting.
     ///
     /// # Errors
+    /// Returns [`SettingError::InvalidName`] unless the name is a single module ID part.
     /// Returns [`SettingError::InertText`] for [`Effect::Inert`].
-    pub fn text(key: String, default: String, policy: Policy) -> Result<Self, SettingError> {
+    pub fn text(name: String, default: String, policy: Policy) -> Result<Self, SettingError> {
+        if !is_part(&name) {
+            return Err(SettingError::InvalidName(name));
+        }
         if policy.effect == Effect::Inert {
-            return Err(SettingError::InertText(key));
+            return Err(SettingError::InertText(name));
         }
         Ok(Self {
-            key,
+            name,
             kind: Kind::Text { default },
             policy,
         })
     }
 
-    fn resolve(&self, layers: &Layers<'_>) -> Value {
+    fn resolve(&self, module: &ModuleId, layers: &Layers<'_>) -> Value {
         let permitted = match self.policy.effect {
             Effect::Inert => true,
             Effect::Ordinary => layers.trusted,
@@ -222,11 +241,11 @@ impl Setting {
         };
         if self.policy.project
             && permitted
-            && let Some(value) = self.value(layers.project, None)
+            && let Some(value) = self.value(module, layers.project, None)
         {
             return value;
         }
-        if let Some(value) = self.value(layers.yours, None) {
+        if let Some(value) = self.value(module, layers.yours, None) {
             return value;
         }
         let approval = match self.policy.effect {
@@ -234,7 +253,7 @@ impl Setting {
             Effect::Access => Some(layers.approved),
         };
         if self.policy.workbench
-            && let Some(value) = self.value(layers.workbench, approval)
+            && let Some(value) = self.value(module, layers.workbench, approval)
         {
             return value;
         }
@@ -244,15 +263,13 @@ impl Setting {
         }
     }
 
-    fn value<'a>(&self, layer: &'a Table, approval: Option<&'a Table>) -> Option<Value> {
-        let find = |table: &'a Table| {
-            let mut parts = self.key.split('.');
-            let mut item = table.get(parts.next()?)?;
-            for part in parts {
-                item = item.get(part)?;
-            }
-            Some(item)
-        };
+    fn value<'a>(
+        &self,
+        module: &ModuleId,
+        layer: &'a Table,
+        approval: Option<&'a Table>,
+    ) -> Option<Value> {
+        let find = |table: &'a Table| table.get(module.as_str())?.get(self.name.as_str());
         let item = find(layer)?;
         match self.kind {
             Kind::Limit { min, max, .. } => {

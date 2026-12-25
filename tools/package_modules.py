@@ -4,13 +4,20 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
+from typing import NamedTuple
 
 
 TARGET = "wasm32-wasip2"
+
+
+class Module(NamedTuple):
+    artifact: Path
+    manifest: Path
+    version: str
 
 
 def modules(root):
@@ -29,7 +36,11 @@ def modules(root):
         libraries = [target["name"] for target in package["targets"] if "cdylib" in target["kind"]]
         if len(libraries) != 1:
             raise ValueError(f"{name} must have exactly one cdylib target")
-        result[name] = release / f"{libraries[0]}.wasm"
+        with (directory / "Cargo.toml").open("rb") as file:
+            version = tomllib.load(file).get("package", {}).get("version")
+        if not isinstance(version, str):
+            raise ValueError(f"{name} must set its own version")
+        result[name] = Module(release / f"{libraries[0]}.wasm", directory / "manifest.toml", package["version"])
     if not result:
         raise ValueError("no modules under features/")
     return result
@@ -42,10 +53,26 @@ def argone_sign(*args):
 
 
 def prepare(packages, output):
-    for name, artifact in packages.items():
+    declared = {}
+    for package in packages.values():
+        with package.manifest.open("rb") as file:
+            try:
+                manifest = tomllib.load(file)
+            except ValueError as error:
+                raise ValueError(f"{package.manifest}: {error}") from error
+        if manifest.get("version") != package.version:
+            raise ValueError(f"{package.manifest}: expected version {package.version}")
+        module_id = manifest.get("id")
+        if not isinstance(module_id, str):
+            raise ValueError(f"{package.manifest}: expected a module ID string")
+        if module_id in declared:
+            raise ValueError(f"{package.manifest} and {declared[module_id]} use the same module ID {module_id!a}")
+        declared[module_id] = package.manifest
+
+    for name, package in packages.items():
         subprocess.run(["cargo", "build", "--locked", "--release", "--target", TARGET, "-p", name], check=True)
         module = output / f"{name}.wasm"
-        shutil.copyfile(artifact, module)
+        argone_sign("embed", package.artifact, package.manifest, module)
         argone_sign("message", module, module.with_suffix(".message"))
 
 

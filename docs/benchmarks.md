@@ -42,9 +42,9 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
-| `settings.construct.limit` | Create one limit after checking its bounds and default |
-| `settings.construct.text` | Check the effect and create one text setting |
-| `settings.construct.rejected` | Reject reversed bounds, an out-of-range default and inert text, then format the three errors |
+| `settings.construct.limit` | Create one limit after checking its name, bounds and default |
+| `settings.construct.text` | Check the name and effect and create one text setting |
+| `settings.construct.rejected` | Reject a dotted name, reversed bounds, an out-of-range default and inert text, then format the four errors |
 | `settings.declare.1000` | Add one batch of 1,000 text settings to an empty set of declarations |
 | `settings.resolve.1000` | Resolve 1,000 text settings set in every layer with a trusted project |
 
@@ -92,6 +92,26 @@ fields with times in nanoseconds.
 | `v1`, `latency`, name | Event ID, start, end |
 | `v1`, `throughput`, name | Bytes, elapsed time |
 
+## Module manifests
+
+```sh
+cargo bench --locked -p argone-policy --bench manifest --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/manifest.rs) prepares
+the components and checks the results before timing each operation.
+The small [manifest](manifest.md) contains just the four required keys.
+
+| Row | One operation |
+|---|---|
+| `module.id.parse` | Parse `dev.example.hello` as a module ID. |
+| `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |
+| `manifest.read.small` | Read the small manifest from a 3 MiB component. |
+| `manifest.identify.unsigned.3mib` | Read the small manifest and hash the entire 3 MiB file to identify its owner. |
+| `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
+| `manifest.read.largest` | Read 64 KiB of TOML with 128 commands, each with a 60-character label, and 128 menu entries. |
+| `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
+
 ## Caller chains
 
 ```sh
@@ -99,8 +119,9 @@ cargo bench --locked -p argone-policy --bench chain --profile release
 ```
 
 The [benchmark](../crates/argone-policy/benches/chain.rs) checks the
-chains before timing 100,000 operations per row. Each pass leaves the
-sender's chain intact. The number in the row name counts the modules
+chains before timing 100,000 operations per row. A chain holds module
+identities, each with an ID and an owner. Passing a request leaves the
+sender's chain intact. The number in the row name counts the identities
 in the resulting chain.
 
 | Row | One operation |

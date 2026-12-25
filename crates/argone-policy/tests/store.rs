@@ -32,6 +32,13 @@ fn write_store(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn refuses_the_text_that_stopped_the_parser() {
+    let text = format!("k={{{},b}}\n[t]\n", vec!["a"; 81].join("."));
+    let error = read(text.as_bytes(), MAX_BYTES).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+}
+
 #[cfg(unix)]
 #[test]
 fn creates_an_owner_only_folder_and_store() -> io::Result<()> {

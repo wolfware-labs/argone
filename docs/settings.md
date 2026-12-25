@@ -29,7 +29,24 @@ If you change that workbench's limit to 32 and a project sets it to 80,
 the result is 80 MiB. If the project supplies `"80"` instead, the string
 is skipped and your 32 MiB wins.
 
+Each module has one table. For example, if a plugin with the ID
+`dev.example.hello` declares a setting named `color`, use this table.
+
+```toml
+['dev.example.hello']
+color = 'blue'
+```
+
+The quotes are required because the ID contains dots. Without them,
+TOML creates a nested table that has no effect on this setting.
+
 ## Declaring settings
+
+A key consists of the module ID, a dot and the setting name. The name
+starts with a lowercase ASCII letter. The rest may contain lowercase
+ASCII letters, digits or hyphens. The whole name can be at most 64 bytes.
+Both constructors reject any other name, including one with dots.
+Pass the module ID once per batch to `Declarations::add`.
 
 Argone checks each setting when it is created. `Setting::limit` rejects
 an empty range, including one with reversed bounds. The default must
@@ -38,7 +55,7 @@ the workbench, your changes and the project are clamped.
 
 `Setting::text` rejects an inert declaration because text could name a
 program or a host. Both constructors return a `SettingError` with the
-key if the declaration is invalid.
+setting name if the declaration is invalid.
 
 Argone looks up only declared keys. Each key can be declared only once.
 If a batch repeats a key from an earlier batch or uses the same key twice,
