@@ -56,7 +56,10 @@ def prepare(packages, output):
     declared = {}
     for package in packages.values():
         with package.manifest.open("rb") as file:
-            manifest = tomllib.load(file)
+            try:
+                manifest = tomllib.load(file)
+            except ValueError as error:
+                raise ValueError(f"{package.manifest}: {error}") from error
         if manifest.get("version") != package.version:
             raise ValueError(f"{package.manifest}: expected version {package.version}")
         module_id = manifest.get("id")

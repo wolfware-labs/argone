@@ -99,11 +99,12 @@ class PackagingTests(unittest.TestCase):
         tool = runpy.run_path(str(TOOL))
         packages = {name: self.module(tool, name) for name in ("first", "second")}
         manifest = packages["second"].manifest
-        for version in ("version='1.2.4'", "version='1.2'", "version=123", "", "version=["):
+        for version in (b"version='1.2.4'", b"version='1.2'", b"version=123", b"", b"version=[", b"\xff"):
             with self.subTest(version=version), mock.patch("subprocess.run") as run:
-                manifest.write_text(f"id='second'\n{version}", encoding="utf-8")
-                with self.assertRaises(ValueError):
+                manifest.write_bytes(b"id='second'\n" + version)
+                with self.assertRaises(ValueError) as raised:
                     tool["prepare"](packages, self.unsigned)
+                self.assertIn(str(manifest), str(raised.exception))
                 run.assert_not_called()
         manifest.unlink()
         with mock.patch("subprocess.run") as run:
