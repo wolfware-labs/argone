@@ -7,7 +7,7 @@ use argone_policy::settings::{
     Declarations, Effect, Layers, Policy, Setting, Value, built_in, resolve,
 };
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, read};
-use toml_edit::{Table, value};
+use toml_edit::{Item, Table, value};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -25,12 +25,15 @@ fn main() -> io::Result<()> {
         project: project.as_table(),
         trusted: false,
     };
+    let editor = "editor".parse().unwrap();
     let declare = |batch| {
         let mut declarations = Declarations::default();
-        declarations.add(black_box(batch)).expect("distinct keys");
+        declarations
+            .add(black_box(&editor), black_box(batch))
+            .expect("distinct keys");
         declarations
     };
-    let current = || resolve(black_box(&declare(built_in())), black_box(&layers));
+    let current = || resolve(black_box(&built_in()), black_box(&layers));
     assert_eq!(current()["editor.undo-limit-mib"], Value::Limit(64));
     bench::measure("settings.resolve.built_in", 100_000, current)?;
 
@@ -46,8 +49,8 @@ fn main() -> io::Result<()> {
     let text =
         |key| Setting::text(key, "default".into(), black_box(policy)).expect("ordinary text");
     let defaults = resolve(&declare(vec![limit(), text("color".into())]), &layers);
-    assert_eq!(defaults["key"], Value::Limit(3));
-    assert_eq!(defaults["color"], Value::Text("default".into()));
+    assert_eq!(defaults["editor.key"], Value::Limit(3));
+    assert_eq!(defaults["editor.color"], Value::Text("default".into()));
     bench::measure("settings.construct.limit", 100_000, limit)?;
     bench::measure("settings.construct.text", 100_000, || text("key".into()))?;
 
@@ -57,6 +60,7 @@ fn main() -> io::Result<()> {
     };
     let rejected = || {
         [
+            Setting::limit("other.key".into(), 3, 1..=10, policy),
             Setting::limit("key".into(), 3, black_box(4)..=2, policy),
             Setting::limit("key".into(), black_box(11), 1..=10, policy),
             Setting::text("key".into(), "default".into(), black_box(inert)),
@@ -67,6 +71,11 @@ fn main() -> io::Result<()> {
     bench::measure("settings.construct.rejected", 100_000, rejected)?;
 
     let mut settings = Vec::new();
+    let layer = |values| {
+        let mut layer = Table::new();
+        layer.insert("editor", Item::Table(values));
+        layer
+    };
     let mut workbench = Table::new();
     let mut yours = Table::new();
     let mut project = Table::new();
@@ -78,10 +87,10 @@ fn main() -> io::Result<()> {
         settings.push(text(key));
     }
     let layers = Layers {
-        workbench: &workbench,
+        workbench: &layer(workbench),
         approved: &empty,
-        yours: &yours,
-        project: &project,
+        yours: &layer(yours),
+        project: &layer(project),
         trusted: true,
     };
     let mut batches = vec![settings.clone(); 100].into_iter();

@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
+use argone_policy::module::ModuleId;
 use argone_policy::settings::{
     DeclarationError, Declarations, Effect, Layers, Policy, Setting, SettingError, Value, built_in,
     resolve,
@@ -15,6 +16,10 @@ use toml_edit::{Table, value};
 mod private;
 
 const UNDO: &str = "editor.undo-limit-mib";
+
+fn id(text: &str) -> ModuleId {
+    text.parse().unwrap()
+}
 
 fn table(text: &str) -> Table {
     read(text.as_bytes(), MAX_UNTRUSTED_BYTES)
@@ -30,9 +35,7 @@ fn undo(workbench: &str, yours: &str, project: &str) -> Value {
         project: &table(project),
         trusted: false,
     };
-    resolve(&declarations(built_in()), &layers)
-        .remove(UNDO)
-        .unwrap()
+    resolve(&built_in(), &layers).remove(UNDO).unwrap()
 }
 
 #[test]
@@ -99,6 +102,8 @@ fn skips_values_it_cannot_use() {
         "editor = 3",
         "[[editor]]\nundo-limit-mib = 64",
         "Editor.undo-limit-mib = 64",
+        "editor.Undo-limit-mib = 64",
+        "['editor.undo-limit-mib']\nkey = 64",
         "'editor.undo-limit-mib' = 64",
     ] {
         assert_eq!(
@@ -138,7 +143,7 @@ fn limit_setting(effect: Effect) -> Setting {
 
 fn declarations(batch: Vec<Setting>) -> Declarations {
     let mut declarations = Declarations::default();
-    declarations.add(batch).unwrap();
+    declarations.add(&id("editor"), batch).unwrap();
     declarations
 }
 
@@ -184,7 +189,10 @@ fn accepts_both_endpoints_as_defaults() {
         let setting =
             Setting::limit("key".into(), default, bounds, policy(Effect::Access)).unwrap();
         let settings = declarations(vec![setting]);
-        assert_eq!(resolve(&settings, &layers)["key"], Value::Limit(default));
+        assert_eq!(
+            resolve(&settings, &layers)["editor.key"],
+            Value::Limit(default)
+        );
     }
 }
 
@@ -209,7 +217,7 @@ fn refuses_a_repeated_key_across_batches_in_either_order() {
         workbench: &empty,
         approved: &empty,
         yours: &empty,
-        project: &table("key = 'project'"),
+        project: &table("editor.key = 'project'"),
         trusted: true,
     };
     for (first, second, expected) in [
@@ -217,10 +225,12 @@ fn refuses_a_repeated_key_across_batches_in_either_order() {
         (Effect::Access, Effect::Ordinary, "default"),
     ] {
         let mut declared = declarations(vec![text_setting(first)]);
-        let error = declared.add(vec![text_setting(second)]).unwrap_err();
-        assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
+        let error = declared
+            .add(&id("editor"), vec![text_setting(second)])
+            .unwrap_err();
+        assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
         assert_eq!(
-            resolve(&declared, &layers)["key"],
+            resolve(&declared, &layers)["editor.key"],
             Value::Text(expected.into())
         );
     }
@@ -231,11 +241,11 @@ fn refuses_a_repeated_key_in_one_batch() {
     let mut declared = Declarations::default();
     let setting = text_setting(Effect::Ordinary);
     let error = declared
-        .add(vec![setting.clone(), setting.clone()])
+        .add(&id("editor"), vec![setting.clone(), setting.clone()])
         .unwrap_err();
-    assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
-    assert!(error.to_string().contains(r#""key""#));
-    declared.add(vec![setting]).unwrap();
+    assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
+    assert!(error.to_string().contains(r#""editor.key""#));
+    declared.add(&id("editor"), vec![setting]).unwrap();
 }
 
 #[test]
@@ -243,9 +253,9 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
     let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
     let new = Setting::text("color".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
     let error = declared
-        .add(vec![new, text_setting(Effect::Ordinary)])
+        .add(&id("editor"), vec![new, text_setting(Effect::Ordinary)])
         .unwrap_err();
-    assert_eq!(error, DeclarationError::RepeatedKey("key".into()));
+    assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
 
     let empty = Table::new();
     let layers = Layers {
@@ -256,26 +266,81 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
         trusted: false,
     };
     let result = resolve(&declared, &layers);
-    assert!(!result.contains_key("color"));
-    assert_eq!(result["key"], Value::Text("default".into()));
+    assert!(!result.contains_key("editor.color"));
+    assert_eq!(result["editor.key"], Value::Text("default".into()));
 }
 
 #[test]
-fn distinct_batches_match_keys_exactly() {
-    let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
-    let other = Setting::text("Key".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
-    declared.add(vec![other]).unwrap();
+fn each_module_has_one_table() {
+    let mut declared = Declarations::default();
+    for module in ["editor", "editor.key", "dev.editor"] {
+        declared
+            .add(&id(module), vec![text_setting(Effect::Ordinary)])
+            .unwrap();
+    }
     let empty = Table::new();
+    let values = |text| {
+        let layers = Layers {
+            workbench: &empty,
+            approved: &empty,
+            yours: &table(text),
+            project: &empty,
+            trusted: false,
+        };
+        resolve(&declared, &layers)
+    };
+    let result =
+        values("[editor]\nkey='one'\n['editor.key']\nkey='two'\n['dev.editor']\nkey='three'");
+    assert_eq!(result["editor.key"], Value::Text("one".into()));
+    assert_eq!(result["editor.key.key"], Value::Text("two".into()));
+    assert_eq!(result["dev.editor.key"], Value::Text("three".into()));
+    let nested = values("dev.editor.key = 'nested'");
+    for key in result.keys() {
+        assert_eq!(nested[key], Value::Text("default".into()), "{key}");
+    }
+}
+
+#[test]
+fn approval_belongs_to_one_module() {
+    let mut declared = declarations(vec![text_setting(Effect::Access)]);
+    declared
+        .add(&id("dev.editor"), vec![text_setting(Effect::Access)])
+        .unwrap();
     let layers = Layers {
-        workbench: &empty,
-        approved: &empty,
-        yours: &table("key = 'one'\nKey = 'two'"),
-        project: &empty,
+        workbench: &table("editor.key='one'\n'dev.editor'.key='one'"),
+        approved: &table("'dev.editor'.key='one'"),
+        yours: &Table::new(),
+        project: &Table::new(),
         trusted: false,
     };
     let result = resolve(&declared, &layers);
-    assert_eq!(result["key"], Value::Text("one".into()));
-    assert_eq!(result["Key"], Value::Text("two".into()));
+    assert_eq!(result["editor.key"], Value::Text("default".into()));
+    assert_eq!(result["dev.editor.key"], Value::Text("one".into()));
+}
+
+#[test]
+fn refuses_a_name_that_reaches_outside_the_module() {
+    for name in [
+        "",
+        "other.key",
+        "Key",
+        "a b",
+        ".key",
+        "key.",
+        "2key",
+        &"a".repeat(65),
+    ] {
+        for setting in [
+            Setting::limit(name.into(), 3, 1..=10, policy(Effect::Ordinary)),
+            Setting::text(name.into(), "default".into(), policy(Effect::Ordinary)),
+            Setting::limit(name.into(), 0, 1..=10, policy(Effect::Inert)),
+            Setting::text(name.into(), "default".into(), policy(Effect::Inert)),
+        ] {
+            let error = setting.unwrap_err();
+            assert_eq!(error, SettingError::InvalidName(name.into()));
+            assert!(error.to_string().contains(&format!("{name:?}")));
+        }
+    }
 }
 
 #[test]
@@ -289,8 +354,8 @@ fn resolved_keys_outlive_their_declarations() {
         trusted: false,
     };
     let result = {
-        let key = format!("{}.color", "editor");
-        let setting = Setting::text(key, "default".into(), policy(Effect::Ordinary)).unwrap();
+        let setting =
+            Setting::text("color".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
         let settings = declarations(vec![setting]);
         resolve(&settings, &layers)
     };
@@ -308,13 +373,13 @@ fn untrusted_projects_set_only_inert_settings() {
             let layers = Layers {
                 workbench: &Table::new(),
                 approved: &Table::new(),
-                yours: &table("key = 4"),
-                project: &table("key = 5"),
+                yours: &table("editor.key = 4"),
+                project: &table("editor.key = 5"),
                 trusted,
             };
             let setting = limit_setting(effect);
             assert_eq!(
-                resolve(&declarations(vec![setting]), &layers)["key"],
+                resolve(&declarations(vec![setting]), &layers)["editor.key"],
                 Value::Limit(expected)
             );
             let restricted = Policy {
@@ -323,7 +388,7 @@ fn untrusted_projects_set_only_inert_settings() {
             };
             let setting = Setting::limit("key".into(), 3, 1..=10, restricted).unwrap();
             assert_eq!(
-                resolve(&declarations(vec![setting]), &layers)["key"],
+                resolve(&declarations(vec![setting]), &layers)["editor.key"],
                 Value::Limit(4)
             );
         }
@@ -333,14 +398,14 @@ fn untrusted_projects_set_only_inert_settings() {
 #[test]
 fn projects_never_set_access() {
     let layers = Layers {
-        workbench: &table("key = 'approved'"),
-        approved: &table("key = 'approved'"),
+        workbench: &table("editor.key = 'approved'"),
+        approved: &table("editor.key = 'approved'"),
         yours: &Table::new(),
-        project: &table("key = 'project'"),
+        project: &table("editor.key = 'project'"),
         trusted: true,
     };
     assert_eq!(
-        resolve(&declarations(vec![text_setting(Effect::Access)]), &layers)["key"],
+        resolve(&declarations(vec![text_setting(Effect::Access)]), &layers)["editor.key"],
         Value::Text("approved".into())
     );
 }
@@ -348,7 +413,7 @@ fn projects_never_set_access() {
 #[test]
 fn workbench_access_waits_for_approval() {
     let layers = Layers {
-        workbench: &table("key = 'one'"),
+        workbench: &table("editor.key = 'one'"),
         approved: &Table::new(),
         yours: &Table::new(),
         project: &Table::new(),
@@ -356,16 +421,16 @@ fn workbench_access_waits_for_approval() {
     };
     let ordinary = declarations(vec![text_setting(Effect::Ordinary)]);
     assert_eq!(
-        resolve(&ordinary, &layers)["key"],
+        resolve(&ordinary, &layers)["editor.key"],
         Value::Text("one".into())
     );
 
     for (workbench, approved, expected) in [
-        ("key = 'one'", "", "default"),
-        ("key = 'one'", "key = 'one'", "one"),
-        ("key = 'two'", "key = 'one'", "default"),
-        ("", "key = 'one'", "default"),
-        ("key = 1", "key = 1", "default"),
+        ("editor.key = 'one'", "", "default"),
+        ("editor.key = 'one'", "editor.key = 'one'", "one"),
+        ("editor.key = 'two'", "editor.key = 'one'", "default"),
+        ("", "editor.key = 'one'", "default"),
+        ("editor.key = 1", "editor.key = 1", "default"),
     ] {
         let layers = Layers {
             workbench: &table(workbench),
@@ -376,7 +441,7 @@ fn workbench_access_waits_for_approval() {
         };
         let setting = text_setting(Effect::Access);
         assert_eq!(
-            resolve(&declarations(vec![setting]), &layers)["key"],
+            resolve(&declarations(vec![setting]), &layers)["editor.key"],
             Value::Text(expected.into())
         );
         let restricted = Policy {
@@ -385,7 +450,7 @@ fn workbench_access_waits_for_approval() {
         };
         let setting = Setting::text("key".into(), "default".into(), restricted).unwrap();
         assert_eq!(
-            resolve(&declarations(vec![setting]), &layers)["key"],
+            resolve(&declarations(vec![setting]), &layers)["editor.key"],
             Value::Text("default".into())
         );
     }
@@ -394,15 +459,18 @@ fn workbench_access_waits_for_approval() {
 #[test]
 fn approval_compares_the_value_before_applying_bounds() {
     let settings = declarations(vec![limit_setting(Effect::Access)]);
-    for (approved, expected) in [("", 3), ("key = 12", 3), ("key = 11", 10)] {
+    for (approved, expected) in [("", 3), ("editor.key = 12", 3), ("editor.key = 11", 10)] {
         let layers = Layers {
-            workbench: &table("key = 11"),
+            workbench: &table("editor.key = 11"),
             approved: &table(approved),
             yours: &Table::new(),
             project: &Table::new(),
             trusted: true,
         };
-        assert_eq!(resolve(&settings, &layers)["key"], Value::Limit(expected));
+        assert_eq!(
+            resolve(&settings, &layers)["editor.key"],
+            Value::Limit(expected)
+        );
     }
 }
 
@@ -416,7 +484,7 @@ fn ignores_undeclared_keys() {
         project: &empty,
         trusted: true,
     };
-    let settings = declarations(built_in());
+    let settings = built_in();
     let expected = resolve(&settings, &layers);
     let project = table("trust = true\ngrants = ['all']\nmodules = ['git']\nprogram = '/bin/sh'");
     assert_eq!(
@@ -444,11 +512,12 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
     let mut second = Store::new(path);
     second.refresh()?;
     first.update(|doc| doc["editor"]["undo-limit-mib"] = value(72))?;
-    assert!(second.update(|doc| doc["key"] = value("blue"))?);
+    assert!(second.update(|doc| doc["editor"]["key"] = value("blue"))?);
     assert!(first.refresh()?);
     let mut settings = built_in();
-    settings.push(text_setting(Effect::Ordinary));
-    let settings = declarations(settings);
+    settings
+        .add(&id("editor"), vec![text_setting(Effect::Ordinary)])
+        .unwrap();
     for store in [first, second] {
         let empty = Table::new();
         let layers = Layers {
@@ -460,15 +529,14 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
         };
         let result = resolve(&settings, &layers);
         assert_eq!(result[UNDO], Value::Limit(72));
-        assert_eq!(result["key"], Value::Text("blue".into()));
+        assert_eq!(result["editor.key"], Value::Text("blue".into()));
     }
     Ok(())
 }
 
 #[test]
-fn built_in_settings_are_valid() {
-    let settings = built_in();
-    let undo = Setting::limit(UNDO.into(), 16, 1..=256, policy(Effect::Inert)).unwrap();
-    assert!(settings.contains(&undo));
-    Declarations::default().add(settings).unwrap();
+fn built_in_settings_belong_to_the_editor() {
+    let undo = Setting::limit("undo-limit-mib".into(), 16, 1..=256, policy(Effect::Inert)).unwrap();
+    let error = built_in().add(&id("editor"), vec![undo]).unwrap_err();
+    assert_eq!(error, DeclarationError::RepeatedKey(UNDO.into()));
 }

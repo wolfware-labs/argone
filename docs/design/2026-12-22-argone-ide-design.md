@@ -96,6 +96,14 @@ A **module** is a part the core runs: native, built into the program, or WASM, l
 **Argone's modules** are written by Argone, and its WASM ones are signed. A **plugin** is a WASM module
 from anyone else. A rule about modules covers plugins too, unless it says "Argone's modules".
 
+A module's ID has one or more parts separated by dots, at most 64 bytes in all. Each part starts with a
+lowercase ASCII letter and continues with lowercase ASCII letters, digits or hyphens. The first part
+cannot be `core` or a [Windows device name](../manifest.md#module-ids). Only Argone can use IDs without a dot.
+
+A module's identity pairs its ID with its owner. Argone owns linked modules and modules signed by
+Argone. A signed plugin's owner is its publisher's public key. An unsigned plugin's owner is the
+SHA-256 digest of the whole file.
+
 One process. The native side is as small as it can be: the **core** (with the WASM host) and the **editor**,
 linked into one program. Every other feature is a WASM module.
 
@@ -197,12 +205,13 @@ install it. The manifest holds the id, name, version, interface version and the 
 asks for. It also declares what the plugin adds: its services, commands and events, each with the
 capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, the file
 types its views open, its settings, and its themes. A theme is data, so using one starts no module.
-Every text the core draws from a manifest follows the rules of a workbench's name or description:
-a name or label is one line of at most 60 characters, a description is plain text of at most 200,
-and neither has a control, line-break or text-direction character. A manifest also has a maximum
-size and number of items. A file outside these limits is refused. #29 sets those two maximums and the
-remaining details, with the start costs measured in M0. A file with no
-manifest section, more than one, or one that does not parse is refused. A publisher signature is optional.
+Every text the core draws from a manifest follows the rules of a workbench's name or description.
+A name or label is one line of at most 60 characters and also needs at least one letter or digit.
+A description is plain text of at most 200 characters. Neither has a control, line-break or
+text-direction character. The [manifest](../manifest.md) holds at most 64 KiB of TOML and 256 items
+across all its lists. A file outside these limits is refused. #29 sets the remaining details,
+with the start costs measured in M0. A file with no manifest section, more than one, or one
+that does not parse is refused. A publisher signature is optional.
 It is one custom section, the last in the file, and covers the exact bytes of everything before it; a
 second one, or one that is not last, or one that does not verify, refuses the install. A plugin is
 distributed as an OCI artifact and referenced by name and version or digest. The MVP installs the same WASM
@@ -262,7 +271,10 @@ Settings resolve in this order, later wins:
 
 A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it is
 inert, whether other modules may read it, and its lowest and highest values when it is a limit. A setting
-belongs to the one module that declares it. Its name is that module's id, a dot and a last part that has no dot.
+belongs to the one module that declares it. Its key is the module's ID, a dot and the setting's name.
+The name is one ID part of at most 64 bytes. It starts with a lowercase ASCII letter and continues
+with lowercase ASCII letters, digits or hyphens. A settings file has one table for each module, named
+by its whole ID. [Quote an ID with dots](../settings.md#which-value-wins) so it names a single table.
 The core's own settings start with `core.`, and no module's id is `core` or starts with `core.`. A manifest that
 declares a setting under any other id than its own is refused.
 For example, the editor keeps up to 16 MiB of undo history
@@ -340,7 +352,7 @@ your run configurations, which Argone keeps outside the project.
 
 **Module identity.** Argone's own WASM modules are signed. The editor is part of the program, which has its own
 signature or attestation. The ids of all of them are reserved.
-Only a valid signature skips the permission prompt, never an id. It does not skip the approval of each
+Only a valid Argone signature skips the permission prompt, never an id. It does not skip the approval of each
 program a module runs. A plugin's grants belong to its id together with its publisher key or content hash, and the user is
 asked again when an update wants more or the
 publisher changes.
