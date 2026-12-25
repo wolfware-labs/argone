@@ -120,14 +120,14 @@ impl Drop for Module {
 ///
 /// The module thread calls `ended` once after dropping the store. Forward
 /// the report to the window with artic's `Dispatcher::post`. If the thread
-/// cannot start, the caller receives the report on its own thread.
+/// cannot start, this returns the I/O error without calling `ended`.
 pub fn start(
     engine: &TimedEngine,
     limits: Limits,
     load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
     ended: impl FnOnce(Ended) + Send + 'static,
-) -> Module {
+) -> std::io::Result<Module> {
     let watch = Arc::new(Watch::new(engine, limits.ticks));
     let (queue, calls) = mpsc::unbounded();
     let (stop, stopped) = oneshot::channel();
@@ -138,8 +138,7 @@ pub fn start(
         watch: watch.clone(),
         _stop: stop,
     };
-    let report = Report(Some(ended));
-    let _ = thread::Builder::new().spawn(move || {
+    thread::Builder::new().spawn(move || {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
@@ -169,20 +168,17 @@ pub fn start(
                 Either::Right((result, _)) => result,
             }
         }));
-        report.finish(match result {
+        ended(match result {
             Ok(Ok(())) => Ended::Stopped,
+            Ok(Err(_)) if watch.stopped() => Ended::Stopped,
             Ok(Err(error)) if matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) => {
-                if watch.stopped() {
-                    Ended::Stopped
-                } else {
-                    Ended::Overran
-                }
+                Ended::Overran
             }
-            Ok(Err(error)) => Ended::Failed(plain(&format!("{error:#}"))),
+            Ok(Err(error)) => Ended::Failed(plain(&error)),
             Err(_) => Ended::Failed("A host function panicked.".into()),
         });
-    });
-    module
+    })?;
+    Ok(module)
 }
 
 async fn serve(
@@ -196,33 +192,30 @@ async fn serve(
     Ok(())
 }
 
-fn plain(message: &str) -> String {
+fn plain(error: &wasmtime::Error) -> String {
+    let message = if error.chain().nth(1).is_some() {
+        format!("{}: {error:#}", error.root_cause())
+    } else {
+        error.to_string()
+    };
     let mut text = String::new();
     for c in message.chars() {
+        let c = if c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            ) {
+            ' '
+        } else {
+            c
+        };
         if text.len() + c.len_utf8() > 1024 {
             break;
         }
-        text.push(if c.is_control() { ' ' } else { c });
+        text.push(c);
     }
     text
-}
-
-struct Report<F: FnOnce(Ended)>(Option<F>);
-
-impl<F: FnOnce(Ended)> Report<F> {
-    fn finish(mut self, end: Ended) {
-        if let Some(report) = self.0.take() {
-            report(end);
-        }
-    }
-}
-
-impl<F: FnOnce(Ended)> Drop for Report<F> {
-    fn drop(&mut self) {
-        if let Some(report) = self.0.take() {
-            report(Ended::Failed("Could not start the module thread.".into()));
-        }
-    }
 }
 
 #[cfg(test)]
@@ -242,7 +235,8 @@ mod tests {
             |engine| Component::from_binary(engine, &wat::parse_str("(component)").unwrap()),
             |_| Ok(()),
             |_| {},
-        );
+        )
+        .unwrap();
         let answer = module.request(
             Permits::new(limits).take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),

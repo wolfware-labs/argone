@@ -40,7 +40,8 @@ pub fn start_module(
     let (send, reports) = mpsc::channel();
     let module = start(engine, limits, load, link, move |end| {
         let _ = send.send(end);
-    });
+    })
+    .unwrap();
     (module, reports)
 }
 

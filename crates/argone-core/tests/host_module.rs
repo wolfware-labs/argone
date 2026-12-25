@@ -111,21 +111,100 @@ fn a_panic_in_a_host_function_is_reported() {
     assert!(wait(answer).is_err());
 }
 
-#[test]
-fn error_text_is_short_and_plain() {
-    let name = format!("trap\\0a\\1b{}", "x".repeat(5 * 1024));
-    let text = PING.replace("i32.const 42", "unreachable").replace(
-        "(func (export \"ping\") (result i32)",
-        &format!("(func (@name \"{name}\") (export \"ping\") (result i32)"),
-    );
-    let (module, reports) = module(&text, |_| Ok(()));
+fn trap_message(text: &str) -> String {
+    let (module, reports) = module(text, |_| Ok(()));
     let answer = ping(&module);
     let Ended::Failed(message) = reports.recv_timeout(WAIT).unwrap() else {
         panic!()
     };
-    assert!(wait(answer).is_err());
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+    message
+}
+
+#[test]
+fn error_text_is_short_and_plain() {
+    let marks = [
+        '\u{2028}', '\u{2029}', '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}',
+        '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+    let escaped: String = marks.into_iter().flat_map(char::escape_unicode).collect();
+    let name = format!("trap\\0a\\1b{escaped}{}", "x".repeat(5 * 1024));
+    let text = PING.replace("i32.const 42", "unreachable").replace(
+        "(func (export \"ping\") (result i32)",
+        &format!("(func (@name \"{name}\") (export \"ping\") (result i32)"),
+    );
+    let message = trap_message(&text);
     assert!(!message.is_empty() && message.len() <= 1024);
     assert!(!message.contains(char::is_control));
+    assert!(!message.contains(marks));
+}
+
+#[test]
+fn error_text_keeps_the_cause() {
+    let mut frames = String::from("(func $trap (result i32) unreachable)");
+    let mut last = String::from("trap");
+    for i in 0..20 {
+        let name = format!("frame{i:02}{}", "x".repeat(53));
+        frames.push_str(&format!("(func ${name} (result i32) call ${last})"));
+        last = name;
+    }
+    let text = PING
+        .replace("(core module $m", &format!("(core module $m {frames}"))
+        .replace("i32.const 42", &format!("call ${last}"));
+    let message = trap_message(&text);
+    assert!(message.starts_with(&wasmtime::Trap::UnreachableCodeReached.to_string()));
+    assert!(message.len() <= 1024);
+
+    let (_module, reports) = start_module(
+        &engine().unwrap(),
+        Limits::default(),
+        |_| Err(wasmtime::Error::msg("load failed")),
+        |_| Ok(()),
+    );
+    assert_eq!(
+        reports.recv_timeout(WAIT).unwrap(),
+        Ended::Failed("load failed".into())
+    );
+}
+
+#[test]
+fn stopping_a_module_while_it_loads() {
+    let text = IMPORT.replacen(
+        "(func (export \"ping\")",
+        "(start $record) (func (export \"ping\")",
+        1,
+    );
+    for bytes in [wat::parse_str(text).unwrap(), vec![1, 2, 3]] {
+        let (resume, loading) = mpsc::channel();
+        let (record, calls) = mpsc::channel();
+        let (module, reports) = start_module(
+            &engine().unwrap(),
+            Limits::default(),
+            move |engine| {
+                loading.recv_timeout(WAIT).unwrap();
+                Component::from_binary(engine, &bytes)
+            },
+            move |linker| {
+                linker.root().func_wrap("record", move |_, ()| {
+                    record.send(()).unwrap();
+                    Ok(())
+                })
+            },
+        );
+        let answer = ping(&module);
+        module.stop();
+        resume.send(()).unwrap();
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(wait(answer), Err(RequestError::Unavailable));
+        assert_eq!(
+            calls.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
 }
 
 fn timed(
