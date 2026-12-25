@@ -1,31 +1,20 @@
 //! Load a component, deliver requests and report how the module ended.
 
+use super::end::{End, catch};
 use super::engine::Watch;
 use super::request::{Request, Requests};
-use super::{Limits, Permit, RequestError, State, TimedEngine};
+use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use futures_channel::{mpsc, oneshot};
-use futures_executor::block_on;
+use futures_executor::{block_on, block_on_stream};
 use futures_util::StreamExt;
-use futures_util::future::{BoxFuture, Either, select};
+use futures_util::future::BoxFuture;
 use std::future::poll_fn;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::thread;
+use wasmtime::Result;
 use wasmtime::component::{Accessor, Component, Instance, Linker};
-use wasmtime::{Result, Trap};
-
-/// The outcome reported once a module ends.
-#[derive(Debug, Eq, PartialEq)]
-pub enum Ended {
-    /// The module was stopped explicitly or its handle was dropped.
-    Stopped,
-    /// Continuous computation reached the tick limit.
-    Overran,
-    /// Loading, execution or a host function failed. The text describes the error.
-    Failed(String),
-}
 
 /// A pending reply. Dropping it ends the wait but does not cancel the work.
 pub type Answer<T> = BoxFuture<'static, Result<T, RequestError>>;
@@ -40,7 +29,27 @@ pub type Call<T> = Box<
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
-type Reply<T> = oneshot::Sender<Result<(T, Arc<Request>), RequestError>>;
+struct Reply<T> {
+    send: oneshot::Sender<Result<(T, Arc<Request>), RequestError>>,
+    request: Arc<Request>,
+    end: Arc<End>,
+}
+
+impl<T> Reply<T> {
+    fn finish(self, result: Result<(T, usize)>) -> Result<()> {
+        let (answer, bytes) = match result {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.end.fail(&error);
+                drop(self.send);
+                return Err(error);
+            }
+        };
+        let result = self.request.grow(bytes).map(|()| (answer, self.request));
+        let _ = self.send.send(result);
+        Ok(())
+    }
+}
 
 struct Queued<T>(Option<Reply<T>>);
 
@@ -52,8 +61,8 @@ impl<T> Queued<T> {
 
 impl<T> Drop for Queued<T> {
     fn drop(&mut self) {
-        if let Some(send) = self.0.take() {
-            let _ = send.send(Err(RequestError::Unavailable));
+        if let Some(reply) = self.0.take() {
+            let _ = reply.send.send(Err(RequestError::Unavailable));
         }
     }
 }
@@ -63,7 +72,6 @@ pub struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
     requests: Requests,
     watch: Arc<Watch>,
-    _stop: oneshot::Sender<()>,
 }
 
 impl Module {
@@ -79,31 +87,41 @@ impl Module {
             Err(error) => return Box::pin(async move { Err(error) }),
         };
         let (send, receive) = oneshot::channel();
-        let queued = Queued(Some(send));
         let watch = self.watch.clone();
+        let queued = Queued(Some(Reply {
+            send,
+            request,
+            end: watch.end.clone(),
+        }));
         let work = watch.engine.working();
         let delivery: Delivery = Box::new(move |accessor, instance| {
+            let call = watch.end.contain(call);
             accessor.spawn(async move |cx| {
                 let _work = work;
-                if watch.stopped() {
+                if watch.end.is_set() {
                     return Ok(());
                 }
-                let send = queued.start();
+                let reply = queued.start();
                 watch.reset();
-                let (answer, bytes) = requests
-                    .track(&request, async { call(cx, instance).await })
-                    .await
-                    .inspect_err(|_| {
-                        watch.stopped_first();
-                    })?;
+                let result = requests
+                    .track(&reply.request, async {
+                        let future = catch(|| call.take()(cx, instance))?;
+                        let mut future = watch.end.contain(future);
+                        poll_fn(|context| {
+                            catch(|| future.get_mut().as_mut().poll(context))
+                                .unwrap_or_else(|error| Poll::Ready(Err(error)))
+                        })
+                        .await
+                    })
+                    .await;
                 watch.reset();
-                let result = request.grow(bytes).map(|()| (answer, request));
-                let _ = send.send(result);
-                Ok(())
+                reply.finish(result)
             })?;
             Ok(())
         });
-        let _ = self.queue.unbounded_send(delivery);
+        if let Err(error) = self.queue.unbounded_send(delivery) {
+            self.watch.end.discard(error);
+        }
         Box::pin(async move {
             let (answer, _) = receive.await.map_err(|_| RequestError::Interrupted)??;
             Ok(answer)
@@ -116,7 +134,8 @@ impl Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
-        self.watch.stop();
+        self.watch.end.record(Ended::Stopped);
+        self.watch.engine.wasmtime().increment_epoch();
     }
 }
 
@@ -135,59 +154,51 @@ pub fn start(
 ) -> std::io::Result<Module> {
     let watch = Arc::new(Watch::new(engine, limits.ticks));
     let (queue, mut calls) = mpsc::unbounded();
-    let (stop, stopped) = oneshot::channel();
     let requests = Requests::new(limits.unfinished);
     let module = Module {
         queue,
         requests: requests.clone(),
         watch: watch.clone(),
-        _stop: stop,
     };
     thread::Builder::new().spawn(move || {
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let end = &watch.end;
+        let mut link = Some(link);
+        let mut linker = None;
+        let mut store = None;
+        end.step(|| {
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
-            let mut linker = Linker::new(engine);
-            link(&mut linker)?;
-            let mut store = limits.store(engine);
+            let linker = linker.insert(Linker::new(engine));
+            link.take().unwrap()(linker)?;
+            let store = store.insert(limits.store(engine));
             store.task_group_hook(requests);
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
-            if watch.stopped() {
-                return Ok(());
-            }
             let run = async {
-                let instance = linker.instantiate_async(&mut store, &component).await?;
+                let instance = linker.instantiate_async(&mut *store, &component).await?;
                 store
                     .run_concurrent(async |cx| serve(cx, instance, &mut calls).await)
                     .await?
             };
             let mut run = pin!(run);
-            let work = poll_fn(|cx| {
+            block_on(poll_fn(|cx| {
+                end.register(cx.waker());
+                if end.is_set() {
+                    return Poll::Ready(Ok(()));
+                }
                 let _work = watch.engine.working();
                 watch.reset();
-                let result = run.as_mut().poll(cx);
-                if matches!(result, Poll::Ready(Err(_))) {
-                    watch.stopped_first();
-                }
-                result
-            });
-            match block_on(select(stopped, work)) {
-                Either::Left(_) => Ok(()),
-                Either::Right((result, _)) => result,
-            }
-        }));
-        let end = match result {
-            Ok(Ok(())) => Ended::Stopped,
-            Ok(Err(_)) if watch.stopped_first() => Ended::Stopped,
-            Ok(Err(error)) if matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) => {
-                Ended::Overran
-            }
-            Ok(Err(error)) => Ended::Failed(plain(&error)),
-            Err(_) => Ended::Failed("A host function panicked.".into()),
-        };
-        drop(calls);
-        ended(end);
+                run.as_mut().poll(cx)
+            }))
+        });
+        end.discard(link);
+        end.discard(linker);
+        end.discard(store);
+        calls.close();
+        for delivery in block_on_stream(calls) {
+            end.discard(delivery);
+        }
+        ended(end.report());
     })?;
     Ok(module)
 }
@@ -203,32 +214,6 @@ async fn serve(
     Ok(())
 }
 
-fn plain(error: &wasmtime::Error) -> String {
-    let message = if error.chain().nth(1).is_some() {
-        format!("{}: {error:#}", error.root_cause())
-    } else {
-        error.to_string()
-    };
-    let mut text = String::new();
-    for c in message.chars() {
-        let c = if c.is_control()
-            || matches!(
-                c,
-                '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
-                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            ) {
-            ' '
-        } else {
-            c
-        };
-        if text.len() + c.len_utf8() > 1024 {
-            break;
-        }
-        text.push(c);
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,15 +221,6 @@ mod tests {
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
     use std::time::Duration;
-
-    #[test]
-    fn error_text_keeps_whole_characters_up_to_the_byte_limit() {
-        let prefix = "x".repeat(1022);
-        let exact = format!("{prefix}é");
-        assert_eq!(plain(&wasmtime::Error::msg(format!("{exact}!"))), exact);
-        let short = "x".repeat(1023);
-        assert_eq!(plain(&wasmtime::Error::msg(format!("{short}é"))), short);
-    }
 
     #[test]
     fn a_stop_prevents_delivery_even_with_the_queue_open() {

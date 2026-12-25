@@ -1,7 +1,9 @@
 //! Track computing time and interrupt modules on a shared clock.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use super::Ended;
+use super::end::End;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use wasmtime::{Config, Result, UpdateDeadline};
@@ -144,8 +146,7 @@ impl Drop for Work {
 
 pub(super) struct Watch {
     pub engine: TimedEngine,
-    stopped: AtomicBool,
-    stopped_at_error: OnceLock<bool>,
+    pub end: Arc<End>,
     counter: Mutex<Counter>,
     limit: u64,
 }
@@ -160,8 +161,7 @@ impl Watch {
     pub fn new(engine: &TimedEngine, limit: u64) -> Self {
         Self {
             engine: engine.clone(),
-            stopped: AtomicBool::new(false),
-            stopped_at_error: OnceLock::new(),
+            end: Arc::default(),
             counter: Mutex::default(),
             limit,
         }
@@ -174,20 +174,6 @@ impl Watch {
         };
     }
 
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.engine.wasmtime().increment_epoch();
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
-    }
-
-    /// Record the stop state at the first error, before waking any caller.
-    pub fn stopped_first(&self) -> bool {
-        *self.stopped_at_error.get_or_init(|| self.stopped())
-    }
-
     pub fn deadline(&self) -> UpdateDeadline {
         let mut counter = self.counter.lock().unwrap();
         let now = self.engine.now();
@@ -195,7 +181,10 @@ impl Watch {
             counter.last = now;
             counter.seen += 1;
         }
-        if self.stopped() || counter.seen >= self.limit {
+        if counter.seen >= self.limit {
+            self.end.record(Ended::Overran);
+        }
+        if self.end.is_set() {
             UpdateDeadline::Interrupt
         } else {
             UpdateDeadline::Continue(1)
