@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import runpy
@@ -11,6 +12,12 @@ TOOL = Path(__file__).resolve().with_name("mutants.py")
 READY = "pub fn ready() -> bool { true }\n"
 GATED = "#[cfg(windows)]\n" + READY
 MUTANT = "sample/src/lib.rs:3:26: replace ready -> bool with false"
+TOKEN = """#[cfg_attr(PLATFORM, derive(Default))]
+pub struct Token;
+pub fn token() -> Token { Token }
+"""
+TOKEN_MUTANT = "sample/src/lib.rs:4:27: replace token -> Token with Default::default()"
+HERE, ELSEWHERE = ("windows", "unix") if os.name == "nt" else ("unix", "windows")
 
 
 class MutantTests(unittest.TestCase):
@@ -20,7 +27,10 @@ class MutantTests(unittest.TestCase):
         key = folder / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
         config = folder / "gitconfig"
-        cls.env = dict(os.environ, GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
+        cls.env = dict(
+            os.environ, GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1",
+            CARGO_HOME=str(folder / "cargo"),
+        )
         for name, value in {
             "user.name": "Test", "user.email": "test@example.org", "user.signingkey": str(key),
             "gpg.format": "ssh", "commit.gpgsign": "true",
@@ -56,7 +66,11 @@ class MutantTests(unittest.TestCase):
         self.command("git", "add", "sample/src")
         self.command("git", "commit", "-qm", "test: add a function")
 
-    def tool(self, *args, code=0, base="HEAD^", env=None):
+    def tool(self, *args, code=0, base="HEAD^", env=None, verdicts=None):
+        if verdicts is not None:
+            earlier = self.root.parent / "earlier.json"
+            earlier.write_text(json.dumps(verdicts))
+            args = (*args, "--verdicts", earlier)
         result = subprocess.run(
             [sys.executable, "-I", "-B", TOOL, base, self.results, *args],
             cwd=self.root, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=120,
@@ -64,8 +78,8 @@ class MutantTests(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
 
-    def settled(self):
-        return (self.results / "settled.txt").read_text().splitlines()
+    def verdicts(self):
+        return json.loads((self.results / "verdicts.json").read_text())
 
     def outcomes(self, name):
         return (self.results / "mutants.out" / name).read_text().splitlines()
@@ -80,22 +94,20 @@ class MutantTests(unittest.TestCase):
         self.change(GATED)
         self.tool()
         self.assertEqual(self.outcomes("missed.txt"), [MUTANT])
-        self.assertEqual(self.settled(), [])
+        self.assertEqual(self.verdicts(), {MUTANT: "survived"})
 
-    def test_skips_a_settled_mutant_and_keeps_its_name(self):
+    def test_skips_a_caught_mutant_and_keeps_its_verdict(self):
         self.change(GATED)
-        earlier = self.root.parent / "earlier.txt"
-        earlier.write_text(MUTANT + "\n")
-        self.tool("--settled", earlier, "--final")
-        self.assertEqual(self.settled(), [MUTANT])
+        self.tool("--final", verdicts={MUTANT: "caught"})
+        self.assertEqual(self.verdicts(), {MUTANT: "caught"})
+        self.assertFalse((self.results / "mutants.out/mutants.json").exists())
 
     def test_keeps_earlier_results_when_testing_the_remaining_mutants(self):
         self.change(GATED + "pub fn shown() -> bool { true }\n")
-        earlier = self.root.parent / "earlier.txt"
-        earlier.write_text(MUTANT + "\n")
-        self.tool("--settled", earlier, "--final", code=1)
-        self.assertEqual(self.settled(), [MUTANT])
-        self.assertEqual(self.outcomes("missed.txt"), ["sample/src/lib.rs:4:26: replace shown -> bool with false"])
+        self.tool("--final", verdicts={MUTANT: "caught"}, code=1)
+        shown = "sample/src/lib.rs:4:26: replace shown -> bool with false"
+        self.assertEqual(self.verdicts(), {MUTANT: "caught", shown: "survived"})
+        self.assertEqual(self.outcomes("missed.txt"), [shown])
 
     def test_a_timeout_does_not_hide_a_survivor(self):
         self.change(GATED + """
@@ -110,16 +122,52 @@ fn waits() {
         result = self.tool("--final", code=1)
         self.assertIn(f"  {MUTANT}", result.stdout.splitlines())
         self.assertEqual(self.outcomes("missed.txt"), [MUTANT])
-        self.assertEqual(len(self.settled()), 1)
-        self.assertIn("replace done -> bool with false", self.settled()[0])
-        self.assertEqual(self.outcomes("timeout.txt"), self.settled())
+        done = "sample/src/lib.rs:5:25: replace done -> bool with false"
+        self.assertEqual(self.outcomes("timeout.txt"), [done])
+        self.assertEqual(self.verdicts(), {MUTANT: "survived", done: "caught"})
 
-    def test_settles_a_mutant_that_cannot_compile(self):
+    def test_accepts_a_mutant_that_cannot_compile(self):
         self.change("#[cfg(any(unix, windows))]\npub struct Token;\npub fn token() -> Token { Token }\n")
         self.tool("--final")
-        self.assertEqual(len(self.settled()), 1)
-        self.assertIn("replace token -> Token with Default::default()", self.settled()[0])
-        self.assertEqual(self.outcomes("unviable.txt"), self.settled())
+        self.assertEqual(self.verdicts(), {TOKEN_MUTANT: "unviable"})
+        self.assertEqual(self.outcomes("unviable.txt"), [TOKEN_MUTANT])
+
+    def test_retries_an_earlier_unviable_mutant(self):
+        self.change(TOKEN.replace("PLATFORM", HERE))
+        self.tool("--final", verdicts={TOKEN_MUTANT: "unviable"}, code=1)
+        self.assertEqual(self.outcomes("missed.txt"), [TOKEN_MUTANT])
+        self.assertEqual(self.verdicts(), {TOKEN_MUTANT: "survived"})
+
+    def test_keeps_an_earlier_survivor_that_cannot_compile_here(self):
+        self.change(TOKEN.replace("PLATFORM", ELSEWHERE))
+        self.tool("--final", verdicts={TOKEN_MUTANT: "survived"}, code=1)
+        self.assertEqual(self.outcomes("unviable.txt"), [TOKEN_MUTANT])
+        self.assertEqual(self.verdicts(), {TOKEN_MUTANT: "survived"})
+
+    @unittest.skipIf(os.name == "nt", "requires Unix process groups and signals")
+    def test_a_killed_cargo_process_cannot_hide_a_survivor(self):
+        self.change("""#[cfg(any(unix, windows))]
+pub fn stop() -> bool { true }
+unsafe extern "C" {
+    fn getppid() -> i32;
+    fn getpgrp() -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+#[test]
+fn interrupts_cargo() {
+    if !stop() {
+        let cargo = unsafe { getppid() };
+        assert!(cargo > 1);
+        assert_eq!(cargo, unsafe { getpgrp() });
+        assert_eq!(unsafe { kill(cargo, 9) }, 0);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+""")
+        self.tool("--final", code=1)
+        report = json.loads((self.results / "mutants.out/outcomes.json").read_text())
+        self.assertEqual(report["outcomes"][-1]["summary"], "Failure")
+        self.assertEqual(self.verdicts(), {"sample/src/lib.rs:3:25: replace stop -> bool with false": "survived"})
 
     def caught(self, platform, code):
         (self.src / "gate.rs").write_text(READY)
@@ -137,19 +185,19 @@ fn fails_on_any_mutation() {
         return caught[0], result
 
     def test_a_failure_cannot_settle_a_file_the_platform_skipped(self):
-        name, result = self.caught("unix" if os.name == "nt" else "windows", 1)
-        self.assertEqual(self.settled(), [])
+        name, result = self.caught(ELSEWHERE, 1)
+        self.assertEqual(self.verdicts(), {name: "untested"})
         self.assertIn(f"  {name}", result.stdout.splitlines())
 
     def test_a_failure_settles_a_file_the_platform_compiled(self):
         name, _ = self.caught("any(unix, windows)", 0)
-        self.assertEqual(self.settled(), [name])
+        self.assertEqual(self.verdicts(), {name: "caught"})
 
     def test_ignores_a_package_that_only_mentions_tool_windows(self):
         self.change("// The tool windows share a menu.\n" + READY)
         self.tool("--final")
         self.assertEqual((self.results / "changes.diff").read_bytes(), b"")
-        self.assertEqual(self.settled(), [])
+        self.assertEqual(self.verdicts(), {})
 
     def test_selects_a_package_with_a_multiline_platform_condition(self):
         self.change("#[cfg(any(\n    windows,\n))]\n" + READY)

@@ -1,6 +1,7 @@
 """Mutate the changed lines of packages with platform-specific code."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -42,11 +43,38 @@ def compiled(target):
     }
 
 
-def run(base, results, settled):
+def merge(verdicts, output, built):
+    mutants = output / "mutants.json"
+    if not mutants.exists():
+        return
+    outcomes = output / "outcomes.json"
+    report = json.loads(outcomes.read_text(encoding="utf-8")) if outcomes.exists() else {}
+    summaries = {
+        item["scenario"]["Mutant"]["name"]: item.get("summary")
+        for item in report.get("outcomes", []) if item["scenario"] != "Baseline"
+    }
+    strength = ("untested", "unviable", "survived", "caught")
+    for mutant in json.loads(mutants.read_text(encoding="utf-8")):
+        name = mutant["name"]
+        summary = summaries.get(name)
+        if mutant["file"] not in built:
+            result = "untested"
+        elif summary in ("CaughtMutant", "Timeout"):
+            result = "caught"
+        elif summary == "Unviable":
+            result = "unviable"
+        else:
+            result = "survived"
+        previous = verdicts.get(name, "untested")
+        verdicts[name] = max(previous, result, key=strength.index)
+
+
+def run(base, results, verdicts):
     results.mkdir(parents=True)
     output = results / "mutants.out"
     output.mkdir()
-    (output / "caught.txt").write_text("".join(f"{name}\n" for name in settled), encoding="utf-8")
+    caught = "".join(f"{name}\n" for name, result in verdicts.items() if result == "caught")
+    (output / "caught.txt").write_text(caught, encoding="utf-8")
     selection = [f"{base}...HEAD", "--", *(platform_packages() or [":(exclude)**"])]
     changed = git_names("diff", "--name-only", "-z", "--diff-filter=d", *selection)
     sources = {name for name in changed if "/src/" in name and name.endswith(".rs")}
@@ -67,34 +95,28 @@ def run(base, results, settled):
             "--cargo-arg=--locked", "--cap-lints=true", "--output", str(results),
         ], env={**os.environ, "CARGO_TARGET_DIR": target, "CARGO_BUILD_WARNINGS": "allow"}).returncode
         built = compiled(Path(target))
+    # Exit 2 means missed mutants. Exit 3 means a timeout that can hide misses, so read the outcomes.
     if code not in (0, 2, 3):
         raise ValueError(f"cargo mutants exited with {code}")
-    left = lines(output / "missed.txt")
-    known = set(settled)
-    for file in ("caught.txt", "timeout.txt", "unviable.txt"):
-        for name in lines(output / file):
-            if name in known:
-                continue
-            # A failure here says nothing about code this platform did not build.
-            (settled if name.split(":", 1)[0] in built else left).append(name)
-    (results / "settled.txt").write_text("".join(f"{name}\n" for name in settled), encoding="utf-8")
-    return left
+    merge(verdicts, output, built)
+    (results / "verdicts.json").write_text(json.dumps(verdicts, indent=2) + "\n", encoding="utf-8")
+    return [name for name, result in verdicts.items() if result not in ("caught", "unviable")]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("results", type=Path)
-    parser.add_argument("--settled", type=Path)
+    parser.add_argument("--verdicts", type=Path)
     parser.add_argument("--final", action="store_true")
     args = parser.parse_args()
     try:
-        settled = args.settled.read_text(encoding="utf-8").splitlines() if args.settled else []
-        left = run(args.base, args.results, settled)
+        verdicts = json.loads(args.verdicts.read_text(encoding="utf-8")) if args.verdicts else {}
+        left = run(args.base, args.results, verdicts)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"mutants: {error}", file=sys.stderr)
         return 1
-    print(f"mutants: {len(left)} not settled on this platform")
+    print(f"mutants: {len(left)} survived or untested")
     for name in left:
         print(f"  {name}")
     return int(args.final and bool(left))

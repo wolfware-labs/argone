@@ -56,7 +56,7 @@ jobs:
           FINAL: ${{ inputs.final }}
         run: |
           options=()
-          if [ -n "$AFTER" ]; then options+=(--settled "$RUNNER_TEMP/before/settled.txt"); fi
+          if [ -n "$AFTER" ]; then options+=(--verdicts "$RUNNER_TEMP/before/verdicts.json"); fi
           if [ "$FINAL" = true ]; then options+=(--final); fi
           python3 -I -B tools/mutants.py "$BASE" "$RUNNER_TEMP/mutants" "${options[@]}"
       - name: Keep the results
