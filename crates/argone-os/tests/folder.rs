@@ -63,6 +63,16 @@ fn rejects_a_link_to_a_missing_folder() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn reports_a_symlink_loop() -> io::Result<()> {
+    let root = fresh_folder("reports_a_symlink_loop")?;
+    let link = root.join("link");
+    symlink("link", &link)?;
+    let error = create_private(&link).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(nix::libc::ELOOP), "{error}");
+    Ok(())
+}
+
 /// Create a disk image, run `work` on its mounted folder and detach it.
 #[cfg(target_os = "macos")]
 fn on_disk_image<T>(
