@@ -140,6 +140,9 @@ fn main() -> io::Result<()> {
     let list = || black_box(&registry).enabled().collect::<Vec<_>>();
     assert_eq!(list(), [&editor, &git]);
     bench::measure("registry.enabled", 100_000, list)?;
+    let available = || black_box(&registry).available().collect::<Vec<_>>();
+    assert_eq!(available(), [&editor]);
+    bench::measure("registry.available", 100_000, available)?;
     bench::measure("registry.providers", 100_000, || {
         loading.providers(black_box("text")).collect::<Vec<_>>()
     })

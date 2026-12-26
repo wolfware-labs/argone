@@ -228,6 +228,10 @@ fn providers_are_listed_in_id_order() {
         ["active", "idle", "loading"].map(id)
     );
     assert!(registry.providers("Text").next().is_none());
+    assert_eq!(
+        registry.available().cloned().collect::<Vec<_>>(),
+        ["active", "idle", "loading"].map(id)
+    );
 }
 
 #[test]

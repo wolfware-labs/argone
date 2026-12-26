@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::thread;
 use wasmtime::Result;
@@ -70,7 +71,7 @@ impl Module {
         call: Call<T>,
     ) -> Answer<T> {
         match self.reserve(permit) {
-            Ok((mailbox, request)) => mailbox.deliver(request, chain, call),
+            Ok((mailbox, request)) => mailbox.deliver(request, chain, call, None),
             Err(error) => Box::pin(async move { Err(error) }),
         }
     }
@@ -85,6 +86,7 @@ impl Mailbox {
         request: Arc<Request>,
         chain: Chain,
         call: Call<T>,
+        missed: Option<Arc<AtomicBool>>,
     ) -> Answer<T> {
         let requests = self.requests;
         // The receiver answers only for work it has accepted.
@@ -101,6 +103,9 @@ impl Mailbox {
                 }
                 watch.reset();
                 let Ok(caller) = cx.with(|mut cx| cx.data_mut().callers.push(chain)) else {
+                    if let Some(missed) = missed {
+                        missed.store(true, Ordering::Relaxed);
+                    }
                     requests.refuse(ticket, RequestError::Busy);
                     return Ok(());
                 };

@@ -1,0 +1,414 @@
+//! Check manifest subscriptions, delivery and the separate event budget.
+
+use super::loop_wait::LOOP_WAIT;
+use super::support::{Caller, Files, PING, WAIT, command, ping_call, wait};
+use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
+use argone_policy::chain::Chain;
+use argone_policy::module::ModuleId;
+use futures_channel::oneshot;
+use std::collections::BTreeSet;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// The subscriber stays busy until the test drops this event.
+struct Event {
+    receiver: ModuleId,
+    chain: Chain,
+    missed: bool,
+    _release: oneshot::Sender<()>,
+}
+
+fn send(host: &Host, publisher: &Caller, event: &str, bytes: usize) -> Receiver<Event> {
+    let (arrived, events) = mpsc::channel();
+    host.publish(
+        event,
+        &publisher.id,
+        publisher.load,
+        &publisher.chain,
+        bytes,
+        |missed| {
+            let arrived = arrived.clone();
+            Box::new(move |cx, _, caller| {
+                Box::pin(async move {
+                    let (release, held) = oneshot::channel();
+                    let event = cx.with(|mut cx| {
+                        let state = cx.data_mut();
+                        Event {
+                            receiver: state.identity().id().clone(),
+                            chain: state.take_caller(caller).unwrap(),
+                            missed,
+                            _release: release,
+                        }
+                    });
+                    arrived.send(event).unwrap();
+                    drop(arrived);
+                    let _ = held.await;
+                    Ok(((), 0))
+                })
+            })
+        },
+    )
+    .unwrap();
+    events
+}
+
+fn skipped(events: &Receiver<Event>) {
+    assert!(matches!(
+        events.recv_timeout(WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    ));
+}
+
+fn receive(events: &Receiver<Event>) -> Event {
+    let event = events.recv_timeout(WAIT).unwrap();
+    skipped(events);
+    event
+}
+
+fn wait_until_idle(host: &Host, id: &ModuleId) {
+    let start = Instant::now();
+    while host.available(id) != Limits::default().unfinished || host.inbox_usage(id).0 != 0 {
+        assert!(start.elapsed() < LOOP_WAIT, "events did not finish");
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+}
+
+fn start(limits: Limits) -> (Files, Host, Caller, ModuleId) {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    (files, host, caller, b)
+}
+
+fn per_publisher(limit: usize) -> Limits {
+    Limits {
+        events: Allowance {
+            requests_per_peer: limit,
+            ..Limits::default().events
+        },
+        ..Limits::default()
+    }
+}
+
+fn assert_marked_once(host: &Host, caller: &Caller, subscriber: &ModuleId) {
+    for missed in [true, false] {
+        let event = receive(&send(host, caller, "changed", 1));
+        assert_eq!(&event.receiver, subscriber);
+        assert_eq!(event.missed, missed);
+        drop(event);
+        wait_until_idle(host, subscriber);
+    }
+}
+
+#[test]
+fn a_subscription_exists_before_the_module_runs() {
+    let mut files = Files::new();
+    let id = files.add_with_subscriptions("on", PING, &["changed"]);
+    files.add_with_subscriptions("off", PING, &["changed"]);
+    let (host, _) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
+    host.set_enabled(&BTreeSet::from([id.clone()]));
+    let subscriptions = host.subscriptions("changed");
+    assert_eq!(subscriptions.len(), 1);
+    assert_eq!(subscriptions[0].modules().len(), 1);
+    assert_eq!(subscriptions[0].modules()[0].id(), &id);
+    assert!(host.running().is_empty());
+}
+
+#[test]
+fn only_listed_events_are_delivered() {
+    let (_files, host, caller, b) = start(Limits::default());
+    assert!(host.subscriptions("change").is_empty());
+    skipped(&send(&host, &caller, "change", 1));
+    assert!(!host.running().contains_key(&b));
+    assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn an_event_starts_its_subscriber() {
+    let (_files, host, caller, b) = start(Limits::default());
+    let event = receive(&send(&host, &caller, "changed", 1));
+    let subscriber = host.subscriptions("changed");
+    assert_eq!(event.receiver, b);
+    assert_eq!(
+        event.chain,
+        caller.chain.pass_to(&subscriber[0].modules()[0])
+    );
+    assert!(!event.missed);
+    assert!(host.running()[&b].1);
+}
+
+#[test]
+fn an_event_does_not_restart_a_failed_subscriber() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    files.add_with_subscriptions("c", PING, &["hold"]);
+    let limits = Limits {
+        total_event_bytes: 24,
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let failed = host.request::<()>(
+        &b,
+        Source::User,
+        0,
+        Box::new(|_, _, _| Box::pin(async { wasmtime::bail!("failed") })),
+    );
+    assert_eq!(wait(failed), Err(RequestError::Interrupted));
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok((b.clone(), Ended::Failed("failed".into())))
+    );
+    assert!(host.subscriptions("changed").is_empty());
+    let _held = receive(&send(&host, &caller, "hold", 16));
+    skipped(&send(&host, &caller, "changed", 5));
+    assert!(!host.running().contains_key(&b));
+    assert_eq!(wait(command(&host, &b)), Ok(42));
+    assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn one_publisher_cannot_stop_a_subscriber() {
+    let (_files, host, caller, b) = start(Limits::default());
+    let held: Vec<_> = (0..64)
+        .map(|_| receive(&send(&host, &caller, "changed", 1)))
+        .collect();
+    skipped(&send(&host, &caller, "changed", 1));
+    assert_eq!(wait(command(&host, &b)), Ok(42));
+    drop(held);
+    wait_until_idle(&host, &b);
+    assert_marked_once(&host, &caller, &b);
+}
+
+#[test]
+fn other_publishers_still_reach_a_subscriber() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let (host, _) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let second = Caller::get(&host, &b);
+    let _hold = receive(&send(&host, &first, "changed", 4 << 20));
+    skipped(&send(&host, &first, "changed", 1));
+    let event = receive(&send(&host, &second, "changed", 4 << 20));
+    assert_eq!(event.receiver, c);
+    assert!(event.missed);
+}
+
+#[test]
+fn a_full_subscriber_does_not_cut_off_the_others() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed", "hold"]);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let (host, _) = files.open(engine().unwrap(), per_publisher(1), |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let held = receive(&send(&host, &caller, "hold", 1));
+    assert_eq!(held.receiver, b);
+    let event = receive(&send(&host, &caller, "changed", 1));
+    assert_eq!(event.receiver, c);
+    assert!(!event.missed);
+}
+
+#[test]
+fn silent_subscribers_do_not_block_requests() {
+    let mut files = Files::new();
+    let a = files.add_with_subscriptions("a", PING, &["changed"]);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let limits = Limits {
+        total_event_bytes: 32,
+        events: Allowance {
+            bytes: 16,
+            ..Limits::default().events
+        },
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let events = send(&host, &caller, "changed", 16);
+    let _held = [(); 2].map(|_| events.recv_timeout(WAIT).unwrap());
+    for id in [&a, &b] {
+        assert_eq!(host.inbox_usage(id), (1, 16, 0));
+    }
+    skipped(&send(&host, &caller, "changed", 1));
+    for source in [caller.source(), Source::User] {
+        assert_eq!(
+            wait(host.request(&b, source, (32 << 20) - 4, ping_call())),
+            Ok(42)
+        );
+    }
+}
+
+#[test]
+fn an_event_over_the_limit_is_refused() {
+    let (_files, host, caller, b) = start(Limits::default());
+    for event in ["changed", "unlisted"] {
+        assert_eq!(
+            host.publish(
+                event,
+                &caller.id,
+                caller.load,
+                &caller.chain,
+                (4 << 20) + 1,
+                |_| panic!("oversize event reached a subscriber")
+            ),
+            Err(RequestError::TooLarge)
+        );
+    }
+    assert!(!host.running().contains_key(&b));
+    assert!(!receive(&send(&host, &caller, "changed", 4 << 20)).missed);
+}
+
+#[test]
+fn an_event_skips_a_receiver_at_its_limit() {
+    let mut files = Files::new();
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let ids: Vec<_> = (0..9)
+        .map(|i| files.add(&format!("sender{i}"), PING))
+        .collect();
+    let limits = Limits {
+        events: Allowance {
+            requests: 513,
+            ..Limits::default().events
+        },
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let mut held = Vec::new();
+    for id in &ids[..8] {
+        let caller = Caller::get(&host, id);
+        for _ in 0..64 {
+            held.push(receive(&send(&host, &caller, "changed", 1)));
+        }
+    }
+    let last = Caller::get(&host, &ids[8]);
+    assert_eq!(host.available(&b), 0);
+    skipped(&send(&host, &last, "changed", 1));
+    drop(held);
+    wait_until_idle(&host, &b);
+    assert_marked_once(&host, &last, &b);
+}
+
+#[test]
+fn the_next_event_says_some_were_missed() {
+    let (_files, host, caller, b) = start(Limits {
+        callers: 1,
+        ..Limits::default()
+    });
+    let (release, held) = oneshot::channel();
+    let (started, running) = mpsc::channel();
+    let answer = host.request(
+        &b,
+        Source::User,
+        0,
+        Box::new(move |cx, _, handle| {
+            Box::pin(async move {
+                started.send(()).unwrap();
+                held.await.unwrap();
+                cx.with(|mut cx| cx.data_mut().take_caller(handle))?;
+                Ok(((), 0))
+            })
+        }),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    skipped(&send(&host, &caller, "changed", 1));
+    release.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(()));
+    assert_marked_once(&host, &caller, &b);
+}
+
+#[test]
+fn a_skipped_event_starts_nothing() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    files.add_with_subscriptions("b", PING, &["hold"]);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let limits = Limits {
+        total_event_bytes: 24,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let held = receive(&send(&host, &caller, "hold", 16));
+    skipped(&send(&host, &caller, "changed", 5));
+    assert!(!host.running().contains_key(&c));
+    let b = held.receiver.clone();
+    drop(held);
+    wait_until_idle(&host, &b);
+    assert_marked_once(&host, &caller, &c);
+}
+
+#[test]
+fn an_old_run_cannot_publish_after_a_restart() {
+    let (_files, host, first, b) = start(Limits::default());
+    host.stop(&first.id);
+    let current = Caller::get(&host, &first.id);
+    for size in [1, usize::MAX] {
+        assert_eq!(
+            host.publish(
+                "changed",
+                &first.id,
+                first.load,
+                &first.chain,
+                size,
+                |_| panic!("stale event reached a subscriber")
+            ),
+            Err(RequestError::Unavailable)
+        );
+    }
+    assert!(!host.running().contains_key(&b));
+    assert!(!receive(&send(&host, &current, "changed", 1)).missed);
+}
+
+#[test]
+fn an_event_after_a_call_back_counts_for_its_publisher() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let (host, _) = files.open(engine().unwrap(), per_publisher(1), |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let middle = Caller::from_request(&host, &b, first.source());
+    let again = Caller::from_request(&host, &a, middle.source());
+    let held = receive(&send(&host, &again, "changed", 1));
+    assert_eq!(
+        held.chain
+            .modules()
+            .iter()
+            .map(|m| m.id())
+            .collect::<Vec<_>>(),
+        [&a, &b, &c]
+    );
+    skipped(&send(&host, &first, "changed", 1));
+    assert!(receive(&send(&host, &middle, "changed", 1)).missed);
+}
+
+#[test]
+fn one_publisher_can_fill_the_shared_half() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let c = files.add_with_subscriptions("c", PING, &["hold"]);
+    let d = files.add_with_subscriptions("d", PING, &["changed"]);
+    let limits = Limits {
+        total_event_bytes: 32,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let second = Caller::get(&host, &b);
+    // Four inboxes keep four bytes each and share the remaining 16.
+    let held = receive(&send(&host, &first, "hold", 20));
+    skipped(&send(&host, &second, "changed", 5));
+    assert!(receive(&send(&host, &second, "changed", 4)).missed);
+    drop(held);
+    wait_until_idle(&host, &c);
+    wait_until_idle(&host, &d);
+    let small = receive(&send(&host, &second, "changed", 4));
+    let large = receive(&send(&host, &second, "changed", 5));
+    assert!(!small.missed && !large.missed);
+}

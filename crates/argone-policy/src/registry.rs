@@ -180,15 +180,23 @@ impl Registry {
             .is_some_and(|module| matches!(module.state, State::Active(_)))
     }
 
+    /// Modules that can accept background work, in ID order.
+    pub fn available(&self) -> impl Iterator<Item = &ModuleId> {
+        self.available_modules().map(|(id, _)| id)
+    }
+
+    fn available_modules(&self) -> impl Iterator<Item = (&ModuleId, &Module)> {
+        self.modules
+            .iter()
+            .filter(|(_, module)| !matches!(module.state, State::Disabled | State::Down))
+    }
+
     /// Lists providers of a service in ID order. Enabled modules provide
     /// services before they start and while loading. A stopped or failed
     /// module provides nothing until it starts again.
     pub fn providers(&self, service: &str) -> impl Iterator<Item = &ModuleId> {
-        self.modules.iter().filter_map(move |(id, module)| {
-            (!matches!(module.state, State::Disabled | State::Down)
-                && module.services.contains(service))
-            .then_some(id)
-        })
+        self.available_modules()
+            .filter_map(move |(id, module)| module.services.contains(service).then_some(id))
     }
 
     /// Returns whether a provider is available.

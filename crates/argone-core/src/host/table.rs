@@ -16,6 +16,7 @@ use futures_util::task::AtomicWaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use wasmtime::component::{Component, Linker};
@@ -74,6 +75,17 @@ struct Table {
 }
 
 impl Table {
+    fn subscribers(&self, event: &str) -> impl Iterator<Item = &ModuleId> {
+        self.registry.available().filter(move |id| {
+            self.entries[*id]
+                .file
+                .manifest()
+                .subscriptions
+                .iter()
+                .any(|name| name == event)
+        })
+    }
+
     fn run_mut(&mut self, id: &ModuleId, load: LoadId) -> Option<&mut Run> {
         self.entries
             .get_mut(id)?
@@ -93,7 +105,17 @@ impl Table {
 struct Entry {
     file: Arc<ModuleFile>,
     account: Permits<ModuleId>,
+    inbox: Permits<ModuleId>,
+    missed: Arc<AtomicBool>,
     run: Option<Run>,
+}
+
+impl Entry {
+    fn take_run(&mut self) -> Option<Run> {
+        // A late refusal by this run cannot mark the next one.
+        self.missed = Arc::default();
+        self.run.take()
+    }
 }
 
 struct Run {
@@ -197,6 +219,7 @@ impl Host {
         report: impl Fn(&ModuleId, Ended) + Send + Sync + 'static,
     ) -> (Self, Vec<(ModuleId, FileError)>) {
         let budget = Budget::new(limits.total_bytes, files.len() + 1);
+        let events = Budget::new(limits.total_event_bytes, files.len());
         let keys = TrustedKeys::built_in();
         let mut errors = Vec::new();
         let mut catalog = BTreeMap::new();
@@ -213,6 +236,8 @@ impl Host {
                         Entry {
                             file: Arc::new(file),
                             account: Permits::new(limits.requests, &budget),
+                            inbox: Permits::new(limits.events, &events),
+                            missed: Arc::default(),
                             run: None,
                         },
                     );
@@ -257,11 +282,74 @@ impl Host {
             .collect()
     }
 
+    /// Each available subscriber starts its own chain. This makes no permission check.
+    pub fn subscriptions(&self, event: &str) -> Vec<Chain> {
+        let table = self.0.table.lock().unwrap();
+        table
+            .subscribers(event)
+            .map(|id| Chain::begin(table.entries[id].file.identity()))
+            .collect()
+    }
+
+    /// Publish an event without waiting for the subscribers. Take the publisher
+    /// and load from the store. This makes no permission check.
+    ///
+    /// A full subscriber misses the event. The next delivery to that subscriber
+    /// gets a true flag so it can read the current state.
+    pub fn publish(
+        &self,
+        event: &str,
+        publisher: &ModuleId,
+        load: LoadId,
+        chain: &Chain,
+        bytes: usize,
+        call: impl Fn(bool) -> Call<()>,
+    ) -> Result<(), RequestError> {
+        let mut table = self.0.table.lock().unwrap();
+        table.current(publisher, load)?;
+        if bytes > self.0.limits.events.bytes_per_peer {
+            return Err(RequestError::TooLarge);
+        }
+        let subscribers: Vec<_> = table.subscribers(event).cloned().collect();
+        let mut deliveries = Vec::new();
+        let mut failed = Vec::new();
+        for id in subscribers {
+            let entry = &table.entries[&id];
+            let mark = entry.missed.clone();
+            let Ok(permit) = entry.inbox.take(publisher.clone(), bytes) else {
+                mark.store(true, Ordering::Relaxed);
+                continue;
+            };
+            match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
+                Ok(delivery) => {
+                    let missed = mark.swap(false, Ordering::Relaxed);
+                    deliveries.push((delivery, missed, mark));
+                }
+                Err(Refusal::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
+                Err(Refusal::Request(_)) => {}
+                Err(Refusal::Launch(error)) => failed.push((id, error)),
+            }
+        }
+        drop(table);
+        for (id, error) in failed {
+            (self.0.report)(&id, Ended::Failed(error.to_string()));
+        }
+        for (delivery, missed, mark) in deliveries {
+            drop(delivery.mailbox.deliver(
+                delivery.request,
+                delivery.chain,
+                call(missed),
+                Some(mark),
+            ));
+        }
+        Ok(())
+    }
+
     /// Stop the current run without waiting for its thread to end.
     pub fn stop(&self, module: &ModuleId) {
         let mut table = self.0.table.lock().unwrap();
         if table.registry.stop(module) {
-            let run = table.entries.get_mut(module).unwrap().run.take();
+            let run = table.entries.get_mut(module).unwrap().take_run();
             drop(table);
             drop(run);
         }
@@ -274,7 +362,7 @@ impl Host {
             .registry
             .set_enabled(enabled)
             .into_iter()
-            .filter_map(|id| table.entries.get_mut(&id).unwrap().run.take())
+            .filter_map(|id| table.entries.get_mut(&id).unwrap().take_run())
             .collect();
         drop(table);
         drop(stopped);
@@ -296,7 +384,7 @@ impl Host {
             Ok(delivery) => {
                 let answer = delivery
                     .mailbox
-                    .deliver(delivery.request, delivery.chain, call);
+                    .deliver(delivery.request, delivery.chain, call, None);
                 return match source {
                     Source::Module { caller, load, .. } => self.track(caller, load, answer),
                     Source::User | Source::Core => answer,
@@ -449,7 +537,7 @@ impl Host {
                 if let Some(host) = host.upgrade() {
                     let mut table = host.table.lock().unwrap();
                     if table.registry.ended(&id, load) {
-                        let run = table.entries.get_mut(&id).unwrap().run.take().unwrap();
+                        let run = table.entries.get_mut(&id).unwrap().take_run().unwrap();
                         debug_assert_eq!(run.load, load);
                         drop(table);
                         drop(run);
@@ -463,6 +551,11 @@ impl Host {
     #[cfg(test)]
     pub(super) fn usage(&self, id: &ModuleId) -> (usize, usize, usize) {
         self.0.table.lock().unwrap().entries[id].account.usage()
+    }
+
+    #[cfg(test)]
+    pub(super) fn inbox_usage(&self, id: &ModuleId) -> (usize, usize, usize) {
+        self.0.table.lock().unwrap().entries[id].inbox.usage()
     }
 
     #[cfg(test)]

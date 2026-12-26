@@ -27,6 +27,10 @@ pub struct Limits {
     pub requests: Allowance,
     /// Bytes for requests and answers across the whole workbench.
     pub total_bytes: usize,
+    /// Events held by each subscriber, counted by publisher.
+    pub events: Allowance,
+    /// Bytes for events across the whole workbench.
+    pub total_event_bytes: usize,
 }
 
 /// What one account can hold, across all its peers and with each peer.
@@ -52,6 +56,13 @@ impl Default for Limits {
             callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,
+            total_event_bytes: 128 << 20,
+            events: Allowance {
+                requests: 512,
+                requests_per_peer: 64,
+                bytes: 32 << 20,
+                bytes_per_peer: 4 << 20,
+            },
             requests: Allowance {
                 requests: 256,
                 requests_per_peer: 64,

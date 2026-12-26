@@ -48,6 +48,13 @@ fn default_limits_are_the_documented_ones() {
             callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,
+            total_event_bytes: 128 << 20,
+            events: Allowance {
+                requests: 512,
+                requests_per_peer: 64,
+                bytes: 32 << 20,
+                bytes_per_peer: 4 << 20,
+            },
             requests: Allowance {
                 requests: 256,
                 requests_per_peer: 64,

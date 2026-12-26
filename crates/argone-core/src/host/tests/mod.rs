@@ -4,6 +4,7 @@
 mod answers_first;
 mod budget;
 mod calls;
+mod events;
 mod limits;
 #[path = "support/loop_wait.rs"]
 pub(super) mod loop_wait;

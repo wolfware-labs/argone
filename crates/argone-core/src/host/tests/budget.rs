@@ -204,4 +204,6 @@ fn the_defaults_leave_room_for_two_full_accounts() {
     let limits = Limits::default();
     assert_eq!(limits.total_bytes, 512 * MIB);
     assert!(limits.total_bytes / 2 >= 2 * limits.requests.bytes);
+    assert_eq!(limits.total_event_bytes, 128 * MIB);
+    assert!(limits.total_event_bytes / 2 >= 2 * limits.events.bytes);
 }

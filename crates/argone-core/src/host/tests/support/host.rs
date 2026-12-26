@@ -49,10 +49,19 @@ impl Files {
     }
 
     pub fn add(&mut self, name: &str, component: &str) -> ModuleId {
+        self.add_with_subscriptions(name, component, &[])
+    }
+
+    pub fn add_with_subscriptions(
+        &mut self,
+        name: &str,
+        component: &str,
+        events: &[&str],
+    ) -> ModuleId {
         let id: ModuleId = format!("test.{name}").parse().unwrap();
         let path = self.directory.join(format!("{id}.wasm"));
         let text = format!(
-            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nservices=['ping']\n"
+            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nservices=['ping']\nsubscriptions={events:?}\n"
         );
         let bytes = wat::parse_str(component).unwrap();
         fs::write(&path, manifest::embed(&bytes, text.as_bytes()).unwrap()).unwrap();

@@ -62,6 +62,7 @@ fn main() -> io::Result<()> {
     shared(&engine)?;
     callers(&engine)?;
     between(&engine)?;
+    publish(&engine)?;
     text()?;
     memory()?;
     computation()
@@ -163,6 +164,57 @@ fn between(engine: &TimedEngine) -> io::Result<()> {
     })?;
     stop((host, caller, reports));
     Ok(())
+}
+
+fn publish(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let publisher = files.add("publisher", PING);
+    let subscribers: BTreeSet<_> = (0..8)
+        .map(|i| files.add_with_subscriptions(&format!("listener{i}"), PING, &["changed"]))
+        .collect();
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let subscriptions = || black_box(&host).subscriptions("changed");
+    let listed: BTreeSet<_> = subscriptions()
+        .into_iter()
+        .map(|chain| chain.modules()[0].id().clone())
+        .collect();
+    assert_eq!(listed, subscribers);
+    bench::measure("host.subscriptions.8", 1000, subscriptions)?;
+
+    let (load, chain) = wait(host.request(
+        &publisher,
+        Source::User,
+        0,
+        Box::new(|cx, _, caller| {
+            Box::pin(async move {
+                let source = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    (state.load(), state.take_caller(caller).unwrap())
+                });
+                Ok((source, 0))
+            })
+        }),
+    ))
+    .unwrap();
+    let (send, received) = mpsc::channel();
+    let deliver = || {
+        black_box(&host)
+            .publish("changed", &publisher, load, &chain, 64, |missed| {
+                assert!(!missed);
+                let send = send.clone();
+                without_caller(Box::new(move |cx, _| {
+                    let id = cx.with(|mut cx| cx.data_mut().identity().id().clone());
+                    Box::pin(async move {
+                        send.send(id).unwrap();
+                        Ok(((), 0))
+                    })
+                }))
+            })
+            .unwrap();
+        [(); 8].map(|_| received.recv_timeout(WAIT).unwrap())
+    };
+    assert_eq!(BTreeSet::from(deliver()), subscribers);
+    bench::measure("host.publish.8", 1000, deliver)
 }
 
 fn stop((host, id, reports): Running) {
