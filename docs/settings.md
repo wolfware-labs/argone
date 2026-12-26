@@ -118,8 +118,9 @@ System administrators can still read the folder on all three systems.
 > `sudo`, restart it without `sudo`. For any other refusal about the
 > folder's owner or permissions, move the folder aside. Let Argone
 > create a new one and copy back only files you have checked.
-> For compiled modules, delete the exposed folder. Never copy back
-> compiled code.
+> For compiled modules, delete the exposed folder. If the disk ignores
+> file ownership, delete the folder before turning ownership on.
+> Never copy back compiled code.
 
 Restricting access to the folder is not enough. Changing permissions
 leaves any files others put there in place. Anyone who already opened

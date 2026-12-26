@@ -93,9 +93,18 @@ fn refusal(folder: &Path, reason: Exposure, contents: Contents) -> Error {
         Contents::Rebuilt => "delete it; Argone makes its files again",
     };
     let message = match reason {
-        Exposure::Volume => format!(
-            "{folder}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one"
-        ),
+        Exposure::Volume => {
+            let advice = match contents {
+                Contents::Yours => {
+                    "turn ownership on for the disk or keep the folder on another one"
+                }
+                Contents::Rebuilt => {
+                    "delete the folder first, then turn ownership on for the disk \
+                     or keep the folder on another one"
+                }
+            };
+            format!("{folder}: this disk ignores file ownership; {advice}")
+        }
         Exposure::Owner => format!(
             "{folder}: you must own the folder; if you started Argone with sudo, start it without sudo, otherwise {recreate}"
         ),
@@ -141,13 +150,23 @@ mod tests {
     #[test]
     fn explains_how_to_use_a_disk_that_ignores_ownership() {
         let folder = Path::new(ROOT).join("settings");
-        for contents in [Contents::Yours, Contents::Rebuilt] {
+        for (contents, advice) in [
+            (
+                Contents::Yours,
+                "turn ownership on for the disk or keep the folder on another one",
+            ),
+            (
+                Contents::Rebuilt,
+                "delete the folder first, then turn ownership on for the disk \
+                 or keep the folder on another one",
+            ),
+        ] {
             let error = refusal(&folder, Exposure::Volume, contents);
             assert_eq!(error.kind(), ErrorKind::PermissionDenied);
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "{}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one",
+                    "{}: this disk ignores file ownership; {advice}",
                     folder.display()
                 )
             );
