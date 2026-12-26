@@ -6,9 +6,11 @@ use argone_core::host::{
 };
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
+use argone_policy::module_file::FileError;
 use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::io;
@@ -70,6 +72,10 @@ fn main() -> io::Result<()> {
     })?;
 
     open(&engine)?;
+    load_failure(&engine)?;
+    full_budget(&engine)?;
+    full_subscriber(&engine)?;
+    stop_waiting(&engine)?;
     shared(&engine)?;
     callers(&engine)?;
     between(&engine)?;
@@ -101,6 +107,219 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.request.first", 1, || {
         first(black_box(prepared.take().unwrap()))
     })
+}
+
+fn load_failure(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("changed", PING);
+    let refuse = || {
+        Host::new(
+            engine.clone(),
+            black_box(files.paths.clone()),
+            &BTreeSet::from([id.clone()]),
+            Limits {
+                file: 1,
+                ..Limits::default()
+            },
+            |_| Ok(()),
+            |_, _| {},
+        )
+    };
+    let (empty, errors) = refuse();
+    assert!(empty.manifests().is_empty());
+    assert!(matches!(errors.as_slice(), [(module, FileError::TooLarge)] if *module == id));
+    bench::measure("host.open.refused", 100, refuse)?;
+
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    files.add("changed", &PING.replace("42", "43"));
+    let load = || {
+        let result = block_on(command(black_box(&host), &id));
+        let report = reports.recv_timeout(WAIT).unwrap();
+        (result, report)
+    };
+    assert_eq!(
+        load(),
+        (
+            Err(RequestError::Unavailable),
+            (id.clone(), Ended::Failed("the module file changed".into()))
+        )
+    );
+    bench::measure("host.load.changed", 20, load)?;
+    let down = || block_on(black_box(&host).request(&id, Source::Core, 0, ping_call()));
+    assert_eq!(down(), Err(RequestError::Unavailable));
+    bench::measure("host.request.down", 1000, down)
+}
+
+fn full_budget(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let caller = files.add("caller", PING);
+    let receiver = files.add("receiver", PING);
+    let limits = Limits {
+        total_bytes: 24,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+    let (load, chain) = source(&host, &caller);
+    let sender = Source::Module {
+        caller: &caller,
+        load,
+        chain: &chain,
+    };
+    // One module uses its four bytes and all twelve shared bytes.
+    let held = host.request::<()>(
+        &receiver,
+        sender,
+        16,
+        without_caller(Box::new(|_, _| Box::pin(std::future::pending()))),
+    );
+    let ask =
+        |bytes| block_on(black_box(&host).request(&receiver, Source::User, bytes, ping_call()));
+    assert_eq!(ask(5), Err(RequestError::Busy));
+    bench::measure("host.request.busy", 1000, || ask(5))?;
+    assert_eq!(ask(17), Err(RequestError::TooLarge));
+    bench::measure("host.request.large", 1000, || ask(17))?;
+    assert_eq!(ask(1), Err(RequestError::AnswerDropped));
+    bench::measure("host.answer.dropped", 1000, || ask(1))?;
+    assert_eq!(ask(0), Ok(42));
+
+    host.stop(&caller);
+    assert_eq!(held.now_or_never(), Some(Err(RequestError::Interrupted)));
+    let stale = || block_on(black_box(&host).request(&receiver, sender, 0, ping_call()));
+    assert_eq!(stale(), Err(RequestError::Unavailable));
+    bench::measure("host.request.stale", 1000, stale)
+}
+
+fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let publisher = files.add("publisher", PING);
+    let id = files.add_with_subscriptions("listener", PING, &["changed"]);
+    let mut inbox = Limits::default();
+    inbox.events.requests = 1;
+    let receiver = Limits {
+        unfinished: 1,
+        ..Limits::default()
+    };
+    for (limits, name) in [
+        (inbox, "host.publish.inbox"),
+        (receiver, "host.publish.receiver"),
+    ] {
+        let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+        let (load, chain) = source(&host, &publisher);
+        let (started, running) = mpsc::channel();
+        host.publish("changed", &publisher, load, &chain, 1, |missed| {
+            assert!(!missed);
+            let started = started.clone();
+            without_caller(Box::new(move |_, _| {
+                started.send(()).unwrap();
+                Box::pin(std::future::pending())
+            }))
+        })
+        .unwrap();
+        running.recv_timeout(WAIT).unwrap();
+        let skip = || {
+            black_box(&host)
+                .publish("changed", &publisher, load, &chain, 1, |_| {
+                    panic!("delivered to a full subscriber")
+                })
+                .unwrap()
+        };
+        skip();
+        let progress = host
+            .activity()
+            .into_iter()
+            .find(|entry| entry.module == id)
+            .unwrap();
+        assert_eq!(progress.unfinished, 1);
+        assert_eq!(progress.at_limit, limits.unfinished == 1);
+        bench::measure(name, 1000, skip)?;
+    }
+
+    let limits = Limits {
+        callers: 1,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+    let (load, chain) = source(&host, &publisher);
+    // Leave the only caller handle in the store.
+    wait(host.request(
+        &id,
+        Source::User,
+        0,
+        Box::new(|_, _, _| Box::pin(async { Ok(((), 0)) })),
+    ))
+    .unwrap();
+    let refuse = || {
+        let (send, dropped) = mpsc::channel();
+        let flag = Cell::new(None);
+        black_box(&host)
+            .publish("changed", &publisher, load, &chain, 1, |missed| {
+                flag.set(Some(missed));
+                let send = send.clone();
+                Box::new(move |_, _, _| {
+                    send.send(()).unwrap();
+                    Box::pin(async { Ok(((), 0)) })
+                })
+            })
+            .unwrap();
+        drop(send);
+        assert_eq!(
+            dropped.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        flag.get().expect("reserved a delivery")
+    };
+    assert!(!refuse());
+    assert!(refuse());
+    bench::measure("host.publish.caller", 1000, refuse)?;
+
+    let skip = |size| {
+        black_box(&host).publish("changed", &publisher, load, &chain, size, |_| {
+            panic!("delivered a refused event")
+        })
+    };
+    assert_eq!(skip(usize::MAX), Err(RequestError::TooLarge));
+    bench::measure("host.publish.large", 1000, || skip(usize::MAX))?;
+    host.stop(&publisher);
+    assert_eq!(skip(1), Err(RequestError::Unavailable));
+    bench::measure("host.publish.stale", 1000, || skip(1))
+}
+
+fn stop_waiting(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let caller = files.add("caller", PING);
+    let receiver = files.add("receiver", PING);
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let prepare = || {
+        let (load, chain) = source(&host, &caller);
+        let sender = Source::Module {
+            caller: &caller,
+            load,
+            chain: &chain,
+        };
+        let (started, running) = mpsc::channel();
+        let held = host.request::<()>(
+            &receiver,
+            sender,
+            0,
+            without_caller(Box::new(move |_, _| {
+                started.send(()).unwrap();
+                Box::pin(std::future::pending())
+            })),
+        );
+        running.recv_timeout(WAIT).unwrap();
+        held
+    };
+    let stop = |answer: host::Answer<()>| {
+        black_box(&host).stop(&caller);
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Ok((caller.clone(), Ended::Stopped))
+        );
+    };
+    stop(prepare());
+    let mut pending = Some(prepare());
+    bench::measure("host.stop.waiting", 1, || stop(pending.take().unwrap()))
 }
 
 fn shared(engine: &TimedEngine) -> io::Result<()> {
