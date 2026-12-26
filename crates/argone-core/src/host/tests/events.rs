@@ -151,10 +151,13 @@ fn a_refused_thread_does_not_stop_delivery_to_another_subscriber() {
     crate::host::module::REFUSAL.set(Some("no\nthread"));
     let events = send(&host, &caller, "changed", 1);
     assert_eq!(
-        reports.try_recv(),
+        reports.recv_timeout(Duration::ZERO),
         Ok((b.clone(), Ended::Failed("no thread".into())))
     );
-    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        reports.recv_timeout(Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
     assert!(!host.running().contains_key(&b));
     assert_eq!(host.subscriptions("changed").len(), 1);
     assert_eq!(receive(&events).receiver, c);
@@ -386,7 +389,10 @@ fn a_faulty_event_call_ends_only_its_subscriber() {
     let (failed, end) = reports.recv_timeout(WAIT).unwrap();
     assert_eq!(end, Ended::Failed("A host function panicked.".into()));
     assert_eq!(BTreeSet::from([delivered, failed]), BTreeSet::from([b, c]));
-    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        reports.recv_timeout(Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
 }
 
 #[test]

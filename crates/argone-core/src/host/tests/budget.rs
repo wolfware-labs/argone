@@ -1,6 +1,6 @@
 //! Check the byte limit shared by every account in a workbench.
 
-use super::support::{Files, PING, ping_call, wait};
+use super::support::{Files, PING, ping_call, wait, within};
 use crate::host::permit::Budget;
 use crate::host::{Allowance, Limits, Permit, Permits, RequestError};
 use crate::host::{Host, Source, engine};
@@ -153,19 +153,21 @@ fn threads_share_one_total() {
     let budget = Budget::new(128, 8);
     let callers = accounts(8, Limits::default().requests, &budget);
     let start = Barrier::new(callers.len());
-    thread::scope(|scope| {
-        for account in &callers {
-            let start = &start;
-            scope.spawn(move || {
-                start.wait();
-                for _ in 0..3000 {
-                    let mut held = account.take(0, 8).unwrap();
-                    if let Err(error) = held.grow(32) {
-                        assert_eq!(error, RequestError::AnswerDropped);
+    within(move || {
+        thread::scope(|scope| {
+            for account in &callers {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..3000 {
+                        let mut held = account.take(0, 8).unwrap();
+                        if let Err(error) = held.grow(32) {
+                            assert_eq!(error, RequestError::AnswerDropped);
+                        }
                     }
-                }
-            });
-        }
+                });
+            }
+        })
     });
     assert_eq!(budget.remaining(), 64);
 }

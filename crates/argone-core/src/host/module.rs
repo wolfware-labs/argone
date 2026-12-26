@@ -238,10 +238,9 @@ async fn serve(
 mod tests {
     use super::*;
     use crate::host::engine_with_manual_ticks;
-    use crate::host::tests::support::{simple_request, test_permits};
+    use crate::host::tests::support::{WAIT, simple_request, test_permits};
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
-    use std::time::Duration;
 
     #[test]
     fn a_request_that_misses_the_queue_is_unavailable() {
@@ -282,7 +281,6 @@ mod tests {
         let (engine, _) = engine_with_manual_ticks().unwrap();
         let limits = Limits::default();
         let permits = test_permits(limits);
-        let wait = Duration::from_secs(60);
         let (resume, loading) = channel();
         let (send, reports) = channel();
         let module = start(
@@ -290,7 +288,7 @@ mod tests {
             limits,
             Origin::isolated(),
             move |engine| {
-                loading.recv_timeout(wait).unwrap();
+                loading.recv_timeout(WAIT).unwrap();
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),
@@ -320,7 +318,7 @@ mod tests {
         );
         drop(module);
         resume.send(()).unwrap();
-        assert_eq!(reports.recv_timeout(wait).unwrap(), Ended::Stopped);
+        assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
         assert_eq!(first.now_or_never(), Some(Ok(())));
         assert_eq!(second.now_or_never(), Some(Err(RequestError::Unavailable)));
     }
@@ -339,7 +337,7 @@ mod tests {
             limits,
             Origin::isolated(),
             move |engine| {
-                loading.recv_timeout(Duration::from_secs(60)).unwrap();
+                loading.recv_timeout(WAIT).unwrap();
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),

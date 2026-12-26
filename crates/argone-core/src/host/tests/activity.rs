@@ -222,7 +222,7 @@ fn a_restart_in_a_waker_ignores_waits_from_the_old_run() {
         send.send((answer, restart.activity())).unwrap();
     });
     host.stop(&a);
-    let (answer, snapshot) = readings.try_recv().unwrap();
+    let (answer, snapshot) = readings.recv_timeout(Duration::ZERO).unwrap();
     let source = snapshot.iter().find(|entry| entry.module == a).unwrap();
     let target = snapshot.iter().find(|entry| entry.module == b).unwrap();
     assert!(source.waiting_for.is_empty());

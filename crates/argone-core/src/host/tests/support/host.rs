@@ -14,11 +14,18 @@ use std::thread;
 use std::time::Duration;
 use wasmtime::component::{Accessor, Instance, Linker};
 
-pub const WAIT: Duration = Duration::from_secs(60);
+/// Leave room for several failed waits before the mutation runner stops the suite.
+pub const WAIT: Duration = Duration::from_secs(5);
 
 pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static) -> T {
+    within(move || block_on(answer))
+}
+
+pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (send, receive) = mpsc::channel();
-    thread::spawn(move || send.send(block_on(answer)).unwrap());
+    thread::spawn(move || {
+        let _ = send.send(work());
+    });
     receive.recv_timeout(WAIT).unwrap()
 }
 

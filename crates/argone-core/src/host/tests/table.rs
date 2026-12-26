@@ -1,7 +1,8 @@
 //! Check a workbench's module files, runs and reports.
 
 use super::support::{
-    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
+    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, within,
+    without_caller,
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
@@ -89,10 +91,13 @@ fn a_refused_thread_leaves_the_module_free_to_start_again() {
     let (host, reports) = open(&files);
     let failed = || {
         assert_eq!(
-            reports.try_recv(),
+            reports.recv_timeout(Duration::ZERO),
             Ok((id.clone(), Ended::Failed("no thread".into())))
         );
-        assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert_eq!(
+            reports.recv_timeout(Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         assert!(host.running().is_empty());
         assert!(host.providers("ping").is_empty());
     };
@@ -108,7 +113,10 @@ fn a_refused_thread_leaves_the_module_free_to_start_again() {
     host.restart(&id);
     failed();
     assert_eq!(wait(command(&host, &id)), Ok(42));
-    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(
+        reports.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
 }
 
 #[test]
@@ -482,16 +490,18 @@ fn two_first_calls_start_it_once() {
         Ok(())
     });
     let gate = Barrier::new(2);
-    thread::scope(|scope| {
-        let threads = [(); 2].map(|_| {
-            scope.spawn(|| {
-                gate.wait();
-                wait(command(&host, &id))
-            })
-        });
-        for handle in threads {
-            assert_eq!(handle.join().unwrap(), Ok(42));
-        }
+    within(move || {
+        thread::scope(|scope| {
+            let threads = [(); 2].map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    wait(command(&host, &id))
+                })
+            });
+            for handle in threads {
+                assert_eq!(handle.join().unwrap(), Ok(42));
+            }
+        })
     });
     assert_eq!(starts.load(Ordering::Relaxed), 1);
 }
@@ -962,7 +972,7 @@ fn a_panicking_waker_cannot_change_the_report_after_stop() {
         panic!("failed to wake the caller");
     });
     host.stop(&a);
-    assert_eq!(wakes.try_recv(), Ok(()));
+    assert_eq!(wakes.recv_timeout(Duration::ZERO), Ok(()));
     assert_eq!(reports.recv_timeout(WAIT), Ok((a, Ended::Stopped)));
     assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
 }
@@ -980,7 +990,7 @@ fn stopping_a_caller_wakes_its_pending_answer() {
     let (notify, wakes) = mpsc::channel();
     on_wake(&mut answer, move || notify.send(()).unwrap());
     host.stop(&a);
-    assert_eq!(wakes.try_recv(), Ok(()));
+    assert_eq!(wakes.recv_timeout(Duration::ZERO), Ok(()));
     assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
     release.send(()).unwrap();
 }
