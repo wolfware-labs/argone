@@ -162,6 +162,14 @@ impl Drop for PanicOnDrop {
     }
 }
 
+struct PanicOnWake;
+
+impl Wake for PanicOnWake {
+    fn wake(self: Arc<Self>) {
+        panic!("caller failed to wake");
+    }
+}
+
 #[derive(Clone, Copy)]
 enum KeyFault {
     Drop,
@@ -390,14 +398,6 @@ fn a_faulty_call_does_not_keep_what_the_others_hold() {
 
 #[test]
 fn a_waker_that_panics_on_an_answer_frees_the_others() {
-    struct PanicOnAnswer;
-
-    impl Wake for PanicOnAnswer {
-        fn wake(self: Arc<Self>) {
-            panic!("caller failed to wake");
-        }
-    }
-
     let (module, reports) = module(PING, |_| Ok(()));
     let account = Permits::new(Limits::default());
     let (send, started) = mpsc::channel();
@@ -419,7 +419,7 @@ fn a_waker_that_panics_on_an_answer_frees_the_others() {
     for _ in &answers {
         started.recv_timeout(WAIT).unwrap();
     }
-    let waker = Waker::from(Arc::new(PanicOnAnswer));
+    let waker = Waker::from(Arc::new(PanicOnWake));
     assert!(
         answers[1]
             .as_mut()
@@ -938,14 +938,6 @@ fn a_panic_during_cleanup_is_still_reported() {
 
 #[test]
 fn a_waker_that_panics_leaves_the_others_their_results() {
-    struct PanicOnWake;
-
-    impl Wake for PanicOnWake {
-        fn wake(self: Arc<Self>) {
-            panic!("caller failed to wake");
-        }
-    }
-
     let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
     let permits = Permits::new(Limits::default());
     let (send, started) = mpsc::channel();
