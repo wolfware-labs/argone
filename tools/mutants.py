@@ -8,19 +8,22 @@ import subprocess
 import sys
 import tempfile
 
-# A bare `windows` also means the program's own windows, so it counts only in a cfg or a path.
+# The IDE has tool windows, so match platform syntax instead of the bare word.
 PLATFORM = re.compile(
     r"\btarget_(os|family|env|vendor|arch)\b"
-    r"|\bcfg(_attr)?!?\(.*\b(windows|unix)\b"
-    r"|\bos::(windows|unix)\b"
-    r"|^\s*((any|all|not)\()*(windows|unix)\b[),]*\s*(=>.*)?$",
-    re.MULTILINE,
+    r"|\bcfg(_attr)?!?\s*\([^\];{]*\b(windows|unix)\b"
+    r"|\bcfg_select!"
+    r"|\bos::"
 )
 
 
+def git_names(*args):
+    listed = subprocess.check_output(["git", *args])
+    return [name for name in listed.decode().split("\0") if name]
+
+
 def platform_packages():
-    listed = subprocess.check_output(["git", "ls-files", "-z", "--", ":(glob)**/src/**/*.rs", ":!spikes"])
-    names = [name for name in listed.decode().split("\0") if name]
+    names = git_names("ls-files", "-z", "--", ":(glob)**/src/**/*.rs", ":!spikes")
     return sorted({
         name.split("/src/", 1)[0] for name in names
         if PLATFORM.search(Path(name).read_text(encoding="utf-8"))
@@ -44,17 +47,25 @@ def run(base, results, settled):
     output = results / "mutants.out"
     output.mkdir()
     (output / "caught.txt").write_text("".join(f"{name}\n" for name in settled), encoding="utf-8")
-    paths = platform_packages() or [":(exclude)**"]
+    selection = [f"{base}...HEAD", "--", *(platform_packages() or [":(exclude)**"])]
+    changed = git_names("diff", "--name-only", "-z", "--diff-filter=d", *selection)
+    sources = {name for name in changed if "/src/" in name and name.endswith(".rs")}
+    if sources:
+        reachable = subprocess.check_output(["cargo", "mutants", "--list-files", "--cargo-arg=--locked"])
+        missing = sources.difference(reachable.decode().splitlines())
+        if missing:
+            raise ValueError(f"cargo mutants cannot reach {', '.join(sorted(missing))}")
     diff = results / "changes.diff"
     diff.write_bytes(subprocess.check_output([
-        "git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-        "--src-prefix=a/", "--dst-prefix=b/", f"{base}...HEAD", "--", *paths,
+        "git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--unified=3",
+        "--src-prefix=a/", "--dst-prefix=b/", *selection,
     ]))
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as target:
+    with tempfile.TemporaryDirectory(dir=results.parent, ignore_cleanup_errors=True) as target:
+        # A mutant that leaves a parameter unused must still compile when warnings are denied.
         code = subprocess.run([
             "cargo", "mutants", "--in-diff", str(diff), "--iterate", "--annotations", "none",
-            "--cargo-arg=--locked", "--output", str(results),
-        ], env={**os.environ, "CARGO_TARGET_DIR": target}).returncode
+            "--cargo-arg=--locked", "--cap-lints=true", "--output", str(results),
+        ], env={**os.environ, "CARGO_TARGET_DIR": target, "CARGO_BUILD_WARNINGS": "allow"}).returncode
         built = compiled(Path(target))
     if code not in (0, 2, 3):
         raise ValueError(f"cargo mutants exited with {code}")

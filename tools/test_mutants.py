@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -55,10 +56,10 @@ class MutantTests(unittest.TestCase):
         self.command("git", "add", "sample/src")
         self.command("git", "commit", "-qm", "test: add a function")
 
-    def tool(self, *args, code=0, base="HEAD^"):
+    def tool(self, *args, code=0, base="HEAD^", env=None):
         result = subprocess.run(
             [sys.executable, "-I", "-B", TOOL, base, self.results, *args],
-            cwd=self.root, env=self.env, capture_output=True, text=True, timeout=120,
+            cwd=self.root, env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         return result
@@ -154,6 +155,75 @@ fn fails_on_any_mutation() {
         self.change("#[cfg(any(\n    windows,\n))]\n" + READY)
         result = self.tool("--final", code=1)
         self.assertIn("replace ready -> bool with false", result.stdout)
+
+    def test_recognizes_platform_syntax(self):
+        pattern = runpy.run_path(str(TOOL))["PLATFORM"]
+        for source in (
+            '#[cfg(any(\n    all(windows, feature = "x"),\n))]',
+            '#[cfg(any(\n    all(feature = "y", unix),\n))]',
+            "#[cfg(all(\n    any(unix, windows),\n))]",
+            '#[cfg(any(\n    feature = "x", windows\n))]',
+            "cfg_select! {\n    all(windows, test) => {}\n}",
+            "use std::os::linux::fs::MetadataExt;",
+            "use std::os::macos::fs::MetadataExt;",
+            "use std::os::fd::AsFd;",
+            "use std::os::{unix::ffi::OsStrExt};",
+            '#[cfg(target_os = "macos")]',
+            '#[cfg_attr(windows, path = "gate.rs")]',
+            "#[cfg(windows)]",
+            "cfg!(unix)",
+            "#[cfg(any(\n    windows,\n))]",
+        ):
+            with self.subTest(source=source):
+                self.assertRegex(source, pattern)
+        for source in (
+            "    windows,\n",
+            "use argone_os::folder;",
+            '#[cfg(feature = "x")]\nfn windows() {}',
+            "// A list of tool windows.",
+            "fn windows() {}",
+        ):
+            with self.subTest(source=source):
+                self.assertNotRegex(source, pattern)
+
+    def test_rejects_changed_sources_that_cargo_mutants_cannot_reach(self):
+        (self.src / "gate.rs").write_text(READY)
+        self.change('#[cfg(windows)]\n#[cfg_attr(windows, path = "gate.rs")]\nmod imp;\n')
+        result = self.tool(code=1)
+        self.assertIn("cargo mutants cannot reach sample/src/gate.rs", result.stderr)
+
+    def test_ignores_deleted_sources(self):
+        gate = self.src / "gate.rs"
+        gate.write_text(READY)
+        self.change(GATED)
+        gate.unlink()
+        self.change("")
+        self.tool("--final")
+        self.assertIn("deleted file", (self.results / "changes.diff").read_text())
+
+    def test_warnings_cannot_make_a_survivor_unviable(self):
+        self.change("#[cfg(windows)]\npub const X: u8 = 1;\npub fn grow(size: u32) -> u32 { size + 1 }\n")
+        for key, value in (("CARGO_BUILD_WARNINGS", "deny"), ("RUSTFLAGS", "-Dwarnings")):
+            with self.subTest(setting=key):
+                self.results = self.root.parent / key
+                self.tool("--final", code=1, env={key: value})
+                self.assertEqual(len(self.outcomes("missed.txt")), 4)
+                self.assertEqual(self.outcomes("unviable.txt"), [])
+
+    def test_local_diff_settings_cannot_hide_a_deletion(self):
+        self.change("""#[cfg(windows)]
+pub fn sum(a: u32) -> u32 {
+    let b = a;
+    drop(b);
+    a + b
+}
+""")
+        self.lib.write_text(self.lib.read_text().replace("    drop(b);\n", ""))
+        self.change("")
+        self.tool("--final", code=1, env={
+            "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "diff.context", "GIT_CONFIG_VALUE_0": "0",
+        })
+        self.assertEqual(len(self.outcomes("missed.txt")), 4)
 
     def test_rejects_a_failed_baseline(self):
         self.change(GATED + '#[test]\nfn fails() { panic!() }\n')
