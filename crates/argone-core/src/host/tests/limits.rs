@@ -1,6 +1,6 @@
 //! Test resource limits during component instantiation.
 
-use crate::host::{Limits, engine};
+use crate::host::{Allowance, Limits, engine};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
 
@@ -46,10 +46,13 @@ fn default_limits_are_the_documented_ones() {
             ticks: 50,
             handles: 4096,
             unfinished: 512,
-            requests: 256,
-            requests_per_peer: 64,
-            bytes: 128 << 20,
-            bytes_per_peer: 32 << 20,
+            total_bytes: 512 << 20,
+            requests: Allowance {
+                requests: 256,
+                requests_per_peer: 64,
+                bytes: 128 << 20,
+                bytes_per_peer: 32 << 20,
+            },
         }
     );
 }

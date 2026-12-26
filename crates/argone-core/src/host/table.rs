@@ -1,5 +1,6 @@
 //! Keep one checked file and at most one current run per module.
 
+use super::permit::Budget;
 use super::{
     Answer, Call, Ended, Limits, Module, Permits, RequestError, State, TimedEngine, start,
 };
@@ -89,6 +90,7 @@ impl Host {
         link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
         report: impl Fn(&ModuleId, Ended) + Send + Sync + 'static,
     ) -> (Self, Vec<(ModuleId, FileError)>) {
+        let budget = Budget::new(limits.total_bytes, files.len() + 1);
         let keys = TrustedKeys::built_in();
         let mut errors = Vec::new();
         let mut catalog = BTreeMap::new();
@@ -120,7 +122,7 @@ impl Host {
             limits,
             link: Arc::new(link),
             report: Arc::new(report),
-            core: Permits::new(limits),
+            core: Permits::new(limits.requests, &budget),
             table: Mutex::new(table),
         }));
         (host, errors)

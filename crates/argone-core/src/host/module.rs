@@ -171,7 +171,8 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{Permits, engine_with_manual_ticks};
+    use crate::host::engine_with_manual_ticks;
+    use crate::host::tests::support::test_permits;
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
     use std::time::Duration;
@@ -197,7 +198,7 @@ mod tests {
         };
         let guard = PanicOnDrop;
         let answer = module.request(
-            Permits::new(limits).take(0, 0).unwrap(),
+            test_permits(limits).take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 drop(guard);
                 Box::pin(async { Ok(((), 0)) })
@@ -211,7 +212,7 @@ mod tests {
     fn a_stop_prevents_delivery_even_with_the_queue_open() {
         let (engine, _) = engine_with_manual_ticks().unwrap();
         let limits = Limits::default();
-        let permits = Permits::new(limits);
+        let permits = test_permits(limits);
         let wait = Duration::from_secs(60);
         let (resume, loading) = channel();
         let (send, reports) = channel();
@@ -276,7 +277,7 @@ mod tests {
         )
         .unwrap();
         let answer = module.request(
-            Permits::new(limits).take(0, 0).unwrap(),
+            test_permits(limits).take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
         );
         let work = starts.recv_timeout(LOOP_WAIT).unwrap();

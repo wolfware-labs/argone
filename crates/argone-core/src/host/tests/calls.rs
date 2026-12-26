@@ -2,8 +2,10 @@
 
 use super::answers_first;
 use super::loop_wait::LOOP_WAIT;
-use super::support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
-use crate::host::{Ended, Limits, Module, Permits, RequestError, engine};
+use super::support::{
+    ASYNC, PING, WAIT, module, ping, ping_with, start_module, test_permits, wait,
+};
+use crate::host::{Allowance, Ended, Limits, Module, Permits, RequestError, engine};
 use futures_channel::oneshot;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,7 +72,7 @@ fn receiver_survives(exit: Exit) {
         Exit::Stop => ASYNC.to_owned(),
     };
     let (caller, reports) = module(&text, move |linker| {
-        let permits = Permits::new(Limits::default());
+        let permits = test_permits(Limits::default());
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let started = started.clone();
             let finished = finished.clone();
@@ -151,7 +153,7 @@ fn call_back(mode: Mode) {
     let computing = Mutex::new(computing);
     let (send, returned) = mpsc::channel();
     let (receiver, _) = module(ASYNC, move |linker| {
-        let permits = Permits::new(Limits::default());
+        let permits = test_permits(Limits::default());
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let a = target.get().unwrap().upgrade().unwrap();
             if mode == Mode::Computing {
@@ -263,7 +265,7 @@ fn a_call_back_waits_behind_a_sync_import() {
 
 #[test]
 fn canceled_requests_count_until_they_finish() {
-    let permits = Permits::new(Limits::default());
+    let permits = test_permits(Limits::default());
     let (silent, _) = module(PING, |_| Ok(()));
     for _ in 0..64 {
         drop(silent.request::<()>(
@@ -277,8 +279,11 @@ fn canceled_requests_count_until_they_finish() {
 
 #[test]
 fn a_silent_receiver_blocks_only_itself() {
-    let permits = Permits::new(Limits {
-        requests_per_peer: 1,
+    let permits = test_permits(Limits {
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     let (silent, _) = module(PING, |_| Ok(()));
@@ -296,7 +301,7 @@ fn a_silent_receiver_blocks_only_itself() {
 
 #[test]
 fn all_receivers_share_one_total() {
-    let permits = Permits::new(Limits::default());
+    let permits = test_permits(Limits::default());
     let held: Vec<_> = (0..256).map(|n| permits.take(n / 64, 0).unwrap()).collect();
     assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
     drop(held);
@@ -308,7 +313,7 @@ fn a_full_receiver_is_busy_and_still_answers() {
     let (receiver, _) = module(PING, |_| Ok(()));
     let mut waiting = Vec::new();
     for _ in 0..8 {
-        let account = Permits::new(Limits::default());
+        let account = test_permits(Limits::default());
         for _ in 0..64 {
             let (release, pause) = oneshot::channel();
             let answer = receiver.request(
@@ -323,8 +328,11 @@ fn a_full_receiver_is_busy_and_still_answers() {
             waiting.push((release, answer));
         }
     }
-    let ninth = Permits::new(Limits {
-        requests_per_peer: 1,
+    let ninth = test_permits(Limits {
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     let request = || ping_with(&receiver, ninth.take(0, 0).unwrap());
@@ -371,12 +379,15 @@ fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits<u32>) {
 #[test]
 fn work_started_by_the_call_itself_counts() {
     let limits = Limits {
-        requests_per_peer: 1,
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     };
     let (started, waiting) = mpsc::channel();
     let (receiver, _) = answers_then_waits(limits, started);
-    let account = Permits::new(limits);
+    let account = test_permits(limits);
     let answer = receiver.request(
         account.take(0, 0).unwrap(),
         Box::new(|cx, instance| {
@@ -408,17 +419,20 @@ fn a_request_counts_until_its_work_ends() {
         let (started, waiting) = mpsc::channel();
         let limits = Limits {
             unfinished: if matches!(end, End::Trap) { 2 } else { 1 },
-            requests_per_peer: 1,
+            requests: Allowance {
+                requests_per_peer: 1,
+                ..Limits::default().requests
+            },
             ..Limits::default()
         };
         let (receiver, reports) = answers_then_waits(limits, started);
-        let account = Permits::new(limits);
+        let account = test_permits(limits);
         let answer = ping_with(&receiver, account.take(0, 0).unwrap());
         let resume = waiting.recv_timeout(WAIT).unwrap();
         assert_eq!(wait(answer), Ok(42));
         assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
 
-        let other = Permits::new(limits);
+        let other = test_permits(limits);
         let next = || {
             receiver.request(
                 other.take(0, 0).unwrap(),
@@ -459,7 +473,10 @@ fn a_request_counts_until_its_work_ends() {
 
 fn copy_limits() -> Limits {
     Limits {
-        bytes_per_peer: 65_536,
+        requests: Allowance {
+            bytes_per_peer: 65_536,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     }
 }
@@ -485,7 +502,7 @@ fn a_large_answer_is_dropped_and_the_module_lives() {
         move |engine| Component::from_binary(engine, &bytes),
         |_| Ok(()),
     );
-    let account = Permits::new(copy_limits());
+    let account = test_permits(copy_limits());
     let answer = |size| {
         wait(module.request(
             account.take(0, 0).unwrap(),
@@ -532,7 +549,7 @@ fn a_large_request_is_refused_and_its_sender_lives() {
             copy_limits(),
             move |engine| Component::from_binary(engine, &bytes),
             move |linker| {
-                let account = Permits::new(copy_limits());
+                let account = test_permits(copy_limits());
                 linker
                     .root()
                     .func_wrap("send", move |_, (text,): (String,)| {
@@ -557,18 +574,24 @@ fn a_large_request_is_refused_and_its_sender_lives() {
 }
 
 fn small() -> Permits<u8> {
-    Permits::new(Limits {
-        bytes: 12,
-        bytes_per_peer: 8,
+    test_permits(Limits {
+        requests: Allowance {
+            bytes: 12,
+            bytes_per_peer: 8,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     })
 }
 
 #[test]
 fn the_total_byte_limit_can_be_smaller_than_the_peer_limit() {
-    let permits = Permits::new(Limits {
-        bytes: 4,
-        bytes_per_peer: 8,
+    let permits = test_permits(Limits {
+        requests: Allowance {
+            bytes: 4,
+            bytes_per_peer: 8,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     assert_eq!(permits.take(0, 5).err(), Some(RequestError::TooLarge));

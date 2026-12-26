@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::io;
 use std::sync::{Arc, mpsc};
-use support::{ASYNC, Files, LOOP, PING, Reports, WAIT, command, wait};
+use support::{ASYNC, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -56,6 +56,7 @@ fn main() -> io::Result<()> {
     })?;
 
     open(&engine)?;
+    shared(&engine)?;
     between(&engine)?;
     text()?;
     memory()?;
@@ -83,6 +84,22 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.request.first", 1, || {
         first(black_box(prepared.take().unwrap()))
     })
+}
+
+fn shared(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("shared", PING);
+    let limits = Limits {
+        total_bytes: 64,
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine.clone(), limits, |_| Ok(()));
+    // Charge one byte above the core's 16-byte part, then the four-byte answer.
+    let call = || block_on(black_box(&host).request(&id, 17, ping_call())).unwrap();
+    assert_eq!(call(), 42);
+    bench::measure("host.request.shared", 10_000, call)?;
+    stop((host, id, reports));
+    Ok(())
 }
 
 fn between(engine: &TimedEngine) -> io::Result<()> {

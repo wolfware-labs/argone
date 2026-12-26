@@ -15,7 +15,7 @@ mod tests;
 
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
-pub use limits::{Limits, State};
+pub use limits::{Allowance, Limits, State};
 pub use module::{Answer, Call};
 pub(crate) use module::{Module, start};
 pub use permit::RequestError;

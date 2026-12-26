@@ -45,8 +45,13 @@ pub fn start_module(
     (module, reports)
 }
 
+pub fn test_permits<K: Ord + Clone + Send + 'static>(limits: Limits) -> Permits<K> {
+    let budget = crate::host::permit::Budget::new(limits.total_bytes, 1);
+    Permits::new(limits.requests, &budget)
+}
+
 pub fn ping(module: &Module) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
-    ping_with(module, Permits::new(Limits::default()).take(0, 0).unwrap())
+    ping_with(module, test_permits(Limits::default()).take(0, 0).unwrap())
 }
 
 pub fn ping_with(

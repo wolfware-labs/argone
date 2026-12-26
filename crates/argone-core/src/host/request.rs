@@ -263,7 +263,8 @@ impl Drop for Request {
 mod tests {
     use super::Requests;
     use crate::host::end::End;
-    use crate::host::{Ended, Limits, Permits, RequestError, engine_with_manual_ticks};
+    use crate::host::tests::support::test_permits;
+    use crate::host::{Ended, Limits, RequestError, engine_with_manual_ticks};
     use futures_util::FutureExt;
     use std::sync::Arc;
 
@@ -276,7 +277,7 @@ mod tests {
         ] {
             let end = Arc::new(End::default());
             let requests = Requests::new(1);
-            let permit = Permits::new(Limits::default()).take(0, 0).unwrap();
+            let permit = test_permits(Limits::default()).take(0, 0).unwrap();
             let request = requests.reserve(permit).unwrap();
             let (ticket, mut answer) = requests.wait::<()>(request, engine.working(), end.clone());
             let ticket = ticket.unwrap();

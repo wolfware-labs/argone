@@ -1,4 +1,4 @@
-//! Set per-module resource limits and account for memory and table growth.
+//! Set workbench and module limits and account for memory and table growth.
 
 use super::Host;
 use super::table::Origin;
@@ -6,8 +6,8 @@ use argone_policy::module::Identity;
 use argone_policy::registry::LoadId;
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
-/// Limits for one module. Sizes are in bytes. The defaults have not yet
-/// been measured against a real module.
+/// Limits for each module and for the workbench. Sizes are in bytes.
+/// The defaults have not yet been measured against a real module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// Maximum size of one module file.
@@ -20,13 +20,22 @@ pub struct Limits {
     pub handles: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
     pub unfinished: usize,
-    /// Maximum requests this caller can have outstanding across all receivers.
+    /// Requests and answers for each caller, including the core.
+    pub requests: Allowance,
+    /// Bytes for requests and answers across the whole workbench.
+    pub total_bytes: usize,
+}
+
+/// What one account can hold, across all its peers and with each peer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Allowance {
+    /// Maximum number of outstanding requests.
     pub requests: usize,
-    /// Maximum outstanding requests from this caller to one receiver.
+    /// Maximum outstanding requests with one peer.
     pub requests_per_peer: usize,
-    /// Total allowance for this caller's requests and answers.
+    /// Total bytes for requests and answers.
     pub bytes: usize,
-    /// Allowance for requests and answers between this caller and one receiver.
+    /// Bytes for requests and answers with one peer.
     pub bytes_per_peer: usize,
 }
 
@@ -38,17 +47,20 @@ impl Default for Limits {
             ticks: 50,
             handles: 4096,
             unfinished: 512,
-            requests: 256,
-            requests_per_peer: 64,
-            bytes: 128 << 20,
-            bytes_per_peer: 32 << 20,
+            total_bytes: 512 << 20,
+            requests: Allowance {
+                requests: 256,
+                requests_per_peer: 64,
+                bytes: 128 << 20,
+                bytes_per_peer: 32 << 20,
+            },
         }
     }
 }
 
 /// Per-module store data shared by host functions.
 pub struct State {
-    budget: Budget,
+    budget: MemoryBudget,
     origin: Origin,
 }
 
@@ -74,7 +86,7 @@ impl Limits {
     pub(crate) fn store(self, engine: &Engine, origin: Origin) -> Store<State> {
         let state = State {
             origin,
-            budget: Budget {
+            budget: MemoryBudget {
                 remaining: self.memory,
             },
         };
@@ -82,17 +94,17 @@ impl Limits {
         store.limiter(|state| &mut state.budget);
         store.set_max_component_handles(self.handles);
         // Allow the host to refuse data above one peer's share before Wasmtime traps.
-        store.set_hostcall_fuel(self.bytes_per_peer.saturating_mul(2));
+        store.set_hostcall_fuel(self.requests.bytes_per_peer.saturating_mul(2));
         store.set_epoch_deadline(1);
         store
     }
 }
 
-struct Budget {
+struct MemoryBudget {
     remaining: usize,
 }
 
-impl Budget {
+impl MemoryBudget {
     fn reserve(
         &mut self,
         current: usize,
@@ -114,7 +126,7 @@ impl Budget {
     }
 }
 
-impl ResourceLimiter for Budget {
+impl ResourceLimiter for MemoryBudget {
     fn memory_growing(
         &mut self,
         current: usize,
