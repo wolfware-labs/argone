@@ -102,6 +102,8 @@ On Windows, Argone refuses a folder with no access list or an entry
 it cannot interpret. It accepts the special CREATOR OWNER and
 OWNER RIGHTS entries for the owner.
 
+On macOS, Argone refuses a folder on a disk that ignores file ownership.
+
 New folders inherit no access for other users from the parent folder.
 System administrators can still read the folder on all three systems.
 
