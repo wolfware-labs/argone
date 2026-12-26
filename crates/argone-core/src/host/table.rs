@@ -333,7 +333,7 @@ impl Host {
         }
         drop(table);
         for (id, error) in failed {
-            (self.0.report)(&id, Ended::Failed(error.to_string()));
+            self.launch_failed(&id, error);
         }
         for (delivery, missed, mark) in deliveries {
             drop(delivery.mailbox.deliver(
@@ -376,7 +376,7 @@ impl Host {
         let result = self.start(&mut table, module, Cause::User);
         drop(table);
         if let Err(Refusal::Launch(error)) = result {
-            (self.0.report)(module, Ended::Failed(error.to_string()));
+            self.launch_failed(module, error);
         }
     }
 
@@ -432,7 +432,7 @@ impl Host {
             }
             Err(Refusal::Request(error)) => error,
             Err(Refusal::Launch(error)) => {
-                (self.0.report)(receiver, Ended::Failed(error.to_string()));
+                self.launch_failed(receiver, error);
                 RequestError::Unavailable
             }
         };
@@ -547,6 +547,10 @@ impl Host {
                 }
             }
         }
+    }
+
+    fn launch_failed(&self, id: &ModuleId, error: std::io::Error) {
+        (self.0.report)(id, Ended::failed(&error.into()));
     }
 
     fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {

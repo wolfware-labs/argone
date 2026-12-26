@@ -83,6 +83,35 @@ fn a_refused_file_is_returned_and_the_others_run() {
 }
 
 #[test]
+fn a_refused_thread_leaves_the_module_free_to_start_again() {
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let (host, reports) = open(&files);
+    let failed = || {
+        assert_eq!(
+            reports.try_recv(),
+            Ok((id.clone(), Ended::Failed("no thread".into())))
+        );
+        assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(host.running().is_empty());
+        assert!(host.providers("ping").is_empty());
+    };
+    for _ in 0..2 {
+        crate::host::module::REFUSAL.set(Some("no\nthread"));
+        assert_eq!(
+            command(&host, &id).now_or_never(),
+            Some(Err(RequestError::Unavailable))
+        );
+        failed();
+    }
+    crate::host::module::REFUSAL.set(Some("no\nthread"));
+    host.restart(&id);
+    failed();
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+}
+
+#[test]
 fn a_file_that_changed_fails_its_start() {
     let mut files = Files::new();
     let id = files.add("a", PING);

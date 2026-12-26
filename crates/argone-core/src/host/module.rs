@@ -143,6 +143,12 @@ impl Drop for Module {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Refuse the next module thread this thread starts, with this error.
+    pub(super) static REFUSAL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// Start a module and call `ready` after instantiation.
 ///
 /// The module thread calls `ended` once after dropping the store. Forward
@@ -167,6 +173,10 @@ pub(crate) fn start(
             watch: watch.clone(),
         },
     };
+    #[cfg(test)]
+    if let Some(error) = REFUSAL.take() {
+        return Err(std::io::Error::other(error));
+    }
     thread::Builder::new().spawn(move || {
         let end = &watch.end;
         let mut link = Some(link);

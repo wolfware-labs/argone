@@ -18,6 +18,12 @@ pub enum Ended {
     Failed(String),
 }
 
+impl Ended {
+    pub(super) fn failed(error: &Error) -> Self {
+        Self::Failed(plain(error))
+    }
+}
+
 /// Only the module's end can confirm that a failure has been recorded.
 #[derive(Debug)]
 pub(super) struct Recorded(());
@@ -55,7 +61,7 @@ impl End {
     }
 
     fn fail(&self, error: &Error) {
-        self.record(Ended::Failed(plain(error)));
+        self.record(Ended::failed(error));
     }
 
     pub fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T, Recorded> {
@@ -227,6 +233,12 @@ mod tests {
     #[test]
     fn recorded_displays_the_host_failure_message() {
         assert_eq!(Recorded(()).to_string(), "The host recorded a failure.");
+    }
+
+    #[test]
+    fn a_failed_launch_reports_plain_text() {
+        let error = std::io::Error::other("a\nb");
+        assert_eq!(Ended::failed(&error.into()), Ended::Failed("a b".into()));
     }
 
     #[test]

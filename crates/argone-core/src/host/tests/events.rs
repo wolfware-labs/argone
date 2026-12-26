@@ -140,6 +140,26 @@ fn an_event_starts_its_subscriber() {
 }
 
 #[test]
+fn a_refused_thread_does_not_stop_delivery_to_another_subscriber() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let (host, reports) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    crate::host::module::REFUSAL.set(Some("no\nthread"));
+    let events = send(&host, &caller, "changed", 1);
+    assert_eq!(
+        reports.try_recv(),
+        Ok((b.clone(), Ended::Failed("no thread".into())))
+    );
+    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert!(!host.running().contains_key(&b));
+    assert_eq!(host.subscriptions("changed").len(), 1);
+    assert_eq!(receive(&events).receiver, c);
+}
+
+#[test]
 fn an_event_does_not_restart_a_failed_subscriber() {
     let mut files = Files::new();
     let a = files.add("a", PING);
