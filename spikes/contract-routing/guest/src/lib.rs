@@ -4,17 +4,22 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 use argone::routing::{core as host, notes};
 use exports::argone::routing::notes::{Caller, FindError, Note, Piece, Refusal};
+use std::cell::Cell;
 use wit_bindgen::rt::async_support::StreamReader;
+
+thread_local! {
+    static KEPT: Cell<Option<Caller>> = const { Cell::new(None) };
+}
 
 struct Module;
 
 impl Guest for Module {
     async fn scenario(name: String) -> String {
         match name.as_str() {
-            "find" | "empty" | "stop" => {
+            "find" | "empty" | "stop" | "defer" => {
                 let prefix = match name.as_str() {
                     "empty" => "",
-                    "stop" => "stop",
+                    "stop" | "defer" => &name,
                     _ => "ru",
                 };
                 let found = match notes::find(host::begin(), prefix.into()).await {
@@ -34,6 +39,15 @@ impl Guest for Module {
                 Ok(_) => "watching".into(),
                 Err(error) => format!("{error:?}"),
             },
+            "later" => match KEPT.take() {
+                Some(caller) => {
+                    let copy = caller.copy();
+                    drop(caller);
+                    drop(copy);
+                    "copied".into()
+                }
+                None => "none".into(),
+            },
             "ping" => "alive".into(),
             _ => panic!("unknown scenario"),
         }
@@ -41,11 +55,14 @@ impl Guest for Module {
 }
 
 impl exports::argone::routing::notes::Guest for Module {
-    async fn find(_caller: Caller, prefix: String) -> Result<Vec<Note>, FindError> {
+    async fn find(caller: Caller, prefix: String) -> Result<Vec<Note>, FindError> {
         if prefix.is_empty() {
             return Err(FindError::EmptyPrefix);
         }
         assert_ne!(prefix, "stop");
+        if prefix == "defer" {
+            KEPT.set(Some(caller));
+        }
         Ok(vec![Note {
             id: 42,
             title: prefix + "st",

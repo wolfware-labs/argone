@@ -16,6 +16,7 @@ mod route;
 const CORE: &str = "argone:routing/core@0.1.0";
 const DEADLINE: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 struct Caller(Vec<&'static str>);
 struct Document;
 
@@ -65,6 +66,14 @@ impl Module {
             let state = cx.data_mut();
             Ok((state.handles.push(Caller(vec![state.id]))?,))
         })?;
+        core.func_wrap(
+            "[method]caller.copy",
+            |mut cx, (key,): (Resource<Caller>,)| {
+                let handles = &mut cx.data_mut().handles;
+                let caller = handles.get(&key)?.clone();
+                Ok((handles.push(caller)?,))
+            },
+        )?;
         route::link(&mut linker, engine, component, provider)?;
         linker.define_unknown_imports_as_traps(component)?;
         let state = State {

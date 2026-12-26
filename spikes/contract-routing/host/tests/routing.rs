@@ -69,6 +69,15 @@ fn passes_the_contracts_own_error() {
     assert_eq!(core.calls(), 1);
 }
 
+#[test]
+fn a_deferred_call_keeps_its_caller() {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert_eq!(core.scenario("defer").unwrap(), "42:deferst:one,two");
+    assert_eq!(core.provider_scenario("later").unwrap(), "copied");
+    assert_eq!(core.provider_scenario("later").unwrap(), "none");
+    assert_eq!(core.calls(), 1);
+}
+
 fn component(name: &str, wat: String) -> String {
     let file = Path::new(GUEST).with_file_name(format!("{name}.wasm"));
     let (send, receive) = mpsc::channel();
