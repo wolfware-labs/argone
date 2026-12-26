@@ -1,17 +1,13 @@
 //! Test loading, running and stopping a module on its own thread.
 
-#[path = "support/answers_first.rs"]
-mod answers_first;
-#[path = "support/loop_wait.rs"]
-mod loop_wait;
-mod support;
-
-use argone_core::host::{
+use super::answers_first;
+use super::loop_wait::LOOP_WAIT;
+use super::support::{self, ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
+use crate::host::{
     Ended, Limits, Module, Permits, RequestError, State, TimedEngine, engine,
     engine_with_manual_ticks,
 };
 use futures_util::FutureExt;
-use loop_wait::LOOP_WAIT;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -20,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
 use wasmtime::component::{Component, Linker};
 
 const IMPORT: &str = r#"(component
@@ -85,7 +80,7 @@ fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
         reports: mpsc::Receiver<Ended>,
         expected: RequestError,
     ) -> Ended {
-        let mut answer: argone_core::host::Answer<u32> = Box::pin(answer);
+        let mut answer: crate::host::Answer<u32> = Box::pin(answer);
         let stop = stop_on_wake(module, &mut answer);
         resume.send(()).unwrap();
         let report = reports.recv_timeout(WAIT).unwrap();
@@ -128,7 +123,7 @@ fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
             },
             |_| Ok(()),
         );
-        let permit = argone_core::host::Permits::new(Limits::default())
+        let permit = crate::host::Permits::new(Limits::default())
             .take(0, 0)
             .unwrap();
         let answer = module.request(
@@ -459,7 +454,7 @@ fn load_ping(engine: &wasmtime::Engine) -> wasmtime::Result<Component> {
     Component::from_binary(engine, &wat::parse_str(PING).unwrap())
 }
 
-fn stop_on_wake<T>(module: Module, answer: &mut argone_core::host::Answer<T>) -> Arc<StopOnWake> {
+fn stop_on_wake<T>(module: Module, answer: &mut crate::host::Answer<T>) -> Arc<StopOnWake> {
     let stop = Arc::new(StopOnWake(Mutex::new(Some(module))));
     let waker = Waker::from(stop.clone());
     let mut cx = Context::from_waker(&waker);
@@ -797,7 +792,7 @@ fn a_refused_call_that_panics_leaves_the_receiver_running() {
     });
     let permit = permits.take(0, 0).unwrap();
     let guard = PanicOnDrop;
-    let call: argone_core::host::Call<()> = Box::new(move |_, _| {
+    let call: crate::host::Call<()> = Box::new(move |_, _| {
         let _guard = guard;
         Box::pin(async { Ok(((), 0)) })
     });
@@ -1346,7 +1341,7 @@ fn many_short_calls_are_not_counted_together() {
             Ok(())
         })
     });
-    let permits = argone_core::host::Permits::new(Limits {
+    let permits = crate::host::Permits::new(Limits {
         requests: 300,
         requests_per_peer: 300,
         ..Limits::default()

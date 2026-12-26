@@ -1,6 +1,6 @@
 //! Test resource limits during component instantiation.
 
-use argone_core::host::{Limits, engine};
+use crate::host::{Limits, engine};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
 

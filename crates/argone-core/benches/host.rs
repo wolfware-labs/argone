@@ -1,5 +1,6 @@
 //! Exercise the component host with small in-memory modules.
 
+use argone_core::host;
 use argone_core::host::{
     Ended, Limits, Module, Permit, Permits, RequestError, TimedEngine, engine,
     engine_with_manual_ticks,
@@ -15,7 +16,7 @@ use wasmtime::component::Component;
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
-#[path = "../tests/support/mod.rs"]
+#[path = "../src/host/tests/support/mod.rs"]
 mod support;
 
 type Running = (Module, Receiver<Ended>);

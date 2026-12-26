@@ -165,10 +165,6 @@ async fn serve(
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/loop_wait.rs"]
-mod loop_wait;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::host::{Permits, engine_with_manual_ticks};
@@ -253,8 +249,8 @@ mod tests {
 
     #[test]
     fn an_unread_answer_needs_no_ticks() {
-        use super::loop_wait::LOOP_WAIT;
         use crate::host::engine::with_starts;
+        use crate::host::tests::loop_wait::LOOP_WAIT;
         use std::sync::mpsc::RecvTimeoutError;
 
         let (engine, starts) = with_starts().unwrap();

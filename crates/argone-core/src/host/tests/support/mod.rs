@@ -1,6 +1,6 @@
 //! Components and helpers shared by host tests and benchmarks.
 
-use argone_core::host::{
+use crate::host::{
     Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, engine, start,
 };
 use futures_executor::block_on;

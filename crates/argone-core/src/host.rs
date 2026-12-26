@@ -9,6 +9,8 @@ mod limits;
 mod module;
 mod permit;
 mod request;
+#[cfg(test)]
+mod tests;
 
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};

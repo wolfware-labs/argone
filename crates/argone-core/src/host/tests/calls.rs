@@ -1,19 +1,14 @@
 //! Test calls between modules, cancellation and request allowances.
 
-#[path = "support/answers_first.rs"]
-mod answers_first;
-#[path = "support/loop_wait.rs"]
-mod loop_wait;
-mod support;
-
-use argone_core::host::{Ended, Limits, Module, Permits, RequestError, engine};
+use super::answers_first;
+use super::loop_wait::LOOP_WAIT;
+use super::support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
+use crate::host::{Ended, Limits, Module, Permits, RequestError, engine};
 use futures_channel::oneshot;
-use loop_wait::LOOP_WAIT;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
 use wasmtime::component::Component;
 
 #[test]
