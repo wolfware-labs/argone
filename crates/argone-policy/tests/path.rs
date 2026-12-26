@@ -157,9 +157,13 @@ fn every_system_stores_portable_names_as_written() {
         "x.aux",
         "日本語",
         "\u{1f980}",
+        "a\u{378}",
         &"a".repeat(255),
         &"€".repeat(85),
     ];
+    assert!("src/main.rs".parse::<ProjectPath>().unwrap().is_portable());
+    let joined = names.join("/");
+    assert!(joined.parse::<ProjectPath>().unwrap().is_portable());
     for name in names {
         let path = name.parse::<ProjectPath>().unwrap();
         assert!(path.is_portable(), "{name:?}");
