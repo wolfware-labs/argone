@@ -195,11 +195,11 @@ computing for a long time, the core tells you and you choose to wait or restart 
 
 **System interfaces.** Rust's standard library expects some WASI interfaces even in a module that never touches a file.
 The core supplies a short list, the same on Linux, macOS and Windows: clocks, random numbers, an empty environment, an
-empty input, and output and error text that goes to a log with a size limit. No terminal is attached. It supplies no
-WASI files, sockets or processes, because those calls would carry no caller chain. A module uses the
-[host services](#host-services-and-manifests) for them. The core also supplies the interfaces these calls need.
-Exiting stops only that module. A module that imports any other WASI interface does not load, and the report names
-the import.
+empty input, and output and error text that goes to a log with a size limit. The core also supplies what these
+interfaces need: streams, polling, errors and the exit call. Modules can ask for a terminal, and the answer is always
+that there is none. Exiting stops only that module. The core supplies no WASI files, sockets or processes, because
+those calls would carry no caller chain. A module uses the [host services](#host-services-and-manifests) for them.
+A module that imports any other WASI interface does not load, and the report names the import.
 
 ### Host services and manifests
 
@@ -301,7 +301,7 @@ the configuration once you confirm it.
 **Shortcuts and settings on each system.** A workbench moves between systems, so a shortcut can name one main key: Control
 on Linux and Windows, Command on macOS. The default keymap uses it. When that is not enough, an optional table for Linux, macOS or
 Windows overrides single shortcuts and settings. A setting in such a table follows the same rules as any other in the
-workbench, and the import prompt shows the tables of all three systems.
+workbench, and the import prompt covers the tables of all three systems, not only the one you import on.
 
 You can switch a project's workbench. A workbench update replaces layer 2 and keeps layer 3. "Export as
 new workbench" merges 2 and 3 into a new one. Sync and the marketplace later move these same files, so the
