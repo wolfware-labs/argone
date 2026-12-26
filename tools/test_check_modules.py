@@ -16,6 +16,7 @@ ABI = "crates/argone-abi"
 SDK = "sdk/argone-plugin"
 CORE = "crates/argone-core"
 POLICY = "crates/argone-policy"
+OS = "crates/argone-os"
 LAUNCHER = "crates/argone"
 
 
@@ -23,7 +24,7 @@ class BoundaryTests(unittest.TestCase):
     def run_fixture(self, additions=None, *, omit=(), exclude=(), workspace="", prepare=None):
         additions = additions or {}
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))) / "app"
-        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, CORE, POLICY, LAUNCHER, *additions} - set(omit)
+        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, CORE, POLICY, OS, LAUNCHER, *additions} - set(omit)
         members = sorted(p for p in packages if p not in exclude and not p.startswith("../"))
         for directory in packages:
             package = root / directory
@@ -66,6 +67,7 @@ class BoundaryTests(unittest.TestCase):
                 '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
                 'argone-policy = { path = "../argone-policy" }\n'
             ),
+            POLICY: '[dependencies]\nargone-os = { path = "../argone-os" }\n',
             LAUNCHER: '[dependencies]\nargone-core = { path = "../argone-core" }\n',
         })
         self.assertEqual(result.returncode, 0, result.stderr)

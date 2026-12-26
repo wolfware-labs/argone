@@ -4,17 +4,17 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind, Read, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-#[cfg(unix)]
-use nix::unistd::geteuid;
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use toml_edit::DocumentMut;
+
+use crate::folder;
 
 /// Shared stores, including your settings, may contain up to 1 MiB of TOML.
 pub const MAX_BYTES: u64 = 1024 * 1024;
@@ -33,35 +33,13 @@ pub struct Store {
     document: DocumentMut,
 }
 
-#[cfg(unix)]
-fn check_folder(folder: &Path) -> io::Result<()> {
-    let metadata = fs::metadata(folder)?;
-    let reason = if metadata.uid() != geteuid().as_raw() {
-        "you must own the folder; if you started Argone with sudo, start it without sudo, otherwise"
-    } else if metadata.mode() & 0o077 != 0 {
-        "only you may open this folder;"
-    } else {
-        return Ok(());
-    };
-    Err(Error::new(
-        ErrorKind::PermissionDenied,
-        format!(
-            "{}: {reason} move it away, let Argone create a new one and copy back only files you have checked",
-            folder.display()
-        ),
-    ))
-}
-
-#[cfg(windows)]
-fn check_folder(_folder: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 impl Store {
     /// Start empty. Supply an absolute file path in a private folder.
-    /// On Unix you must own the folder and only you may open it.
-    /// Choose trusted parents and link targets. Argone does not check
-    /// macOS access lists and relies on your profile on Windows.
+    /// On Unix you must own the folder and grant no group or other access.
+    /// On macOS the disk must honor file ownership and an access list
+    /// may contain only deny entries. On Windows only you, SYSTEM and
+    /// Administrators may own or open the folder.
+    /// Choose trusted parents and link targets.
     /// Call [`Self::refresh`] for the first read.
     pub fn new(path: PathBuf) -> Self {
         Self {
@@ -117,12 +95,8 @@ impl Store {
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
         let folder = self.folder()?;
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        builder.mode(0o700);
-        builder.create(folder)?;
-        check_folder(folder)?;
+        argone_os::create_private(folder)?;
+        folder::check(folder)?;
         let lock = File::options()
             .write(true)
             .create(true)
@@ -162,7 +136,7 @@ impl Store {
 
     fn load(&mut self) -> io::Result<Option<(Vec<u8>, DocumentMut)>> {
         let result = (|| {
-            let opened = check_folder(self.folder()?).and_then(|_| File::open(&self.path));
+            let opened = folder::check(self.folder()?).and_then(|_| File::open(&self.path));
             let text = match opened {
                 Ok(file) => read_bytes(file, MAX_BYTES)?,
                 Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
