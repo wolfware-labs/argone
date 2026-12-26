@@ -11,7 +11,7 @@ import tomllib
 from typing import NamedTuple
 
 
-TARGET = "wasm32-wasip2"
+TARGET = "wasm32-wasip3"
 
 
 class Module(NamedTuple):

@@ -6,15 +6,13 @@ revision used by the core.
 
 ```sh
 cargo build --locked --workspace
-cargo build --locked -p argone-minimal --target wasm32-wasip2
+cargo build --locked -p argone-minimal --target wasm32-wasip3
 ```
 
 The first command builds all eight crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
-The second command builds the minimal module as a WASI Preview 2 component.
-Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
-The plugin interface work (#29) will choose the target for WASI 0.3, using
-the results of the WASM call spike (#18).
+The second command builds the minimal module as a WASI 0.3 component.
+Look for `wasm32-wasip3/debug/argone_minimal.wasm` under Cargo's target directory.
 
 | Path | Package | Role |
 |---|---|---|
@@ -95,3 +93,6 @@ The product workspace excludes that directory. Keep experiments out of product
 CI. Shipped crates must not depend on them. Keep the records and generated
 tables beside `docs/spikes/<capability id>.md`, as in [C0.6](spikes/C0.6.md).
 See [Publishing results](benchmarks.md#publishing-results).
+
+Older spikes use `wasm32-wasip2`. The pinned toolchain no longer installs
+that target. Run `rustup target add wasm32-wasip2` before building them.
