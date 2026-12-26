@@ -5,15 +5,20 @@ use argone_core::host::{
     Ended, Host, Limits, RequestError, Source, TimedEngine, engine, engine_with_manual_ticks,
 };
 use argone_policy::chain::Chain;
+use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
 use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs::{self, File};
 use std::hint::black_box;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, SystemTime};
 use support::{
     ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
 };
@@ -29,11 +34,7 @@ fn main() -> io::Result<()> {
     let engine = engine().unwrap();
     let mut files = Files::new();
     let id = files.add("small", PING);
-    let launch = || {
-        let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
-        let answer = block_on(command(&host, &id)).unwrap();
-        ((host, id.clone(), reports), answer)
-    };
+    let launch = || start_small(&files, &engine, &id);
     let (idle, first) = launch();
     assert_eq!(first, 42);
     bench::measure("host.start.small", 20, launch)?;
@@ -70,6 +71,7 @@ fn main() -> io::Result<()> {
         failing_payload(black_box(prepared.take().unwrap()))
     })?;
 
+    cached_starts(&engine)?;
     open(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
@@ -83,6 +85,68 @@ fn main() -> io::Result<()> {
     text()?;
     memory()?;
     computation()
+}
+
+fn start_small(files: &Files, engine: &TimedEngine, id: &ModuleId) -> (Running, u32) {
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let answer = block_on(command(&host, id)).unwrap();
+    ((host, id.clone(), reports), answer)
+}
+
+fn cached_starts(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("small", PING);
+    let root = files.paths[&id].parent().unwrap().to_owned();
+    let prepare = |name: &str| -> io::Result<PathBuf> {
+        let folder = root.join(name);
+        folder::create(&folder, Contents::Rebuilt)?;
+        Ok(folder)
+    };
+    let check = |files: &Files| -> io::Result<BTreeSet<OsString>> {
+        let (running, answer) = start_small(files, engine, &id);
+        assert_eq!(answer, 42);
+        stop(running);
+        fs::read_dir(files.code.as_ref().unwrap())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    };
+
+    files.code = Some(prepare("stored")?);
+    let mut expected = check(&files)?;
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected.first().unwrap().len(), 64);
+    let mut folders = (0..20)
+        .map(|n| prepare(&format!("stored-{n}")))
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter();
+    bench::measure("host.start.stored", folders.len() as u64, || {
+        files.code = Some(folders.next().unwrap());
+        start_small(&files, engine, &id)
+    })?;
+
+    assert_eq!(check(&files)?, expected);
+    bench::measure("host.start.cached", 20, || start_small(&files, engine, &id))?;
+
+    files.code = Some(full_cache(prepare("trim-check")?)?);
+    expected.extend((256..511).map(|n| OsString::from(format!("{n:064x}"))));
+    assert_eq!(check(&files)?, expected);
+    files.code = Some(full_cache(prepare("trim")?)?);
+    bench::measure("host.start.trim", 1, || start_small(&files, engine, &id))
+}
+
+fn full_cache(folder: PathBuf) -> io::Result<PathBuf> {
+    let now = SystemTime::now();
+    let day = Duration::from_secs(24 * 60 * 60);
+    for n in 0..512 {
+        let file = File::create_new(folder.join(format!("{n:064x}")))?;
+        if n < 256 {
+            file.set_modified(now - 31 * day)?;
+        } else if n == 511 {
+            file.set_len(512 << 20)?;
+            file.set_modified(now - 29 * day)?;
+        }
+    }
+    Ok(folder)
 }
 
 fn open(engine: &TimedEngine) -> io::Result<()> {

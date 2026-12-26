@@ -1,6 +1,6 @@
 //! Exercise a workbench using only the public host interface.
 
-use crate::host::{Answer, Call, Ended, Host, Limits, Source, State, TimedEngine};
+use crate::host::{Answer, Call, CodeCache, Ended, Host, Limits, Source, State, TimedEngine};
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
@@ -34,6 +34,7 @@ pub type Reports = Receiver<(ModuleId, Ended)>;
 pub struct Files {
     directory: PathBuf,
     pub paths: BTreeMap<ModuleId, PathBuf>,
+    pub code: Option<PathBuf>,
 }
 
 impl Files {
@@ -52,6 +53,7 @@ impl Files {
         Self {
             directory,
             paths: BTreeMap::new(),
+            code: None,
         }
     }
 
@@ -88,7 +90,9 @@ impl Files {
             self.paths.clone(),
             &self.paths.keys().cloned().collect(),
             limits,
-            None,
+            self.code
+                .clone()
+                .map(|folder| CodeCache::new(folder, |error| panic!("{error}"))),
             link,
             move |id, end| {
                 let _ = send.send((id.clone(), end));

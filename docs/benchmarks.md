@@ -65,7 +65,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 
 | Row | Operation |
 |---|---|
-| `host.start.small` | Open a workbench, load a small component and read its first answer |
+| `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
+| `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
+| `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
+| `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight module files without starting them |
 | `host.open.refused` | Open a workbench with one file above its size limit |
 | `host.manifests.8` | Copy the manifests of eight enabled modules |
@@ -100,6 +103,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.stop.computing` | Interrupt a WebAssembly loop and wait for its report |
 | `host.stop.waiting` | Stop a caller with one pending request, check the interrupted answer and wait for the report |
 | `host.tick` | Advance the tick number and engine epoch while a module computes |
+
+The [cache](wasm-host.md#compiled-code) rows prepare the folders
+before timing. The cleanup row runs once per prepared folder so
+the start always has to compile the component.
 
 The stop rows each use one prepared module. The tick row measures
 the work of the ticker. A module can miss ticks between deadline
