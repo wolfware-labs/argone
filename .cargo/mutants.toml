@@ -1,0 +1,10 @@
+# Mutants no test can observe. Each entry says why. See docs/mutation-testing.md.
+exclude_re = [
+    # Without the drop the program only leaks one small buffer.
+    'argone-os/src/folder/macos\.rs:\d+:\d+: replace <impl Drop for List>::drop with \(\)$',
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace <impl Drop for Local>::drop with \(\)$',
+    # A larger buffer holds the same user ID.
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace \+ with \* in user_sid$',
+    # The two flags share no bit, so | and ^ give the same value.
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace \| with \^ in access$',
+]
