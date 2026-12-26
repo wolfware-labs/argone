@@ -2,6 +2,8 @@ name: Mutants
 
 on:
   pull_request:
+    # A new base changes the diff.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
