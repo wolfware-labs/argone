@@ -15,6 +15,9 @@ pub const MAX_NAME_BYTES: usize = 255;
 /// that leaves the project. It is unsafe to join a parsed path directly
 /// to a folder. On Windows a nonportable path can name another drive,
 /// a stream, a device or a different file.
+/// Any path, portable or not, can reach a file under another spelling.
+/// Check access against the stored name of the opened file, never
+/// against this text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectPath(String);
 
@@ -95,16 +98,20 @@ impl fmt::Display for ProjectPath {
 }
 
 fn is_portable_name(name: &str) -> bool {
-    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     name.len() <= MAX_NAME_BYTES
         && !name.contains(['<', '>', ':', '"', '|', '?', '*'])
         && !name.ends_with(['.', ' '])
-        && !is_device_name(stem.trim_end_matches(' '))
+        && !is_device_name(name)
 }
 
 /// Whether Windows reserves this name for a device, in any ASCII letter case.
-/// Pass the text before the first dot, since `nul.txt` also names the device.
-pub(crate) fn is_device_name(stem: &str) -> bool {
+/// An extension, or spaces before it, make no difference: `NUL .txt` names
+/// the same device as `nul`.
+pub(crate) fn is_device_name(name: &str) -> bool {
+    let stem = name
+        .split_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .trim_end_matches(' ');
     if let Some((port, number)) = stem.split_at_checked(3)
         && (port.eq_ignore_ascii_case("com") || port.eq_ignore_ascii_case("lpt"))
     {
@@ -114,5 +121,20 @@ pub(crate) fn is_device_name(stem: &str) -> bool {
     }
     ["con", "prn", "aux", "nul", "conin$", "conout$"]
         .iter()
-        .any(|name| stem.eq_ignore_ascii_case(name))
+        .any(|device| stem.eq_ignore_ascii_case(device))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_device_in_a_whole_name() {
+        for name in ["NUL .txt", "nul.tar.gz", "com1.rs", "LPT².txt"] {
+            assert!(is_device_name(name), "{name:?}");
+        }
+        for name in ["x.aux", "console.txt", "com10.rs"] {
+            assert!(!is_device_name(name), "{name:?}");
+        }
+    }
 }
