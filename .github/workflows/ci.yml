@@ -68,6 +68,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test the workspace
         run: cargo test --locked --workspace
+      - name: Test the default computing limit
+        shell: bash
+        run: |
+          cargo test --locked -p argone-core --lib -- --exact --ignored \
+            host::tests::module::the_default_limit_counts_computing_but_not_waiting | tee "$RUNNER_TEMP/host-limit.txt"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/host-limit.txt"
       - name: Test the signer with a debug key
         if: matrix.platform == 'Linux'
         env:

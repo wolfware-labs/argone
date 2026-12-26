@@ -19,7 +19,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::component::{Component, Linker};
 
 const IMPORT: &str = r#"(component
@@ -1299,8 +1299,43 @@ fn endless_start_code_is_stopped() {
 #[test]
 fn waiting_is_not_counted() {
     let (engine, tick) = engine_with_manual_ticks().unwrap();
+    wait_through(&engine, 2, |_| {
+        for _ in 0..20 {
+            tick();
+        }
+    });
+}
+
+#[test]
+#[ignore = "uses the real five-second limit and runs separately in CI"]
+fn the_default_limit_counts_computing_but_not_waiting() {
+    let engine = engine().unwrap();
+    let ticks = Limits::default().ticks;
+    wait_through(&engine, ticks, |waiting| {
+        let (send, started) = mpsc::channel();
+        let (busy, reports) = timed(&engine, ticks, support::LOOP, move |linker| {
+            linker.root().func_wrap("started", move |_, ()| {
+                send.send(Instant::now()).unwrap();
+                Ok(())
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let remaining = || deadline.saturating_duration_since(Instant::now());
+        let answer = ping(&busy);
+        let start = started.recv_timeout(remaining()).unwrap();
+        assert_eq!(reports.recv_timeout(remaining()), Ok(Ended::Overran));
+        assert!(start.elapsed() >= Duration::from_millis(4800));
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+        assert_eq!(
+            waiting.recv_timeout(Duration::from_secs(1)),
+            Err(RecvTimeoutError::Timeout)
+        );
+    });
+}
+
+fn wait_through(engine: &TimedEngine, ticks: u64, hold: impl FnOnce(&mpsc::Receiver<Ended>)) {
     let (send, waiting) = mpsc::channel();
-    let (module, reports) = timed(&engine, 2, support::ASYNC, move |linker| {
+    let (module, reports) = timed(engine, ticks, support::ASYNC, move |linker| {
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let (resume, pause) = futures_channel::oneshot::channel();
             let send = send.clone();
@@ -1315,9 +1350,7 @@ fn waiting_is_not_counted() {
     let resume = waiting
         .recv_timeout(WAIT)
         .unwrap_or_else(|error| panic!("{error:?}, {:?}", reports.recv_timeout(Duration::ZERO)));
-    for _ in 0..20 {
-        tick();
-    }
+    hold(&reports);
     resume
         .send(())
         .unwrap_or_else(|_| panic!("{:?}", reports.recv_timeout(Duration::ZERO)));
