@@ -1,7 +1,7 @@
 //! Load a component, deliver requests and report how the module ended.
 
+use super::end::Guarded;
 use super::engine::Watch;
-use super::reply::{Contained, Reply};
 use super::request::Requests;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use futures_channel::mpsc;
@@ -51,26 +51,24 @@ impl Module {
             Err(error) => return Box::pin(async move { Err(error) }),
         };
         // The receiver answers only for work it has accepted.
-        let call = Contained::new(self.watch.end.clone(), call);
+        let mut call = Guarded::new(self.watch.end.clone(), Some(call));
         let watch = self.watch.clone();
-        let (reply, answer) = Reply::new(request, watch.end.clone());
-        let work = watch.engine.working();
+        let (ticket, answer) = requests.wait(request, watch.engine.working(), watch.end.clone());
+        let Some(ticket) = ticket else {
+            return answer;
+        };
         let delivery: Delivery = Box::new(move |accessor, instance| {
             accessor.spawn(async move |cx| {
-                let _work = work;
-                let mut reply = reply;
                 if watch.end.is_set() {
                     return Ok(());
                 }
                 watch.reset();
-                let answer = reply
-                    .run(&requests, async {
-                        call.map(|call| call(cx, instance))?.await
-                    })
+                let answer = requests
+                    .run(&ticket, || call.value().take().unwrap()(cx, instance))
                     .await;
                 watch.reset();
                 // An error ends the run in this poll, before another ready call can answer.
-                reply.answer(answer?);
+                requests.answer(ticket, answer?);
                 Ok(())
             })?;
             Ok(())
@@ -122,7 +120,7 @@ pub fn start(
             let linker = linker.insert(Linker::new(engine));
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine));
-            store.task_group_hook(requests);
+            store.task_group_hook(requests.clone());
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
             let run = async {
@@ -149,6 +147,7 @@ pub fn start(
         for delivery in block_on_stream(calls) {
             drop(delivery);
         }
+        requests.close(end);
         ended(end.report());
     })?;
     Ok(module)
@@ -176,6 +175,37 @@ mod tests {
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
     use std::time::Duration;
+
+    #[test]
+    fn a_request_that_misses_the_queue_is_unavailable() {
+        struct PanicOnDrop;
+
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("call cleanup failed");
+            }
+        }
+
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let limits = Limits::default();
+        let (queue, calls) = mpsc::unbounded();
+        drop(calls);
+        let module = Module {
+            queue,
+            requests: Requests::new(limits.unfinished),
+            watch: Arc::new(Watch::new(&engine, limits.ticks)),
+        };
+        let guard = PanicOnDrop;
+        let answer = module.request(
+            Permits::new(limits).take(0, 0).unwrap(),
+            Box::new(move |_, _| {
+                drop(guard);
+                Box::pin(async { Ok(((), 0)) })
+            }),
+        );
+        module.requests.close(&module.watch.end);
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
+    }
 
     #[test]
     fn a_stop_prevents_delivery_even_with_the_queue_open() {

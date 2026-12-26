@@ -1,9 +1,12 @@
 //! Hold the caller's permit and the receiver's place through the last task and the answer.
 
-use super::{Permit, RequestError};
+use super::end::{End, Guarded, Recorded};
+use super::engine::Work;
+use super::{Answer, Ended, Permit, RequestError};
+use futures_channel::oneshot;
+use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
 use std::future::poll_fn;
-use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::Result;
@@ -17,8 +20,49 @@ pub(super) struct Requests {
 
 #[derive(Default)]
 struct Groups {
+    closed: bool,
+    next: u64,
+    waiting: BTreeMap<u64, Waiting>,
     polling: Option<Arc<Request>>,
     active: BTreeMap<TaskGroupId, Arc<Request>>,
+}
+
+struct Waiting {
+    request: Arc<Request>,
+    work: Work,
+    started: bool,
+    slot: Arc<dyn OnClose>,
+}
+
+/// An answer keeps its request until the caller reads or drops it. An error has none.
+type Outcome<T> = Result<(T, Arc<Request>), RequestError>;
+type Slot<T> = Mutex<Option<oneshot::Sender<Outcome<T>>>>;
+
+trait OnClose: Send + Sync {
+    fn fail(&self, error: RequestError);
+}
+
+impl<T: Send> OnClose for Slot<T> {
+    fn fail(&self, error: RequestError) {
+        let send = self.lock().unwrap().take().unwrap();
+        let _ = send.send(Err(error));
+    }
+}
+
+/// A task's claim on a waiting caller. Dropping it without an answer ends the module.
+pub(super) struct Ticket<T> {
+    id: u64,
+    slot: Arc<Slot<T>>,
+    end: Arc<End>,
+}
+
+impl<T> Drop for Ticket<T> {
+    fn drop(&mut self) {
+        if self.slot.lock().unwrap().is_some() {
+            self.end
+                .record(Ended::Failed("A request ended without an answer.".into()));
+        }
+    }
 }
 
 pub(super) struct Request {
@@ -44,21 +88,117 @@ impl Requests {
         }))
     }
 
-    pub(super) async fn track<T>(
+    /// List a caller. A closed list returns no ticket and answers `Unavailable` at once.
+    pub fn wait<T: Send + 'static>(
         &self,
-        request: &Arc<Request>,
-        call: impl Future<Output = T>,
-    ) -> T {
-        let mut call = pin!(call);
+        request: Arc<Request>,
+        work: Work,
+        end: Arc<End>,
+    ) -> (Option<Ticket<T>>, Answer<T>) {
+        let mut groups = self.groups.lock().unwrap();
+        if groups.closed {
+            drop(groups);
+            end.discard(request);
+            return (None, Box::pin(async { Err(RequestError::Unavailable) }));
+        }
+        let id = groups.next;
+        groups.next += 1;
+        let (send, receive) = oneshot::channel();
+        let slot = Arc::new(Mutex::new(Some(send)));
+        groups.waiting.insert(
+            id,
+            Waiting {
+                request,
+                work,
+                started: false,
+                slot: slot.clone(),
+            },
+        );
+        let answer = Box::pin(async move {
+            let (answer, _) = receive.await.map_err(|_| RequestError::Interrupted)??;
+            Ok(answer)
+        });
+        (Some(Ticket { id, slot, end }), answer)
+    }
+
+    /// Make and poll the call. From the first poll on, the receiver may have done part of the work.
+    pub async fn run<'a, T, R>(
+        &self,
+        ticket: &Ticket<T>,
+        start: impl FnOnce() -> BoxFuture<'a, Result<R>>,
+    ) -> Result<R, Recorded> {
+        let mut start = Some(start);
+        let mut call = Guarded::new(ticket.end.clone(), None);
         poll_fn(|cx| {
-            let previous = self.groups.lock().unwrap().polling.replace(request.clone());
+            let previous = {
+                let mut groups = self.groups.lock().unwrap();
+                let waiting = groups.waiting.get_mut(&ticket.id).unwrap();
+                waiting.started = true;
+                let request = waiting.request.clone();
+                groups.polling.replace(request)
+            };
             let _polling = Polling {
                 requests: self,
                 previous,
             };
-            call.as_mut().poll(cx)
+            let poll = ticket.end.attempt(|| {
+                let future = call.value().get_or_insert_with(|| start.take().unwrap()());
+                Ok(future.as_mut().poll(cx)?)
+            })?;
+            poll.map(Ok)
         })
         .await
+    }
+
+    pub fn answer<T>(&self, ticket: Ticket<T>, answer: (T, usize)) {
+        let waiting = self
+            .groups
+            .lock()
+            .unwrap()
+            .waiting
+            .remove(&ticket.id)
+            .unwrap();
+        let (value, bytes) = answer;
+        let outcome = match waiting.request.grow(bytes) {
+            Ok(()) => Ok((value, waiting.request)),
+            Err(error) => {
+                drop(waiting.request);
+                ticket.end.discard(value);
+                Err(error)
+            }
+        };
+        let send = ticket.slot.lock().unwrap().take().unwrap();
+        // A waker that panics ends the module. Closing the list tells the other callers.
+        let _ = send.send(outcome);
+    }
+
+    /// Tell everyone who still waits. Nobody can be listed after this.
+    pub fn close(&self, end: &End) {
+        let (waiting, active, polling) = {
+            let mut groups = self.groups.lock().unwrap();
+            groups.closed = true;
+            (
+                std::mem::take(&mut groups.waiting),
+                std::mem::take(&mut groups.active),
+                groups.polling.take(),
+            )
+        };
+        for request in active.into_values().chain(polling) {
+            end.discard(request);
+        }
+        for entry in waiting.into_values() {
+            end.discard(entry.request);
+            drop(entry.work);
+            let error = if entry.started {
+                RequestError::Interrupted
+            } else {
+                RequestError::Unavailable
+            };
+            let _ = end.attempt(|| {
+                entry.slot.fail(error);
+                Ok(())
+            });
+        }
     }
 }
 
@@ -114,5 +254,43 @@ impl Request {
 impl Drop for Request {
     fn drop(&mut self) {
         self.available.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Requests;
+    use crate::host::end::End;
+    use crate::host::{Ended, Limits, Permits, RequestError, engine_with_manual_ticks};
+    use futures_util::FutureExt;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_lost_ticket_ends_the_module() {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        for (started, expected) in [
+            (false, RequestError::Unavailable),
+            (true, RequestError::Interrupted),
+        ] {
+            let end = Arc::new(End::default());
+            let requests = Requests::new(1);
+            let permit = Permits::new(Limits::default()).take(0, 0).unwrap();
+            let request = requests.reserve(permit).unwrap();
+            let (ticket, mut answer) = requests.wait::<()>(request, engine.working(), end.clone());
+            let ticket = ticket.unwrap();
+            if started {
+                let run = requests.run(&ticket, || Box::pin(async { Ok(()) }));
+                assert!(matches!(run.now_or_never(), Some(Ok(()))));
+            }
+            assert!(!end.is_set());
+            drop(ticket);
+            assert_eq!(
+                end.report(),
+                Ended::Failed("A request ended without an answer.".into())
+            );
+            assert_eq!(answer.as_mut().now_or_never(), None);
+            requests.close(&end);
+            assert_eq!(answer.now_or_never(), Some(Err(expected)));
+        }
     }
 }

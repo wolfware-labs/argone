@@ -3,7 +3,7 @@
 use futures_util::task::AtomicWaker;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::task::Waker;
 use wasmtime::{Error, Result};
 
@@ -77,6 +77,28 @@ impl End {
             drop(value);
             Ok(())
         });
+    }
+}
+
+/// Drop a call or its future without interrupting cleanup of the other requests.
+pub(super) struct Guarded<T> {
+    end: Arc<End>,
+    value: Option<T>,
+}
+
+impl<T> Guarded<T> {
+    pub fn new(end: Arc<End>, value: Option<T>) -> Self {
+        Self { end, value }
+    }
+
+    pub fn value(&mut self) -> &mut Option<T> {
+        &mut self.value
+    }
+}
+
+impl<T> Drop for Guarded<T> {
+    fn drop(&mut self) {
+        self.end.discard(self.value.take());
     }
 }
 

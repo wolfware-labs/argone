@@ -8,7 +8,6 @@ mod engine;
 mod limits;
 mod module;
 mod permit;
-mod reply;
 mod request;
 
 pub use end::Ended;

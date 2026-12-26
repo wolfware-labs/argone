@@ -1,5 +1,7 @@
 //! Test calls between modules, cancellation and request allowances.
 
+#[path = "support/answers_first.rs"]
+mod answers_first;
 #[path = "support/loop_wait.rs"]
 mod loop_wait;
 mod support;
@@ -342,16 +344,7 @@ fn answers_then_waits(
     limits: Limits,
     started: mpsc::Sender<oneshot::Sender<()>>,
 ) -> (Module, mpsc::Receiver<Ended>) {
-    let text = ASYNC
-        .replace(
-            "(global.set $set (call $new))",
-            "(call $return (i32.const 42)) (global.set $set (call $new))",
-        )
-        .replace(
-            "call $done))\n    (core instance",
-            "i32.const 0))\n    (core instance",
-        )
-        .replace("(call $return (global.get $returned))", "unreachable");
+    let text = answers_first::component();
     let bytes = wat::parse_str(text).unwrap();
     start_module(
         &engine().unwrap(),
