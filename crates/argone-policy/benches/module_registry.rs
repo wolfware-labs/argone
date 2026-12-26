@@ -5,10 +5,17 @@ use std::hint::black_box;
 use std::io;
 
 use argone_policy::module::ModuleId;
-use argone_policy::registry::{Registry, Start};
+use argone_policy::registry::{Cause, LoadId, Registry, Start};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+
+fn begin(registry: &mut Registry, id: &ModuleId) -> LoadId {
+    let Start::Load(load) = registry.begin_load(id, Cause::User) else {
+        panic!("expected to load {id}");
+    };
+    load
+}
 
 fn main() -> io::Result<()> {
     let editor: ModuleId = "editor".parse().unwrap();
@@ -16,7 +23,10 @@ fn main() -> io::Result<()> {
     let terminal: ModuleId = "terminal".parse().unwrap();
     let catalog = BTreeMap::from([
         (editor.clone(), BTreeSet::from(["text".into()])),
-        (git.clone(), BTreeSet::from(["changes".into()])),
+        (
+            git.clone(),
+            BTreeSet::from(["changes".into(), "text".into()]),
+        ),
         (terminal.clone(), BTreeSet::from(["shell".into()])),
     ]);
     let enabled = BTreeSet::from([editor.clone(), git.clone()]);
@@ -24,49 +34,96 @@ fn main() -> io::Result<()> {
     let mut registry = create();
     assert!(!registry.is_active(&editor));
     assert!(registry.has_provider("text"));
-    assert_eq!(registry.begin_load(&editor), Start::Load);
-    registry.finish_load(&editor, true);
-    assert_eq!(registry.begin_load(&editor), Start::Active);
-    assert_eq!(registry.begin_load(&terminal), Start::NotEnabled);
+    let load = begin(&mut registry, &editor);
+    assert!(registry.loaded(&editor, load));
+    assert_eq!(registry.begin_load(&editor, Cause::User), Start::Active);
+    assert_eq!(
+        registry.begin_load(&terminal, Cause::User),
+        Start::NotEnabled
+    );
     for _ in 0..2 {
-        assert_eq!(registry.begin_load(&git), Start::Load);
-        registry.finish_load(&git, false);
+        let failed = begin(&mut registry, &git);
+        assert!(registry.ended(&git, failed));
     }
+    assert_eq!(registry.begin_load(&git, Cause::Background), Start::Down);
     assert!(registry.is_active(&editor));
     assert!(!registry.is_active(&git));
     assert!(registry.has_provider("text"));
     assert!(!registry.has_provider("changes"));
     let mut loading = create();
-    assert_eq!(loading.begin_load(&editor), Start::Load);
-    assert_eq!(loading.begin_load(&editor), Start::Loading);
+    begin(&mut loading, &editor);
+    assert_eq!(loading.begin_load(&editor, Cause::User), Start::Loading);
+    assert_eq!(
+        loading.providers("text").collect::<Vec<_>>(),
+        [&editor, &git]
+    );
 
     bench::measure("registry.new", 10_000, create)?;
-    let mut fresh: Vec<_> = (0..10_000).map(|_| create()).collect();
+    let mut fresh: Vec<_> = (0..10_000).map(|_| (create(), None)).collect();
     let mut entries = fresh.iter_mut();
     bench::measure("registry.begin", 10_000, || {
-        let entry = entries.next().expect("one registry per begin");
-        entry.begin_load(black_box(&editor))
+        let (entry, load) = entries.next().expect("one registry per begin");
+        *load = Some(begin(entry, black_box(&editor)));
     })?;
     let mut entries = fresh.iter_mut();
     bench::measure("registry.finish", 10_000, || {
-        let entry = entries.next().expect("one registry per finish");
-        entry.finish_load(black_box(&editor), black_box(true));
+        let (entry, load) = entries.next().expect("one registry per finish");
+        entry.loaded(black_box(&editor), black_box(load.unwrap()))
     })?;
-    assert!(fresh.iter().all(|entry| entry.is_active(&editor)));
+    assert!(fresh.iter().all(|(entry, _)| entry.is_active(&editor)));
 
+    let mut entries = fresh.iter_mut();
+    bench::measure("registry.stop", 10_000, || {
+        let (entry, _) = entries.next().expect("one registry per stop");
+        entry.stop(black_box(&editor))
+    })?;
+    let next = BTreeSet::from([terminal.clone()]);
+    let prepare = |entry: &mut Registry| {
+        begin(entry, &editor);
+        let load = begin(entry, &git);
+        assert!(entry.loaded(&git, load));
+    };
+    for (entry, _) in &mut fresh {
+        assert_eq!(entry.begin_load(&editor, Cause::Background), Start::Down);
+        prepare(entry);
+    }
+    let mut check = create();
+    prepare(&mut check);
+    assert_eq!(check.set_enabled(&next), [editor.clone(), git.clone()]);
+    let mut entries = fresh.iter_mut();
+    bench::measure("registry.enable", 10_000, || {
+        let (entry, _) = entries.next().expect("one registry per selection");
+        entry.set_enabled(black_box(&next))
+    })?;
+    assert!(
+        fresh
+            .iter()
+            .all(|(entry, _)| entry.has_provider("shell") && !entry.has_provider("text"))
+    );
+
+    let stale = load;
+    assert!(registry.stop(&editor));
+    let next = begin(&mut registry, &editor);
+    assert!(registry.loaded(&editor, next));
+    assert!(!registry.ended(&editor, stale));
+    bench::measure("registry.end.late", 100_000, || {
+        registry.ended(black_box(&editor), black_box(stale))
+    })?;
     bench::measure("registry.begin.loading", 100_000, || {
-        loading.begin_load(black_box(&editor))
+        loading.begin_load(black_box(&editor), Cause::User)
     })?;
     bench::measure("registry.begin.active", 100_000, || {
-        registry.begin_load(black_box(&editor))
+        registry.begin_load(black_box(&editor), Cause::User)
     })?;
     bench::measure("registry.begin.disabled", 100_000, || {
-        registry.begin_load(black_box(&terminal))
+        registry.begin_load(black_box(&terminal), Cause::User)
+    })?;
+    bench::measure("registry.begin.down", 100_000, || {
+        registry.begin_load(black_box(&git), Cause::Background)
     })?;
     bench::measure("registry.retry", 100_000, || {
-        let start = registry.begin_load(black_box(&git));
-        registry.finish_load(black_box(&git), black_box(false));
-        start
+        let load = begin(&mut registry, black_box(&git));
+        registry.ended(black_box(&git), load)
     })?;
     bench::measure("registry.active.hit", 100_000, || {
         registry.is_active(black_box(&editor))
@@ -79,5 +136,8 @@ fn main() -> io::Result<()> {
     })?;
     bench::measure("registry.provider.miss", 100_000, || {
         registry.has_provider(black_box("changes"))
+    })?;
+    bench::measure("registry.providers", 100_000, || {
+        loading.providers(black_box("text")).collect::<Vec<_>>()
     })
 }
