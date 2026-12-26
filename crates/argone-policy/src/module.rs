@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::path::is_device_name;
 use crate::signature::PublicKey;
 
 /// A module ID of at most 64 bytes. Each dot-separated part starts with
@@ -48,17 +49,7 @@ impl FromStr for ModuleId {
             return Err(ModuleError::InvalidId);
         }
         let first = text.split_once('.').map_or(text, |(first, _)| first);
-        if matches!(
-            first.as_bytes(),
-            b"core"
-                | b"con"
-                | b"prn"
-                | b"aux"
-                | b"nul"
-                | [b'c', b'o', b'm', b'0'..=b'9']
-                | [b'l', b'p', b't', b'0'..=b'9']
-        ) || !text.split('.').all(is_part)
-        {
+        if first == "core" || is_device_name(first) || !text.split('.').all(is_part) {
             return Err(ModuleError::InvalidId);
         }
         Ok(Self(text.to_owned()))
