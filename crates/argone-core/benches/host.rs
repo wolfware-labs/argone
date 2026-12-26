@@ -2,8 +2,9 @@
 
 use argone_core::host;
 use argone_core::host::{
-    Ended, Host, Limits, RequestError, TimedEngine, engine, engine_with_manual_ticks,
+    Ended, Host, Limits, RequestError, Source, TimedEngine, engine, engine_with_manual_ticks,
 };
+use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
@@ -81,7 +82,7 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
         black_box(&host).providers("ping")
     })?;
     let id = files.paths.keys().next().unwrap();
-    let first = |host: Host| block_on(command(&host, id)).unwrap();
+    let first = |host: Host| block_on(host.request(id, Source::Core, 0, ping_call())).unwrap();
     assert_eq!(first(host), 42);
     let mut prepared = Some(open().0);
     bench::measure("host.request.first", 1, || {
@@ -98,7 +99,7 @@ fn shared(engine: &TimedEngine) -> io::Result<()> {
     };
     let (host, reports) = files.open(engine.clone(), limits, |_| Ok(()));
     // Charge one byte above the core's 16-byte part, then the four-byte answer.
-    let call = || block_on(black_box(&host).request(&id, 17, ping_call())).unwrap();
+    let call = || block_on(black_box(&host).request(&id, Source::User, 17, ping_call())).unwrap();
     assert_eq!(call(), 42);
     bench::measure("host.request.shared", 10_000, call)?;
     stop((host, id, reports));
@@ -138,7 +139,18 @@ fn between(engine: &TimedEngine) -> io::Result<()> {
     let (host, reports) = files.open(engine.clone(), Limits::default(), move |linker| {
         let receiver = receiver.clone();
         linker.root().func_wrap_concurrent("record", move |cx, ()| {
-            let reply = cx.with(|mut cx| command(&cx.data_mut().host().unwrap(), &receiver));
+            let reply = cx.with(|mut cx| {
+                let state = cx.data_mut();
+                let source = Source::Module {
+                    caller: state.identity().id(),
+                    load: state.load(),
+                    chain: &Chain::begin(state.identity()),
+                };
+                state
+                    .host()
+                    .unwrap()
+                    .request(&receiver, source, 0, ping_call())
+            });
             Box::pin(async move {
                 wasmtime::ensure!(reply.await == Ok(42), "unexpected answer");
                 Ok(())
@@ -180,6 +192,7 @@ fn failing_payload((host, id, reports): Running) {
     let flag = dropped.clone();
     let answer = host.request::<()>(
         &id,
+        Source::User,
         0,
         without_caller(Box::new(move |_, _| resume_unwind(Box::new(Payload(flag))))),
     );
@@ -229,6 +242,7 @@ fn text() -> io::Result<()> {
         let value = black_box(input.clone());
         block_on(guest.request(
             &id,
+            Source::User,
             value.len(),
             without_caller(Box::new(move |cx, instance| {
                 Box::pin(async move {

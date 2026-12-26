@@ -7,7 +7,10 @@ use crate::host::table::Origin;
 use crate::host::{
     Answer, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, engine, start,
 };
+use crate::host::{Call, Host, Source};
 use argone_policy::chain::Chain;
+use argone_policy::module::ModuleId;
+use argone_policy::registry::LoadId;
 use std::sync::mpsc::{self, Receiver};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
@@ -74,4 +77,41 @@ pub fn ping_with(
         Chain::begin(&Origin::isolated().identity),
         ping_call(),
     )
+}
+
+pub struct Caller {
+    pub id: ModuleId,
+    pub load: LoadId,
+    pub chain: Chain,
+}
+
+impl Caller {
+    pub fn get(host: &Host, module: &ModuleId) -> Self {
+        Self::from_request(host, module, Source::User)
+    }
+
+    pub fn from_request(host: &Host, module: &ModuleId, source: Source<'_>) -> Self {
+        let call: Call<Self> = Box::new(|cx, _, handle| {
+            Box::pin(async move {
+                let caller = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    Self {
+                        id: state.identity().id().clone(),
+                        load: state.load(),
+                        chain: state.take_caller(handle).unwrap(),
+                    }
+                });
+                Ok((caller, 0))
+            })
+        });
+        wait(host.request(module, source, 0, call)).unwrap()
+    }
+
+    pub fn source(&self) -> Source<'_> {
+        Source::Module {
+            caller: &self.id,
+            load: self.load,
+            chain: &self.chain,
+        }
+    }
 }

@@ -1,8 +1,10 @@
 //! Keep one checked file and at most one current run per module.
 
+use super::module::Mailbox;
 use super::permit::Budget;
+use super::request::Request;
 use super::{
-    Answer, Call, Ended, Limits, Module, Permits, RequestError, State, TimedEngine, start,
+    Answer, Call, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, start,
 };
 use argone_policy::chain::Chain;
 use argone_policy::manifest::Manifest;
@@ -10,10 +12,45 @@ use argone_policy::module::{Identity, ModuleId};
 use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::registry::{Cause, LoadId, Registry, Start};
 use argone_policy::signer::TrustedKeys;
+use futures_util::task::AtomicWaker;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll};
 use wasmtime::component::{Component, Linker};
+
+/// What prompted a request, which account pays and whether a restart is allowed.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// A user action may start a stopped or failed module.
+    User,
+    /// Background work from the core may start a module for the first time.
+    Core,
+    /// A module's host function supplies its identity and load from the store.
+    Module {
+        caller: &'a ModuleId,
+        load: LoadId,
+        chain: &'a Chain,
+    },
+}
+
+struct Delivery {
+    mailbox: Mailbox,
+    request: Arc<Request>,
+    chain: Chain,
+}
+
+enum Refusal {
+    Request(RequestError),
+    Launch(std::io::Error),
+}
+
+impl From<RequestError> for Refusal {
+    fn from(error: RequestError) -> Self {
+        Self::Request(error)
+    }
+}
 
 /// One workbench. Dropping its last handle stops every module.
 #[derive(Clone)]
@@ -36,14 +73,82 @@ struct Table {
     entries: BTreeMap<ModuleId, Entry>,
 }
 
+impl Table {
+    fn run_mut(&mut self, id: &ModuleId, load: LoadId) -> Option<&mut Run> {
+        self.entries
+            .get_mut(id)?
+            .run
+            .as_mut()
+            .filter(|run| run.load == load)
+    }
+
+    fn current(&self, id: &ModuleId, load: LoadId) -> Result<&Entry, RequestError> {
+        self.entries
+            .get(id)
+            .filter(|entry| entry.run.as_ref().is_some_and(|run| run.load == load))
+            .ok_or(RequestError::Unavailable)
+    }
+}
+
 struct Entry {
     file: Arc<ModuleFile>,
+    account: Permits<ModuleId>,
     run: Option<Run>,
 }
 
 struct Run {
     load: LoadId,
-    module: Arc<Module>,
+    module: Module,
+    waits: Waits,
+}
+
+/// The run drops its module before interrupting the answers it still holds.
+#[derive(Default)]
+struct Waits {
+    next: u64,
+    slots: BTreeMap<u64, Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        for interrupt in std::mem::take(&mut self.slots).into_values() {
+            interrupt();
+        }
+    }
+}
+
+struct Awaited<T> {
+    host: Weak<Workbench>,
+    caller: ModuleId,
+    load: LoadId,
+    id: u64,
+    slot: Arc<Mutex<Option<Answer<T>>>>,
+    waker: Arc<AtomicWaker>,
+}
+
+impl<T> Future for Awaited<T> {
+    type Output = Result<T, RequestError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.waker.register(cx.waker());
+        match self.slot.lock().unwrap().as_mut() {
+            Some(answer) => answer.as_mut().poll(cx),
+            None => Poll::Ready(Err(RequestError::Interrupted)),
+        }
+    }
+}
+
+impl<T> Drop for Awaited<T> {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.upgrade() {
+            let mut table = host.table.lock().unwrap();
+            let interrupt = table
+                .run_mut(&self.caller, self.load)
+                .and_then(|run| run.waits.slots.remove(&self.id));
+            drop(table);
+            drop(interrupt);
+        }
+    }
 }
 
 pub(crate) struct Origin {
@@ -107,6 +212,7 @@ impl Host {
                         id,
                         Entry {
                             file: Arc::new(file),
+                            account: Permits::new(limits.requests, &budget),
                             run: None,
                         },
                     );
@@ -174,51 +280,145 @@ impl Host {
         drop(stopped);
     }
 
-    /// Run a user command, starting the module if needed. This makes no permission check.
+    /// Queue work even while the receiver loads. Only user actions can restart
+    /// a stopped or failed module. This makes no permission check.
     pub fn request<T: Send + 'static>(
         &self,
         receiver: &ModuleId,
+        source: Source<'_>,
         bytes: usize,
         call: Call<T>,
     ) -> Answer<T> {
-        let permit = match self.0.core.take(receiver.clone(), bytes) {
-            Ok(permit) => permit,
-            Err(error) => return Box::pin(async move { Err(error) }),
+        let mut table = self.0.table.lock().unwrap();
+        let prepared = self.prepare(&mut table, receiver, source, bytes);
+        drop(table);
+        let error = match prepared {
+            Ok(delivery) => {
+                let answer = delivery
+                    .mailbox
+                    .deliver(delivery.request, delivery.chain, call);
+                return match source {
+                    Source::Module { caller, load, .. } => self.track(caller, load, answer),
+                    Source::User | Source::Core => answer,
+                };
+            }
+            Err(Refusal::Request(error)) => error,
+            Err(Refusal::Launch(error)) => {
+                (self.0.report)(receiver, Ended::Failed(error.to_string()));
+                RequestError::Unavailable
+            }
         };
-        match self.receiver(receiver) {
-            Ok(Some((module, chain))) => return module.request(permit, chain, call),
-            Ok(None) => {}
-            Err(error) => (self.0.report)(receiver, Ended::Failed(error.to_string())),
-        }
-        Box::pin(async { Err(RequestError::Unavailable) })
+        drop(call);
+        Box::pin(async move { Err(error) })
     }
 
-    fn receiver(&self, id: &ModuleId) -> std::io::Result<Option<(Arc<Module>, Chain)>> {
+    fn track<T: Send + 'static>(
+        &self,
+        caller: &ModuleId,
+        load: LoadId,
+        answer: Answer<T>,
+    ) -> Answer<T> {
         let mut table = self.0.table.lock().unwrap();
-        match table.registry.begin_load(id, Cause::User) {
-            Start::NotEnabled | Start::Down => return Ok(None),
-            Start::Active | Start::Loading => {}
+        let Some(run) = table.run_mut(caller, load) else {
+            drop(table);
+            return Box::pin(async { Err(RequestError::Interrupted) });
+        };
+        let id = run.waits.next;
+        run.waits.next += 1;
+        let awaited = Awaited {
+            host: Arc::downgrade(&self.0),
+            caller: caller.clone(),
+            load,
+            id,
+            slot: Arc::new(Mutex::new(Some(answer))),
+            waker: Arc::default(),
+        };
+        let slot = awaited.slot.clone();
+        let waker = awaited.waker.clone();
+        let end = run.module.end().clone();
+        run.waits.slots.insert(
+            id,
+            Box::new(move || {
+                let answer = slot.lock().unwrap().take();
+                end.discard(answer);
+                let _ = end.attempt(|| {
+                    waker.wake();
+                    Ok(())
+                });
+            }),
+        );
+        drop(table);
+        Box::pin(awaited)
+    }
+
+    fn prepare(
+        &self,
+        table: &mut Table,
+        receiver: &ModuleId,
+        source: Source<'_>,
+        bytes: usize,
+    ) -> Result<Delivery, Refusal> {
+        let (payer, cause, chain) = match source {
+            Source::User => (&self.0.core, Cause::User, None),
+            Source::Core => (&self.0.core, Cause::Background, None),
+            Source::Module {
+                caller,
+                load,
+                chain,
+            } => {
+                let entry = table.current(caller, load)?;
+                (&entry.account, Cause::Background, Some(chain))
+            }
+        };
+        let permit = payer.take(receiver.clone(), bytes)?;
+        self.reserve(table, receiver, cause, chain, permit)
+    }
+
+    fn reserve(
+        &self,
+        table: &mut Table,
+        id: &ModuleId,
+        cause: Cause,
+        chain: Option<&Chain>,
+        permit: Permit,
+    ) -> Result<Delivery, Refusal> {
+        self.start(table, id, cause)?;
+        let entry = &table.entries[id];
+        let (mailbox, request) = entry.run.as_ref().unwrap().module.reserve(permit)?;
+        let receiver = entry.file.identity();
+        let chain = match chain {
+            Some(chain) => chain.pass_to(receiver),
+            None => Chain::begin(receiver),
+        };
+        Ok(Delivery {
+            mailbox,
+            request,
+            chain,
+        })
+    }
+
+    fn start(&self, table: &mut Table, id: &ModuleId, cause: Cause) -> Result<(), Refusal> {
+        match table.registry.begin_load(id, cause) {
+            Start::NotEnabled | Start::Down => Err(RequestError::Unavailable.into()),
+            Start::Active | Start::Loading => Ok(()),
             Start::Load(load) => {
                 let entry = table.entries.get_mut(id).unwrap();
                 match self.launch(entry.file.clone(), load) {
                     Ok(module) => {
                         entry.run = Some(Run {
                             load,
-                            module: Arc::new(module),
-                        })
+                            module,
+                            waits: Waits::default(),
+                        });
+                        Ok(())
                     }
                     Err(error) => {
                         table.registry.ended(id, load);
-                        return Err(error);
+                        Err(Refusal::Launch(error))
                     }
                 }
             }
         }
-        let entry = &table.entries[id];
-        Ok(Some((
-            entry.run.as_ref().unwrap().module.clone(),
-            Chain::begin(entry.file.identity()),
-        )))
     }
 
     fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {
@@ -258,6 +458,24 @@ impl Host {
                 report(&id, end);
             },
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn usage(&self, id: &ModuleId) -> (usize, usize, usize) {
+        self.0.table.lock().unwrap().entries[id].account.usage()
+    }
+
+    #[cfg(test)]
+    pub(super) fn available(&self, id: &ModuleId) -> usize {
+        let table = self.0.table.lock().unwrap();
+        table.entries[id]
+            .run
+            .as_ref()
+            .unwrap()
+            .module
+            .mailbox
+            .requests
+            .available()
     }
 
     #[cfg(test)]

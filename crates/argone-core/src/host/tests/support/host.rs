@@ -1,6 +1,6 @@
 //! Exercise a workbench using only the public host interface.
 
-use crate::host::{Answer, Call, Ended, Host, Limits, State, TimedEngine};
+use crate::host::{Answer, Call, Ended, Host, Limits, Source, State, TimedEngine};
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
@@ -89,7 +89,7 @@ impl Drop for Files {
 }
 
 pub fn command(host: &Host, id: &ModuleId) -> Answer<u32> {
-    host.request(id, 0, ping_call())
+    host.request(id, Source::User, 0, ping_call())
 }
 
 pub type PlainCall<T> = Box<

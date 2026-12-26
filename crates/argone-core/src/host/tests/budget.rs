@@ -3,7 +3,7 @@
 use super::support::{Files, PING, ping_call, wait};
 use crate::host::permit::Budget;
 use crate::host::{Allowance, Limits, Permit, Permits, RequestError};
-use crate::host::{Host, engine};
+use crate::host::{Host, Source, engine};
 use std::collections::BTreeSet;
 use std::sync::Barrier;
 use std::thread;
@@ -189,11 +189,14 @@ fn disabled_modules_keep_their_part() {
     assert!(errors.is_empty());
     // Four accounts each keep 12 bytes and share 48 more.
     assert_eq!(
-        wait(host.request(&id, 61, ping_call())),
+        wait(host.request(&id, Source::User, 61, ping_call())),
         Err(RequestError::TooLarge)
     );
     assert!(host.running().is_empty());
-    assert_eq!(wait(host.request(&id, 56, ping_call())), Ok(42));
+    assert_eq!(
+        wait(host.request(&id, Source::User, 56, ping_call())),
+        Ok(42)
+    );
 }
 
 #[test]

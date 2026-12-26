@@ -22,4 +22,4 @@ pub use module::{Answer, Call};
 pub(crate) use module::{Module, start};
 pub use permit::RequestError;
 pub(crate) use permit::{Permit, Permits};
-pub use table::Host;
+pub use table::{Host, Source};

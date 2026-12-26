@@ -86,6 +86,11 @@ impl Requests {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn available(&self) -> usize {
+        self.available.load(Ordering::Relaxed)
+    }
+
     pub(super) fn reserve(&self, permit: Permit) -> Result<Arc<Request>, RequestError> {
         self.available
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))

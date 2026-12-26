@@ -1,13 +1,21 @@
 //! Check a workbench's module files, runs and reports.
 
-use super::support::{ASYNC, Files, LOOP, PING, Reports, WAIT, command, wait};
-use crate::host::{Ended, Host, Limits, RequestError, engine};
+use super::support::{
+    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
+};
+use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
+use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
+use futures_channel::oneshot;
+use futures_util::FutureExt;
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
@@ -23,6 +31,7 @@ fn a_command_runs_in_its_module() {
     assert_eq!(wait(command(&host, &b)), Ok(43));
     let (identity, load, chain) = wait(host.request(
         &b,
+        Source::User,
         0,
         Box::new(|cx, _, caller| {
             Box::pin(async move {
@@ -328,4 +337,544 @@ fn a_report_can_call_the_host() {
         reports.recv_timeout(super::loop_wait::LOOP_WAIT),
         Ok(Ended::Stopped)
     );
+}
+
+fn hold(started: Sender<oneshot::Sender<()>>) -> Call<()> {
+    without_caller(Box::new(move |_, _| {
+        Box::pin(async move {
+            let (release, waiting) = oneshot::channel();
+            started.send(release).unwrap();
+            let _ = waiting.await;
+            Ok(((), 0))
+        })
+    }))
+}
+
+fn one_per_peer() -> Limits {
+    Limits {
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn the_first_call_starts_the_provider_and_waits() {
+    let mut files = Files::new();
+    let id = files.add("provider", PING);
+    let (host, _, loading, resume) = hold_first_load(&files);
+    assert_eq!(host.providers("ping"), std::slice::from_ref(&id));
+    assert!(host.running().is_empty());
+    let mut answer = host.request(&id, Source::Core, 0, ping_call());
+    loading.recv_timeout(WAIT).unwrap();
+    assert_eq!(answer.as_mut().now_or_never(), None);
+    resume.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(42));
+}
+
+#[test]
+fn every_kind_of_first_use_starts_a_module() {
+    let mut files = Files::new();
+    let view = files.add("view", PING);
+    let command_id = files.add("command", PING);
+    let service = files.add("service", PING);
+    let background = files.add("background", PING);
+    let (host, _) = open(&files);
+    let caller = Caller::get(&host, &view);
+    assert_eq!(wait(command(&host, &command_id)), Ok(42));
+    let reply = Caller::from_request(&host, &service, caller.source());
+    let core = Caller::from_request(&host, &background, Source::Core);
+    assert_eq!(reply.chain.modules()[0], caller.chain.modules()[0]);
+    assert_eq!(reply.chain.modules()[1].id(), &service);
+    assert_eq!(core.chain.modules().len(), 1);
+    assert_eq!(core.chain.modules()[0].id(), &background);
+    assert_eq!(host.running().len(), 4);
+}
+
+#[test]
+fn two_first_calls_start_it_once() {
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let loads = starts.clone();
+    let (host, _) = files.open(engine().unwrap(), Limits::default(), move |_| {
+        loads.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    });
+    let gate = Barrier::new(2);
+    thread::scope(|scope| {
+        let threads = [(); 2].map(|_| {
+            scope.spawn(|| {
+                gate.wait();
+                wait(command(&host, &id))
+            })
+        });
+        for handle in threads {
+            assert_eq!(handle.join().unwrap(), Ok(42));
+        }
+    });
+    assert_eq!(starts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_call_to_a_failed_module_fails_at_once() {
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let loads = starts.clone();
+    let (host, reports) = files.open(engine().unwrap(), Limits::default(), move |_| {
+        if loads.fetch_add(1, Ordering::Relaxed) == 0 {
+            wasmtime::bail!("first load failed");
+        }
+        Ok(())
+    });
+    assert_eq!(wait(command(&host, &id)), Err(RequestError::Unavailable));
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok((id.clone(), Ended::Failed("first load failed".into())))
+    );
+    assert!(host.providers("ping").is_empty());
+    assert_eq!(
+        host.request(&id, Source::Core, 0, ping_call())
+            .now_or_never(),
+        Some(Err(RequestError::Unavailable))
+    );
+    assert_eq!(starts.load(Ordering::Relaxed), 1);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn the_core_pays_for_what_it_asks() {
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let (host, _) = files.open(engine().unwrap(), one_per_peer(), |_| Ok(()));
+    let caller = Caller::get(&host, &id);
+    for source in [Source::User, Source::Core] {
+        let (started, running) = mpsc::channel();
+        let answer = host.request(&id, source, 8, hold(started));
+        let release = running.recv_timeout(WAIT).unwrap();
+        for other in [Source::Core, Source::User] {
+            assert_eq!(
+                wait(host.request(&id, other, 0, ping_call())),
+                Err(RequestError::Busy)
+            );
+        }
+        assert_eq!(
+            wait(host.request(&id, caller.source(), 0, ping_call())),
+            Ok(42)
+        );
+        release.send(()).unwrap();
+        assert_eq!(wait(answer), Ok(()));
+    }
+}
+
+#[test]
+fn a_restart_gives_no_second_allowance() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let (host, _) = files.open(engine().unwrap(), one_per_peer(), |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let (started, running) = mpsc::channel();
+    let pending = host.request(&b, first.source(), 1, hold(started));
+    let release = running.recv_timeout(WAIT).unwrap();
+    host.stop(&a);
+    let second = Caller::get(&host, &a);
+    assert_ne!(first.load, second.load);
+    assert_eq!(
+        wait(host.request(&b, second.source(), 1, ping_call())),
+        Err(RequestError::Busy)
+    );
+    assert_eq!(pending.now_or_never(), Some(Err(RequestError::Interrupted)));
+    release.send(()).unwrap();
+    assert_eq!(wait(command(&host, &b)), Ok(42));
+    assert_eq!(
+        wait(host.request(&b, second.source(), 1, ping_call())),
+        Ok(42)
+    );
+}
+
+#[test]
+fn a_failed_load_answers_every_waiting_caller() {
+    let mut files = Files::new();
+    let module = files.add("a", PING);
+    let (entered, loading) = mpsc::channel();
+    let (resume, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (host, reports) = files.open(engine().unwrap(), Limits::default(), move |_| {
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(WAIT).unwrap();
+        wasmtime::bail!("load failed")
+    });
+    let first = command(&host, &module);
+    loading.recv_timeout(WAIT).unwrap();
+    let second = host.request(&module, Source::Core, 1, ping_call());
+    resume.send(()).unwrap();
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok((module, Ended::Failed("load failed".into())))
+    );
+    for answer in [first, second] {
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
+    }
+}
+
+#[test]
+fn an_ended_module_gives_back_what_it_asked_for() {
+    struct DuringCleanup {
+        answers: Option<[Answer<()>; 2]>,
+        retained: Sender<[Answer<()>; 2]>,
+    }
+
+    impl Drop for DuringCleanup {
+        fn drop(&mut self) {
+            // Keep the futures observable even when the store fails to drop them.
+            self.retained.send(self.answers.take().unwrap()).unwrap();
+            panic!("host function cleanup failed");
+        }
+    }
+
+    let mut files = Files::new();
+    let a = files.add("a", ASYNC);
+    let b = files.add("b", PING);
+    let limits = Limits {
+        total_bytes: 120,
+        unfinished: 3,
+        ..Limits::default()
+    };
+    let (started, running) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let (retained, cleanup) = mpsc::channel();
+    let receiver = b.clone();
+    let (host, reports) = files.open(engine().unwrap(), limits, move |linker| {
+        let started = started.clone();
+        let finished = finished.clone();
+        let retained = retained.clone();
+        let receiver = receiver.clone();
+        linker
+            .root()
+            .func_wrap_concurrent::<(), (), _>("record", move |cx, ()| {
+                let answers = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    let host = state.host().unwrap();
+                    let chain = Chain::begin(state.identity());
+                    let source = Source::Module {
+                        caller: state.identity().id(),
+                        load: state.load(),
+                        chain: &chain,
+                    };
+                    [(); 2].map(|_| {
+                        let started = started.clone();
+                        let finished = finished.clone();
+                        host.request(
+                            &receiver,
+                            source,
+                            30,
+                            without_caller(Box::new(move |_, _| {
+                                Box::pin(async move {
+                                    let (release, waiting) = oneshot::channel();
+                                    started.send(release).unwrap();
+                                    waiting.await.unwrap();
+                                    finished.send(()).unwrap();
+                                    Ok(((), 0))
+                                })
+                            })),
+                        )
+                    })
+                });
+                let guard = DuringCleanup {
+                    answers: Some(answers),
+                    retained: retained.clone(),
+                };
+                Box::pin(async move {
+                    let _guard = guard;
+                    std::future::pending().await
+                })
+            })
+    });
+    let pending = command(&host, &a);
+    let releases = [(); 2].map(|_| running.recv_timeout(WAIT).unwrap());
+    assert_eq!(host.usage(&a), (2, 60, 20));
+    host.stop(&a);
+    let retained = cleanup.recv_timeout(WAIT).unwrap();
+    assert_eq!(reports.recv_timeout(WAIT), Ok((a.clone(), Ended::Stopped)));
+    assert_eq!(wait(pending), Err(RequestError::Interrupted));
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    for _ in 0..2 {
+        done.recv_timeout(WAIT).unwrap();
+    }
+    // A turn on B's thread follows both completed calls.
+    assert_eq!(wait(command(&host, &b)), Ok(42));
+    assert_eq!(host.usage(&a), (0, 0, 60));
+    assert_eq!(host.available(&b), 3);
+    for answer in retained {
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+    }
+}
+
+#[test]
+fn the_caller_pays_after_a_call_back() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let c = files.add("c", PING);
+    let (host, _) = files.open(engine().unwrap(), one_per_peer(), |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let middle = Caller::from_request(&host, &b, first.source());
+    let again = Caller::from_request(&host, &a, middle.source());
+    assert_eq!(again.chain, middle.chain);
+    let (send, held) = mpsc::channel();
+    let (release, waiting) = oneshot::channel();
+    let answer = host.request(
+        &c,
+        again.source(),
+        4,
+        Box::new(move |cx, _, handle| {
+            Box::pin(async move {
+                let chain = cx.with(|mut cx| cx.data_mut().take_caller(handle))?;
+                send.send(chain).unwrap();
+                waiting.await.unwrap();
+                Ok((42, 4))
+            })
+        }),
+    );
+    let chain = held.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        chain.modules().iter().map(|m| m.id()).collect::<Vec<_>>(),
+        [&a, &b, &c]
+    );
+    assert_eq!(
+        wait(host.request(&c, first.source(), 1, ping_call())),
+        Err(RequestError::Busy)
+    );
+    assert_eq!(
+        wait(host.request(&c, middle.source(), 1, ping_call())),
+        Ok(42)
+    );
+    host.stop(&b);
+    release.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(42));
+}
+
+#[test]
+fn unread_answers_of_one_module_leave_the_others_alone() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let c = files.add("c", PING);
+    let limits = Limits {
+        requests: Allowance {
+            requests: 2,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let first = Caller::get(&host, &a);
+    let second = Caller::get(&host, &b);
+    let (send, done) = mpsc::channel();
+    let unread = [(); 2].map(|_| {
+        let send = send.clone();
+        host.request(
+            &c,
+            first.source(),
+            0,
+            without_caller(Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    Ok(((), 0))
+                })
+            })),
+        )
+    });
+    for _ in &unread {
+        done.recv_timeout(WAIT).unwrap();
+    }
+    assert_eq!(
+        wait(host.request(&c, second.source(), 0, ping_call())),
+        Ok(42)
+    );
+    assert_eq!(
+        wait(host.request(&c, first.source(), 0, ping_call())),
+        Err(RequestError::Busy)
+    );
+    drop(unread);
+    assert_eq!(
+        wait(host.request(&c, first.source(), 0, ping_call())),
+        Ok(42)
+    );
+}
+
+#[test]
+fn a_refused_request_starts_nothing() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let failed = files.add("failed", "(component)");
+    let new = files.add("new", PING);
+    let limits = Limits {
+        requests: Allowance {
+            requests: 1,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    assert_eq!(
+        wait(command(&host, &failed)),
+        Err(RequestError::Interrupted)
+    );
+    assert!(matches!(
+        reports.recv_timeout(WAIT),
+        Ok((_, Ended::Failed(_)))
+    ));
+    let (started, running) = mpsc::channel();
+    let held = host.request(&a, Source::User, 1, hold(started));
+    let release = running.recv_timeout(WAIT).unwrap();
+    for id in [&failed, &new] {
+        assert_eq!(wait(command(&host, id)), Err(RequestError::Busy));
+        assert_eq!(
+            wait(host.request(id, Source::User, usize::MAX, ping_call())),
+            Err(RequestError::TooLarge)
+        );
+    }
+    assert_eq!(host.providers("ping"), [a, new]);
+    assert_eq!(host.running().len(), 1);
+    release.send(()).unwrap();
+    assert_eq!(wait(held), Ok(()));
+    assert_eq!(
+        wait(host.request(&failed, Source::Core, 0, ping_call())),
+        Err(RequestError::Unavailable)
+    );
+}
+
+#[test]
+fn an_old_run_cannot_ask_after_a_restart() {
+    let mut files = Files::new();
+    let a = files.add("a", ASYNC);
+    let b = files.add("b", PING);
+    let receiver = b.clone();
+    let (started, entered) = mpsc::channel();
+    let (resume, held) = mpsc::channel();
+    let (send, result) = mpsc::channel();
+    let held = Mutex::new(Some(held));
+    let (host, _) = files.open(engine().unwrap(), Limits::default(), move |linker| {
+        let first = held.lock().unwrap().take();
+        let first = Mutex::new(first);
+        let started = started.clone();
+        let send = send.clone();
+        let receiver = receiver.clone();
+        linker.root().func_wrap_concurrent("record", move |cx, ()| {
+            if let Some(held) = first.lock().unwrap().take() {
+                started.send(()).unwrap();
+                held.recv_timeout(WAIT).unwrap();
+                let answer = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    let chain = Chain::begin(state.identity());
+                    let source = Source::Module {
+                        caller: state.identity().id(),
+                        load: state.load(),
+                        chain: &chain,
+                    };
+                    state
+                        .host()
+                        .unwrap()
+                        .request(&receiver, source, 4, ping_call())
+                });
+                send.send(answer).unwrap();
+            }
+            Box::pin(async { Ok(()) })
+        })
+    });
+    let old = command(&host, &a);
+    entered.recv_timeout(WAIT).unwrap();
+    host.stop(&a);
+    assert_eq!(wait(command(&host, &a)), Ok(42));
+    resume.send(()).unwrap();
+    let answer = result.recv_timeout(WAIT).unwrap();
+    assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
+    assert_eq!(host.usage(&a).0, 0);
+    assert!(!host.running().contains_key(&b));
+    drop(old);
+}
+
+#[test]
+fn a_refused_call_that_panics_leaves_the_host_working() {
+    struct Fault;
+    impl Drop for Fault {
+        fn drop(&mut self) {
+            panic!("call cleanup failed");
+        }
+    }
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let limits = Limits {
+        unfinished: 1,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    let refused = || {
+        let fault = Fault;
+        let call: Call<()> = Box::new(move |_, _, _| {
+            let _guard = fault;
+            Box::pin(async { Ok(((), 0)) })
+        });
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| host.request(
+                &id,
+                Source::Core,
+                0,
+                call
+            )))
+            .is_err()
+        );
+    };
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    host.stop(&id);
+    refused();
+    let (started, running) = mpsc::channel();
+    let first = host.request(&id, Source::User, 0, hold(started));
+    let release = running.recv_timeout(WAIT).unwrap();
+    refused();
+    release.send(()).unwrap();
+    assert_eq!(wait(first), Ok(()));
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+}
+
+#[test]
+fn stopping_a_caller_wakes_its_pending_answer() {
+    use std::task::{Context, Wake, Waker};
+
+    struct Notify(Sender<()>);
+
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let (host, _) = open(&files);
+    let caller = Caller::get(&host, &a);
+    let (started, running) = mpsc::channel();
+    let mut answer = host.request(&b, caller.source(), 0, hold(started));
+    let release = running.recv_timeout(WAIT).unwrap();
+    let (notify, wakes) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(notify)));
+    assert!(
+        answer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    host.stop(&a);
+    assert_eq!(wakes.try_recv(), Ok(()));
+    assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+    release.send(()).unwrap();
 }

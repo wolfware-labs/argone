@@ -89,6 +89,16 @@ impl<K: Ord + Clone + Send + 'static> Permits<K> {
         })))
     }
 
+    #[cfg(test)]
+    pub(super) fn usage(&self) -> (usize, usize, usize) {
+        let account = self.0.lock().unwrap();
+        (
+            account.total.requests,
+            account.total.bytes,
+            account.shared.load(Ordering::Relaxed),
+        )
+    }
+
     /// Include every string and list in the size of the request.
     pub fn take(&self, peer: K, bytes: usize) -> Result<Permit, RequestError> {
         let mut account = self.0.lock().unwrap();

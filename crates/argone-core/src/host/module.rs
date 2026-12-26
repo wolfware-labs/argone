@@ -1,8 +1,8 @@
 //! Load a component, deliver requests and report how the module ended.
 
-use super::end::Guarded;
+use super::end::{End, Guarded};
 use super::engine::Watch;
-use super::request::Requests;
+use super::request::{Request, Requests};
 use super::table::Origin;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use argone_policy::chain::Chain;
@@ -41,31 +41,55 @@ type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>
 
 /// Handle to a module on its own thread. Dropping the handle stops it.
 pub(crate) struct Module {
+    pub(super) mailbox: Mailbox,
+}
+
+/// A delivery handle does not own the run. Stopping it closes the queue.
+#[derive(Clone)]
+pub(super) struct Mailbox {
     queue: mpsc::UnboundedSender<Delivery>,
-    requests: Requests,
+    pub(super) requests: Requests,
     watch: Arc<Watch>,
 }
 
 impl Module {
-    /// Queue work even while the module loads. The permit covers the request.
-    /// The call returns its answer and the number of bytes in that answer.
-    /// An `Err` from the call, including a missing export, stops the receiver
-    /// for every caller. Return expected errors inside the answer.
-    /// A full receiver returns [`RequestError::Busy`] without invoking the call.
+    pub(super) fn end(&self) -> &Arc<End> {
+        &self.mailbox.watch.end
+    }
+
+    pub(super) fn reserve(&self, permit: Permit) -> Result<(Mailbox, Arc<Request>), RequestError> {
+        let request = self.mailbox.requests.reserve(permit)?;
+        Ok((self.mailbox.clone(), request))
+    }
+
+    #[cfg(test)]
     pub fn request<T: Send + 'static>(
         &self,
         permit: Permit,
         chain: Chain,
         call: Call<T>,
     ) -> Answer<T> {
-        let requests = self.requests.clone();
-        let request = match requests.reserve(permit) {
-            Ok(request) => request,
-            Err(error) => return Box::pin(async move { Err(error) }),
-        };
+        match self.reserve(permit) {
+            Ok((mailbox, request)) => mailbox.deliver(request, chain, call),
+            Err(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn stop(self) {}
+}
+
+impl Mailbox {
+    pub(super) fn deliver<T: Send + 'static>(
+        self,
+        request: Arc<Request>,
+        chain: Chain,
+        call: Call<T>,
+    ) -> Answer<T> {
+        let requests = self.requests;
         // The receiver answers only for work it has accepted.
         let mut call = Guarded::new(self.watch.end.clone(), Some(call));
-        let watch = self.watch.clone();
+        let watch = self.watch;
         let (ticket, answer) = requests.wait(request, watch.engine.working(), watch.end.clone());
         let Some(ticket) = ticket else {
             return answer;
@@ -95,16 +119,12 @@ impl Module {
         let _ = self.queue.unbounded_send(delivery);
         answer
     }
-
-    /// Stop this module even during a computation. Dropping it does the same.
-    #[cfg(test)]
-    pub fn stop(self) {}
 }
 
 impl Drop for Module {
     fn drop(&mut self) {
-        self.watch.end.record(Ended::Stopped);
-        self.watch.engine.wasmtime().increment_epoch();
+        self.end().record(Ended::Stopped);
+        self.mailbox.watch.engine.wasmtime().increment_epoch();
     }
 }
 
@@ -126,9 +146,11 @@ pub(crate) fn start(
     let (queue, mut calls) = mpsc::unbounded();
     let requests = Requests::new(limits.unfinished);
     let module = Module {
-        queue,
-        requests: requests.clone(),
-        watch: watch.clone(),
+        mailbox: Mailbox {
+            queue,
+            requests: requests.clone(),
+            watch: watch.clone(),
+        },
     };
     thread::Builder::new().spawn(move || {
         let end = &watch.end;
@@ -210,9 +232,11 @@ mod tests {
         let (queue, calls) = mpsc::unbounded();
         drop(calls);
         let module = Module {
-            queue,
-            requests: Requests::new(limits.unfinished),
-            watch: Arc::new(Watch::new(&engine, limits.ticks)),
+            mailbox: Mailbox {
+                queue,
+                requests: Requests::new(limits.unfinished),
+                watch: Arc::new(Watch::new(&engine, limits.ticks)),
+            },
         };
         let guard = PanicOnDrop;
         let answer = simple_request(
@@ -223,7 +247,7 @@ mod tests {
                 Box::pin(async { Ok(((), 0)) })
             }),
         );
-        module.requests.close(&module.watch.end);
+        module.mailbox.requests.close(&module.mailbox.watch.end);
         assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
     }
 
@@ -250,7 +274,7 @@ mod tests {
             },
         )
         .unwrap();
-        let _keep_open = module.queue.clone();
+        let _keep_open = module.mailbox.queue.clone();
         let module = Arc::new(module);
         let last = module.clone();
         let first = simple_request(
