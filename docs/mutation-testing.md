@@ -72,11 +72,14 @@ artifact holds the final verdicts. Check each platform's
   This limit applies to the whole job. A single mutant timing out
   counts as caught.
 
-Only exclude a mutant when a test cannot distinguish the change, such
-as two flag operations that always give the same value. Add a narrow
-pattern and a reason in [mutants.toml](../.cargo/mutants.toml). Compare
-`cargo mutants --list` with `cargo mutants --list --no-config` to check
-which names the patterns remove.
+Exclude a mutant only if it has no effect or affects only memory use
+that the package's tests do not measure. For example, two flag
+operations can always give the same value. Skipping cleanup can leak
+memory on repeated folder checks without changing their results.
+
+Add a narrow pattern and a reason in [mutants.toml](../.cargo/mutants.toml).
+Compare `cargo mutants --list` with `cargo mutants --list --no-config`
+to check which names the patterns remove.
 
 ## What the check can miss
 
