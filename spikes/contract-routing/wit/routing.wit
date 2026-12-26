@@ -14,30 +14,47 @@ interface core {
         document: u64,
         bytes: list<u8>,
     }
+    /// Why the core has no answer to a call.
+    enum refusal {
+        /// No provider, or it lacks this function. It never started.
+        unavailable,
+        /// The provider's function, or its answer, has another type.
+        different-type,
+        /// The call uses a type that cannot cross between modules.
+        unsupported-type,
+        /// The provider stopped after the call started.
+        interrupted,
+    }
 }
 
 /// A contract the host does not know.
 interface notes {
-    use core.{caller, document, piece};
+    use core.{caller, document, piece, refusal};
     record note {
         id: u32,
         title: string,
         tags: list<string>,
     }
-    find: async func(caller: caller, prefix: string) -> list<note>;
-    read: async func(caller: caller, size: u64) -> stream<u8>;
-    write: async func(caller: caller, data: stream<u8>) -> u64;
-    pieces: async func(caller: caller, document: u64) -> stream<piece>;
-    watch: async func(caller: caller) -> stream<note>;
-    attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> u32;
+    /// An error type of the contract's own, with one case for the core.
+    variant find-error {
+        refused(refusal),
+        empty-prefix,
+    }
+    find: async func(caller: caller, prefix: string) -> result<list<note>, find-error>;
+    read: async func(caller: caller, size: u64) -> result<stream<u8>, refusal>;
+    write: async func(caller: caller, data: stream<u8>) -> result<u64, refusal>;
+    pieces: async func(caller: caller, document: u64) -> result<stream<piece>, refusal>;
+    watch: async func(caller: caller) -> result<stream<note>, refusal>;
+    attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
 }
 
 /// Contracts the host must refuse.
 interface broken {
-    use core.{caller};
-    no-caller: async func(prefix: string);
-    caller-last: async func(prefix: string, caller: caller);
-    not-async: func(caller: caller);
+    use core.{caller, refusal};
+    no-caller: async func(prefix: string) -> result<_, refusal>;
+    caller-last: async func(prefix: string, caller: caller) -> result<_, refusal>;
+    not-async: func(caller: caller) -> result<_, refusal>;
+    no-refusal: async func(caller: caller) -> u32;
 }
 
 world module {

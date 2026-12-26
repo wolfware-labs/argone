@@ -1,27 +1,141 @@
 //! Link contract imports by interface and function name. Only plain data crosses stores.
 
-use super::{CORE, Caller, Request, State};
+use super::{CORE, Caller, Module, Request, State};
 use futures_channel::oneshot;
 use futures_executor::block_on;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
-use wasmtime::component::types::{ComponentItem, Type};
-use wasmtime::component::{Component, Instance, Linker, Val};
+use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
+use wasmtime::component::{Component, Func, Instance, Linker, Val};
 use wasmtime::{Engine, Error, Result, Store};
 
+pub(super) type Exports = HashMap<(String, String), (Func, ComponentFunc)>;
+
+const REFUSALS: [&str; 4] = [
+    "unavailable",
+    "different-type",
+    "unsupported-type",
+    "interrupted",
+];
+
+fn refusal(ty: &ComponentFunc, reason: &str) -> Option<Val> {
+    let mut results = ty.results();
+    let Type::Result(result) = results.next()? else {
+        return None;
+    };
+    if results.next().is_some() || !REFUSALS.contains(&reason) {
+        return None;
+    }
+    let matches = |ty: &Type| matches!(ty, Type::Enum(e) if e.names().eq(REFUSALS));
+    let value = Val::Enum(reason.into());
+    let error = match result.err()? {
+        ty if matches(&ty) => value,
+        Type::Variant(variant) => {
+            let case = variant
+                .cases()
+                .find(|case| case.ty.as_ref().is_some_and(matches))?;
+            Val::Variant(case.name.into(), Some(Box::new(value)))
+        }
+        _ => return None,
+    };
+    Some(Val::Result(Err(Some(Box::new(error)))))
+}
+
+pub(super) fn check(engine: &Engine, component: &Component) -> Result<()> {
+    let ty = component.component_type();
+    let caller = ty.get_import(engine, CORE).and_then(|core| {
+        let ComponentItem::ComponentInstance(core) = core.ty else {
+            return None;
+        };
+        let ComponentItem::Resource(caller) = core.get_export(engine, "caller")?.ty else {
+            return None;
+        };
+        Some(Type::Own(caller))
+    });
+    for (interface, item) in ty.imports(engine).chain(ty.exports(engine)) {
+        if interface == CORE || interface.starts_with("wasi:") {
+            continue;
+        }
+        let ComponentItem::ComponentInstance(contract) = item.ty else {
+            continue;
+        };
+        for (name, item) in contract.exports(engine) {
+            let ComponentItem::ComponentFunc(func) = item.ty else {
+                continue;
+            };
+            if caller.is_none() || func.params().next().map(|(_, ty)| ty) != caller {
+                return Err(Error::msg(format!(
+                    "{interface}.{name} must take caller first"
+                )));
+            }
+            if !func.async_() {
+                return Err(Error::msg(format!("{interface}.{name} must be async")));
+            }
+            if refusal(&func, "unavailable").is_none() {
+                return Err(Error::msg(format!(
+                    "{interface}.{name} cannot carry a refusal"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn exports(
+    store: &mut Store<State>,
+    instance: Instance,
+    component: &Component,
+    engine: &Engine,
+) -> Result<Exports> {
+    let mut functions = HashMap::new();
+    for (interface, item) in component.component_type().exports(engine) {
+        let ComponentItem::ComponentInstance(contract) = item.ty else {
+            continue;
+        };
+        let root = instance
+            .get_export_index(&mut *store, None, interface)
+            .ok_or_else(|| Error::msg("missing interface"))?;
+        for (name, item) in contract.exports(engine) {
+            if !matches!(item.ty, ComponentItem::ComponentFunc(_)) {
+                continue;
+            }
+            let index = instance
+                .get_export_index(&mut *store, Some(&root), name)
+                .ok_or_else(|| Error::msg("missing export"))?;
+            let func = instance
+                .get_func(&mut *store, index)
+                .ok_or_else(|| Error::msg("expected a function"))?;
+            functions.insert(
+                (interface.to_owned(), name.to_owned()),
+                (func, func.ty(&*store)),
+            );
+        }
+    }
+    Ok(functions)
+}
+
+fn compatible(import: &ComponentFunc, export: &ComponentFunc) -> bool {
+    import.async_() == export.async_()
+        && import
+            .params()
+            .map(|(_, ty)| ty)
+            .eq(export.params().map(|(_, ty)| ty))
+        && import.results().eq(export.results())
+}
+
 pub(super) struct Call {
-    interface: String,
-    function: String,
+    func: Func,
     caller: Caller,
     arguments: Vec<Val>,
-    reply: oneshot::Sender<Result<Vec<Val>>>,
 }
 
 fn plain(ty: Type) -> bool {
     match ty {
-        Type::String | Type::U32 => true,
+        Type::String | Type::U32 | Type::Enum(_) => true,
         Type::List(list) => plain(list.ty()),
         Type::Record(record) => record.fields().all(|field| plain(field.ty)),
+        Type::Result(result) => result.ok().is_none_or(plain) && result.err().is_none_or(plain),
+        Type::Variant(variant) => variant.cases().all(|case| case.ty.is_none_or(plain)),
         _ => false,
     }
 }
@@ -30,7 +144,7 @@ pub(super) fn link(
     linker: &mut Linker<State>,
     engine: &Engine,
     component: &Component,
-    provider: Option<mpsc::Sender<Request>>,
+    provider: Option<&Module>,
 ) -> Result<()> {
     for (interface, item) in component.component_type().imports(engine) {
         if interface == CORE || interface.starts_with("wasi:") {
@@ -44,12 +158,13 @@ pub(super) fn link(
             if !matches!(export.ty, ComponentItem::ComponentFunc(_)) {
                 continue;
             }
-            let target = provider.clone();
-            let interface = interface.to_owned();
-            let function = name.to_owned();
+            let key = (interface.to_owned(), name.to_owned());
+            let target = provider.and_then(|module| {
+                let (func, ty) = module.exports.get(&key)?;
+                Some((module.send.clone(), *func, ty.clone()))
+            });
             imports.func_new_concurrent(name, move |cx, ty, args, results| {
                 let target = target.clone();
-                let (interface, function) = (interface.clone(), function.clone());
                 Box::pin(async move {
                     let Some((Val::Resource(handle), rest)) = args.split_first() else {
                         return Err(Error::msg("expected caller"));
@@ -61,24 +176,34 @@ pub(super) fn link(
                         let key = handle.try_into_resource::<Caller>(&mut store)?;
                         Ok(store.data_mut().handles.delete(key)?)
                     })?;
-                    if !ty.params().skip(1).all(|(_, ty)| plain(ty)) || !ty.results().all(plain) {
-                        return Err(Error::msg("unsupported contract type"));
+                    let mut refuse = |reason| {
+                        results[0] = refusal(&ty, reason)
+                            .ok_or_else(|| Error::msg("invalid refusal type"))?;
+                        Ok(())
+                    };
+                    let Some((target, func, export)) = target else {
+                        return refuse("unavailable");
+                    };
+                    if !compatible(&ty, &export) {
+                        return refuse("different-type");
                     }
-                    let target = target.ok_or_else(|| Error::msg("no provider"))?;
+                    if !ty.params().skip(1).all(|(_, ty)| plain(ty)) || !ty.results().all(plain) {
+                        return refuse("unsupported-type");
+                    }
                     caller.0.push("provider");
                     let (reply, receive) = oneshot::channel();
                     let call = Call {
-                        interface,
-                        function,
+                        func,
                         caller,
                         arguments: rest.to_vec(),
-                        reply,
                     };
-                    target
-                        .send(Request::Call(call))
-                        .map_err(|_| Error::msg("provider stopped"))?;
-                    let answer = receive.await??;
-                    results.clone_from_slice(&answer);
+                    if target.send(Request::Call(call, reply)).is_err() {
+                        return refuse("unavailable");
+                    }
+                    let Ok(answer) = receive.await else {
+                        return refuse("interrupted");
+                    };
+                    results[0] = answer;
                     Ok(())
                 })
             })?;
@@ -88,36 +213,24 @@ pub(super) fn link(
 }
 
 impl Call {
-    pub(super) fn deliver(self, store: &mut Store<State>, instance: Instance, count: &AtomicUsize) {
+    pub(super) fn deliver(self, store: &mut Store<State>, count: &AtomicUsize) -> Result<Val> {
         let Self {
-            interface,
-            function,
+            func,
             caller,
             arguments,
-            reply,
         } = self;
-        let result = block_on(store.run_concurrent(async |cx| {
-            let (func, args, mut results) = cx.with(|mut store| -> Result<_> {
-                let root = instance
-                    .get_export_index(&mut store, None, &interface)
-                    .ok_or_else(|| Error::msg("missing interface"))?;
-                let index = instance
-                    .get_export_index(&mut store, Some(&root), &function)
-                    .ok_or_else(|| Error::msg("missing export"))?;
-                let func = instance
-                    .get_func(&mut store, index)
-                    .ok_or_else(|| Error::msg("expected a function"))?;
-                let len = func.ty(&store).results().len();
+        block_on(store.run_concurrent(async |cx| {
+            let args = cx.with(|mut store| -> Result<_> {
                 let key = store.data_mut().handles.push(caller)?;
                 let mut args = vec![Val::Resource(key.try_into_resource_any(&mut store)?)];
                 args.extend(arguments);
-                Ok((func, args, vec![Val::Bool(false); len]))
+                Ok(args)
             })?;
             count.fetch_add(1, Ordering::Relaxed);
-            func.call_concurrent(cx, &args, &mut results).await?;
-            Ok(results)
-        }))
-        .and_then(|r| r);
-        let _ = reply.send(result);
+            let mut answer = Val::Bool(false);
+            func.call_concurrent(cx, &args, std::slice::from_mut(&mut answer))
+                .await?;
+            Ok(answer)
+        }))?
     }
 }

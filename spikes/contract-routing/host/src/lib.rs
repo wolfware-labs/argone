@@ -6,8 +6,9 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use futures_channel::oneshot;
 use futures_executor::block_on;
-use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType, Val};
 use wasmtime::{Config, Engine, Error, Result, Store};
 
 mod route;
@@ -25,12 +26,13 @@ struct State {
 
 enum Request {
     Scenario(String, mpsc::Sender<Result<String>>),
-    Call(route::Call),
+    Call(route::Call, oneshot::Sender<Val>),
 }
 
 struct Module {
     send: mpsc::Sender<Request>,
     calls: Arc<AtomicUsize>,
+    exports: route::Exports,
 }
 
 impl Module {
@@ -38,8 +40,9 @@ impl Module {
         engine: &Engine,
         component: &Component,
         id: &'static str,
-        provider: Option<mpsc::Sender<Request>>,
+        provider: Option<&Module>,
     ) -> Result<Self> {
+        route::check(engine, component)?;
         let mut linker = Linker::<State>::new(engine);
         let mut core = linker.instance(CORE)?;
         core.resource("caller", ResourceType::host::<Caller>(), |mut cx, rep| {
@@ -70,12 +73,13 @@ impl Module {
         };
         let mut store = Store::new(engine, state);
         let instance = block_on(linker.instantiate_async(&mut store, component))?;
+        let exports = route::exports(&mut store, instance, component, engine)?;
         let scenario = instance.get_typed_func::<(String,), (String,)>(&mut store, "scenario")?;
         let (send, receive) = mpsc::channel();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&calls);
         thread::spawn(move || {
-            for request in receive {
+            while let Ok(request) = receive.recv() {
                 match request {
                     Request::Scenario(name, reply) => {
                         let result = block_on(store.run_concurrent(async |cx| {
@@ -83,13 +87,28 @@ impl Module {
                             Ok(text)
                         }))
                         .and_then(|r| r);
+                        if result.is_err() {
+                            drop(receive);
+                            let _ = reply.send(result);
+                            break;
+                        }
                         let _ = reply.send(result);
                     }
-                    Request::Call(call) => call.deliver(&mut store, instance, &count),
+                    Request::Call(call, reply) => {
+                        let Ok(answer) = call.deliver(&mut store, &count) else {
+                            drop(receive);
+                            break;
+                        };
+                        let _ = reply.send(answer);
+                    }
                 }
             }
         });
-        Ok(Self { send, calls })
+        Ok(Self {
+            send,
+            calls,
+            exports,
+        })
     }
 
     fn scenario(&self, name: &str) -> Result<String> {
@@ -122,7 +141,7 @@ impl Core {
             Component::from_binary(&engine, &fs::read(provider)?)?
         };
         let provider = Module::start(&engine, &target, "provider", None)?;
-        let sender = Module::start(&engine, &source, "sender", Some(provider.send.clone()))?;
+        let sender = Module::start(&engine, &source, "sender", Some(&provider))?;
         Ok(Self { sender, provider })
     }
 
@@ -132,5 +151,9 @@ impl Core {
 
     pub fn calls(&self) -> usize {
         self.provider.calls.load(Ordering::Relaxed)
+    }
+
+    pub fn provider_scenario(&self, name: &str) -> Result<String> {
+        self.provider.scenario(name)
     }
 }
