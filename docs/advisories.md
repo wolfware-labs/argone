@@ -18,9 +18,10 @@ The [script](../tools/check_advisories.py) checks the root
 It skips the locks under `spikes/`. It can miss advisories published
 only in a crate's own repository.
 
-GitHub schedules the check for 05:17 UTC each day on `main`. It also
-runs on pull requests that change the workflow, script, tests or
-advisory settings.
+GitHub schedules the check for 05:17 UTC each day on `main`. The daily
+run skips the tests. The workflow runs both the check and its tests
+when you start it manually or when a pull request changes the
+workflow, script, tests or advisory settings.
 
 ## Read a failure
 
@@ -30,10 +31,11 @@ advisory settings.
    check on the new lock.
 2. If the check could not read the lock, exceptions or advisory database,
    fix the file or connection and rerun it. An empty lock also fails.
-3. Check **Test the check** separately. Unmaintained and yanked crates
-   only produce warnings in the first step. A test looks for a known
-   yanked release. If it fails, check whether the crates.io index was
-   reachable and whether that release's status changed.
+3. On pull requests and manual runs, open **Test the check** separately.
+   Unmaintained and yanked crates only produce warnings in the first
+   step. A test looks for a known yanked release. If it fails, check
+   whether the crates.io index was reachable and whether that release's
+   status changed.
 
 ## Make a temporary exception
 

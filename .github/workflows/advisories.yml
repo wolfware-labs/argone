@@ -40,5 +40,6 @@ jobs:
       - name: Check the locked crates
         run: python3 -I -B tools/check_advisories.py
       - name: Test the check
-        if: ${{ !cancelled() }}
+        # The tests rely on live data from crates.io and RustSec.
+        if: ${{ !cancelled() && github.event_name != 'schedule' }}
         run: python3 -I -B tools/test_check_advisories.py
