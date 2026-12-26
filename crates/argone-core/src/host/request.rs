@@ -159,10 +159,12 @@ impl Requests {
             .remove(&ticket.id)
             .unwrap();
         let (value, bytes) = answer;
-        let outcome = match waiting.request.grow(bytes) {
+        // Borrow the request so a panic in grow cannot free it while unwinding.
+        let grown = ticket.end.attempt(|| Ok(waiting.request.grow(bytes)));
+        let outcome = match grown.unwrap_or(Err(RequestError::Interrupted)) {
             Ok(()) => Ok((value, waiting.request)),
             Err(error) => {
-                drop(waiting.request);
+                ticket.end.discard(waiting.request);
                 ticket.end.discard(value);
                 Err(error)
             }

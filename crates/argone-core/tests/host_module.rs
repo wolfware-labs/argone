@@ -162,6 +162,49 @@ impl Drop for PanicOnDrop {
     }
 }
 
+#[derive(Clone, Copy)]
+enum KeyFault {
+    Drop,
+    Compare,
+}
+
+#[derive(Clone)]
+struct Key {
+    armed: Arc<AtomicBool>,
+    fault: KeyFault,
+}
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        if matches!(self.fault, KeyFault::Drop) && self.armed.swap(false, Ordering::Relaxed) {
+            panic!("permit cleanup failed");
+        }
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Key {}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        if matches!(self.fault, KeyFault::Compare) && self.armed.swap(false, Ordering::Relaxed) {
+            panic!("key comparison failed");
+        }
+        std::cmp::Ordering::Equal
+    }
+}
+
 fn pending_record(
     text: &str,
     panic_on_drop: bool,
@@ -218,37 +261,6 @@ fn a_fault_in_the_store_still_frees_every_caller() {
 
 #[test]
 fn a_permit_that_panics_keeps_the_report() {
-    #[derive(Clone)]
-    struct Key(Arc<AtomicBool>);
-
-    impl Drop for Key {
-        fn drop(&mut self) {
-            if self.0.swap(false, Ordering::Relaxed) {
-                panic!("permit cleanup failed");
-            }
-        }
-    }
-
-    impl PartialEq for Key {
-        fn eq(&self, _: &Self) -> bool {
-            true
-        }
-    }
-
-    impl Eq for Key {}
-
-    impl PartialOrd for Key {
-        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-
-    impl Ord for Key {
-        fn cmp(&self, _: &Self) -> std::cmp::Ordering {
-            std::cmp::Ordering::Equal
-        }
-    }
-
     for answered in [false, true] {
         let text = if answered {
             answers_first::component()
@@ -259,7 +271,11 @@ fn a_permit_that_panics_keeps_the_report() {
         let armed = Arc::new(AtomicBool::new(false));
         let faulty = Permits::new(Limits::default());
         let ordinary = Permits::new(Limits::default());
-        let first = ping_with(&module, faulty.take(Key(armed.clone()), 0).unwrap());
+        let key = Key {
+            armed: armed.clone(),
+            fault: KeyFault::Drop,
+        };
+        let first = ping_with(&module, faulty.take(key, 0).unwrap());
         let second = ping_with(&module, ordinary.take(0, 0).unwrap());
         started.recv_timeout(WAIT).unwrap();
         started.recv_timeout(WAIT).unwrap();
@@ -277,6 +293,63 @@ fn a_permit_that_panics_keeps_the_report() {
             "answered = {answered}"
         );
     }
+}
+
+fn check_key_panic(fault: KeyFault, expected: RequestError) {
+    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
+    let limits = Limits::default();
+    let ordinary = Permits::new(limits);
+    let faulty = Permits::new(limits);
+    let pending = module.request::<()>(
+        ordinary.take(0, 0).unwrap(),
+        Box::new(|_, _| Box::pin(std::future::pending())),
+    );
+    let armed = Arc::new(AtomicBool::new(false));
+    let key = Key {
+        armed: armed.clone(),
+        fault,
+    };
+    let arm = armed.clone();
+    let mut answer = module.request(
+        faulty.take(key, 0).unwrap(),
+        Box::new(move |_, _| {
+            Box::pin(async move {
+                arm.store(true, Ordering::Relaxed);
+                Ok(((), limits.bytes_per_peer + 1))
+            })
+        }),
+    );
+    let stop = stop_on_wake(module, &mut answer);
+    resume.send(()).unwrap();
+    let report = reports.recv_timeout(WAIT);
+    assert_eq!(
+        (
+            report,
+            answer.now_or_never(),
+            pending.now_or_never(),
+            available_permits(&ordinary),
+            armed.load(Ordering::Relaxed),
+            stop.0.lock().unwrap().is_none(),
+        ),
+        (
+            Ok(Ended::Failed("A host function panicked.".into())),
+            Some(Err(expected)),
+            Some(Err(RequestError::Interrupted)),
+            64,
+            false,
+            true,
+        )
+    );
+}
+
+#[test]
+fn a_key_that_panics_when_dropped_keeps_the_report() {
+    check_key_panic(KeyFault::Drop, RequestError::AnswerDropped);
+}
+
+#[test]
+fn a_key_that_panics_when_compared_keeps_the_report() {
+    check_key_panic(KeyFault::Compare, RequestError::Interrupted);
 }
 
 #[test]
