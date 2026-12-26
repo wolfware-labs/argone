@@ -1,6 +1,6 @@
 //! Check saved components through module starts and the cache on disk.
 
-use super::{CodeCache, Key, MAX_BYTES};
+use super::{CodeCache, Key, MAX_BYTES, replace};
 use crate::host::tests::support::{Files, PING, command, wait};
 use crate::host::{Host, Limits, TimedEngine, engine};
 use argone_policy::folder::{self, Contents};
@@ -47,6 +47,13 @@ impl Sample {
         self.folder.join(self.key.name())
     }
 
+    fn add_file(&self, name: &str, time: SystemTime) -> PathBuf {
+        let path = self.folder.join(name);
+        fs::write(&path, [0]).unwrap();
+        touch(&path, time);
+        path
+    }
+
     fn cache(&self) -> CodeCache {
         CodeCache::new(self.folder.clone(), |error| panic!("{error}"))
     }
@@ -68,6 +75,12 @@ impl Sample {
     fn answer(&self) -> u32 {
         wait(command(&self.open(self.cache()), &self.id)).unwrap()
     }
+}
+
+fn reporting_cache(folder: PathBuf) -> (CodeCache, mpsc::Receiver<ErrorKind>) {
+    let (send, errors) = mpsc::channel();
+    let cache = CodeCache::new(folder, move |error| send.send(error.kind()).unwrap());
+    (cache, errors)
 }
 
 fn entry(key: &Key, code: &[u8]) -> Vec<u8> {
@@ -122,9 +135,21 @@ fn damage_and_foreign_entries_are_compiled_again() {
         entry(&sample.key, b"text"),
     ] {
         fs::write(&path, bytes).unwrap();
-        assert!(sample.cache().read(engine, &sample.key).unwrap().is_none());
+        assert!(
+            sample
+                .cache()
+                .read(engine, &sample.key, MAX_BYTES)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(sample.answer(), 42);
-        assert!(sample.cache().read(engine, &sample.key).unwrap().is_some());
+        assert!(
+            sample
+                .cache()
+                .read(engine, &sample.key, MAX_BYTES)
+                .unwrap()
+                .is_some()
+        );
     }
 }
 
@@ -140,6 +165,49 @@ fn another_file_or_engine_has_its_own_entry() {
     );
     assert_ne!(name, Key::new(first.wasmtime(), &[1; 32]).name());
     assert_ne!(name, Key::new(&Engine::default(), &[0; 32]).name());
+    let version = |v| Key::for_version(first.wasmtime(), &[0; 32], v).name();
+    assert_ne!(version("1.0.0"), version("1.0.1"));
+    assert_eq!(name, version(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn the_read_limit_includes_the_digest() {
+    assert_eq!(MAX_BYTES, 536_870_912);
+    let sample = Sample::new();
+    assert_eq!(sample.answer(), 42);
+    let size = fs::metadata(sample.path()).unwrap().len();
+    let cache = sample.cache();
+    let read = |limit| cache.read(sample.engine.wasmtime(), &sample.key, limit);
+    assert!(read(size).unwrap().is_some());
+    assert_eq!(
+        read(size - 1).err().unwrap().kind(),
+        ErrorKind::FileTooLarge
+    );
+}
+
+#[test]
+fn an_oversized_entry_is_reported_and_replaced() {
+    let sample = Sample::new();
+    assert_eq!(sample.answer(), 42);
+    let path = sample.path();
+    let limit = fs::metadata(&path).unwrap().len();
+    let bytes = fs::read(&sample.files.paths[&sample.id]).unwrap();
+    let digest = Sha256::digest(&bytes).into();
+    let engine = sample.engine.wasmtime();
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(limit + 1)
+        .unwrap();
+    cache.load(engine, &digest, &bytes, limit).unwrap();
+    assert_eq!(
+        errors.recv_timeout(Duration::ZERO),
+        Ok(ErrorKind::FileTooLarge)
+    );
+    assert!(cache.read(engine, &sample.key, limit).unwrap().is_some());
 }
 
 #[test]
@@ -170,11 +238,8 @@ fn a_new_process_finds_the_entry() {
 fn a_refused_folder_is_neither_read_nor_written() {
     let sample = Sample::new();
     let relative = PathBuf::from("relative-code-cache");
-    let (send, errors) = mpsc::channel();
-    let cache = CodeCache::new(relative.clone(), move |error| {
-        send.send(error.kind()).unwrap()
-    });
-    let result = cache.read(sample.engine.wasmtime(), &sample.key);
+    let (cache, errors) = reporting_cache(relative.clone());
+    let result = cache.read(sample.engine.wasmtime(), &sample.key, MAX_BYTES);
     assert_eq!(result.err().unwrap().kind(), ErrorKind::InvalidInput);
     let host = sample.open(cache);
     for _ in 0..2 {
@@ -199,7 +264,10 @@ fn a_refused_folder_should_be_deleted() {
     let cache = CodeCache::new(root.to_owned(), |error| panic!("{error}"));
     let engine = engine().unwrap();
     let key = Key::new(engine.wasmtime(), &[0; 32]);
-    let error = cache.read(engine.wasmtime(), &key).err().unwrap();
+    let error = cache
+        .read(engine.wasmtime(), &key, MAX_BYTES)
+        .err()
+        .unwrap();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     let message = error.to_string();
     assert!(message.contains("delete it"), "{message}");
@@ -237,11 +305,8 @@ fn a_failed_renewal_still_uses_the_entry() {
     permissions.set_readonly(true);
     fs::set_permissions(&path, permissions).unwrap();
     let refused = File::options().write(true).open(&path).is_err();
-    let (send, errors) = mpsc::channel();
-    let cache = CodeCache::new(sample.folder.clone(), move |error| {
-        send.send(error.kind()).unwrap()
-    });
-    let hit = cache.read(sample.engine.wasmtime(), &sample.key);
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let hit = cache.read(sample.engine.wasmtime(), &sample.key, MAX_BYTES);
     fs::set_permissions(&path, original).unwrap();
     assert!(hit.unwrap().is_some());
     if refused {
@@ -250,6 +315,46 @@ fn a_failed_renewal_still_uses_the_entry() {
             Ok(ErrorKind::PermissionDenied)
         );
     }
+}
+
+#[test]
+fn a_failed_save_is_reported_but_the_module_starts() {
+    let sample = Sample::new();
+    let parent = &sample.folder;
+    fs::create_dir(parent).unwrap();
+    let (cache, errors) = reporting_cache(parent.join("missing"));
+    let host = sample.open(cache);
+    let original = fs::metadata(parent).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(parent, permissions).unwrap();
+    let refused = fs::create_dir(parent.join("probe")).is_err();
+    let answer = wait(command(&host, &sample.id));
+    fs::set_permissions(parent, original).unwrap();
+    assert_eq!(answer, Ok(42));
+    if refused {
+        assert_eq!(
+            errors.recv_timeout(Duration::ZERO),
+            Ok(ErrorKind::PermissionDenied)
+        );
+    }
+}
+
+#[test]
+fn a_failed_rename_removes_the_draft() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    fs::create_dir(sample.path()).unwrap();
+    let file = sample.path().join("notes");
+    fs::write(&file, b"keep").unwrap();
+    assert!(
+        sample
+            .cache()
+            .write(&sample.key, b"code", MAX_BYTES)
+            .is_err()
+    );
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
 }
 
 #[test]
@@ -264,7 +369,7 @@ fn a_leftover_draft_does_not_block_a_write() {
     assert!(
         sample
             .cache()
-            .read(sample.engine.wasmtime(), &sample.key)
+            .read(sample.engine.wasmtime(), &sample.key, MAX_BYTES)
             .unwrap()
             .is_some()
     );
@@ -272,6 +377,96 @@ fn a_leftover_draft_does_not_block_a_write() {
         assert_eq!(fs::read(path).unwrap(), b"unfinished");
     }
     assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 3);
+}
+
+#[test]
+fn a_folder_deleted_during_cleanup_stays_gone() {
+    let sample = Sample::new();
+    let cache = sample.cache();
+    cache
+        .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path))
+        .unwrap();
+    cache
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
+            fs::remove_file(path)
+        })
+        .unwrap();
+    assert!(!sample.folder.try_exists().unwrap());
+}
+
+#[test]
+fn a_missing_draft_skips_replacement() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    replace(&sample.path().with_added_extension("0.new"), &sample.path()).unwrap();
+    assert!(!sample.path().try_exists().unwrap());
+}
+
+#[test]
+fn a_save_cleans_up_other_old_entries_and_returns_the_first_error() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let now = SystemTime::now();
+    let oldest = sample.add_file(&"a".repeat(64), now - 33 * DAY);
+    let next = sample.add_file(&"b".repeat(64), now - 32 * DAY);
+    let last = sample.add_file(&"c".repeat(64), now - 31 * DAY);
+    let result = sample
+        .cache()
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
+            if path == oldest {
+                Err(ErrorKind::PermissionDenied.into())
+            } else if path == last {
+                Err(ErrorKind::Other.into())
+            } else {
+                fs::remove_file(path)
+            }
+        });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert!(oldest.is_file());
+    assert!(!next.try_exists().unwrap());
+    assert!(last.is_file());
+    assert!(sample.path().is_file());
+}
+
+#[test]
+fn an_entry_that_cannot_be_removed_still_counts_toward_the_limit() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let now = SystemTime::now();
+    let oldest = sample.add_file(&"a".repeat(64), now - 3 * DAY);
+    let next = sample.add_file(&"b".repeat(64), now - 2 * DAY);
+    let last = sample.add_file(&"c".repeat(64), now - DAY);
+    let result = sample.cache().trim(&sample.path(), 2, |path| {
+        if path == oldest {
+            Err(ErrorKind::PermissionDenied.into())
+        } else {
+            fs::remove_file(path)
+        }
+    });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert!(oldest.is_file());
+    assert!(!next.try_exists().unwrap());
+    assert!(last.is_file());
+}
+
+#[test]
+fn a_concurrent_removal_frees_space_without_an_error() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let now = SystemTime::now();
+    let oldest = sample.add_file(&"a".repeat(64), now - 2 * DAY);
+    let next = sample.add_file(&"b".repeat(64), now - DAY);
+    sample
+        .cache()
+        .trim(&sample.path(), 1, |path| {
+            if path == oldest {
+                fs::remove_file(path)?;
+            }
+            fs::remove_file(path)
+        })
+        .unwrap();
+    assert!(!oldest.try_exists().unwrap());
+    assert!(next.is_file());
 }
 
 #[test]
@@ -287,23 +482,22 @@ fn old_entries_go_first_and_other_files_stay() {
 
     folder::create(folder, Contents::Rebuilt).unwrap();
     let now = SystemTime::now();
-    let add = |name: &str, time| {
-        let path = folder.join(name);
-        fs::write(&path, [0]).unwrap();
-        touch(&path, time);
-        path
-    };
-    let old = add(&"a".repeat(64), now - 31 * DAY);
-    let draft = add(&format!("{:064x}.0.new", 1), now - 31 * DAY);
-    let recent = add(&"b".repeat(64), now - 29 * DAY);
-    let future = add(&"c".repeat(64), now + DAY);
+    let old = sample.add_file(&"a".repeat(64), now - 31 * DAY);
+    let draft = sample.add_file(&format!("{:064x}.0.new", 1), now - 31 * DAY);
+    let recent = sample.add_file(&"b".repeat(64), now - 29 * DAY);
+    let future = sample.add_file(&"c".repeat(64), now + DAY);
+    let subfolder = folder.join("d".repeat(64));
+    fs::create_dir(&subfolder).unwrap();
     let other = [
         "notes.txt".to_owned(),
         "A".repeat(64),
+        "g".repeat(64),
         "1".repeat(63),
         format!("{:064x}.old", 2),
+        format!("{:064x}..new", 3),
+        format!("{:064x}.x.new", 4),
     ]
-    .map(|name| add(&name, now - 31 * DAY));
+    .map(|name| sample.add_file(&name, now - 31 * DAY));
 
     cache.write(key, &code, MAX_BYTES).unwrap();
     assert!(!old.try_exists().unwrap());
@@ -320,8 +514,9 @@ fn old_entries_go_first_and_other_files_stay() {
     cache.write(key, &code, size).unwrap();
     assert!(!future.try_exists().unwrap());
     assert_eq!(fs::read(sample.path()).unwrap(), entry(key, &code));
+    assert!(subfolder.is_dir());
     for path in other {
-        assert_eq!(fs::read(path).unwrap(), [0]);
+        assert_eq!(fs::read(&path).unwrap(), [0], "{}", path.display());
     }
 }
 
@@ -336,7 +531,12 @@ fn windows_can_write_and_read_at_once() {
                 let cache = sample.cache();
                 for _ in 0..20 {
                     cache.write(&sample.key, &code, MAX_BYTES).unwrap();
-                    assert!(cache.read(engine, &sample.key).unwrap().is_some());
+                    assert!(
+                        cache
+                            .read(engine, &sample.key, MAX_BYTES)
+                            .unwrap()
+                            .is_some()
+                    );
                 }
             });
         }

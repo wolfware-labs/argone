@@ -20,6 +20,10 @@ struct Key([u8; 32]);
 
 impl Key {
     fn new(engine: &Engine, file: &[u8; 32]) -> Self {
+        Self::for_version(engine, file, env!("CARGO_PKG_VERSION"))
+    }
+
+    fn for_version(engine: &Engine, file: &[u8; 32], version: &str) -> Self {
         // Deserialization checks only Wasmtime's major version. This hash
         // includes the full version but misses Cranelift updates. A release
         // that takes a Cranelift fix must raise Argone's version.
@@ -27,7 +31,7 @@ impl Key {
         engine.precompile_compatibility_hash().hash(&mut settings);
         let hash = Sha256::new_with_prefix(file)
             .chain_update(settings.finish().to_le_bytes())
-            .chain_update(env!("CARGO_PKG_VERSION"))
+            .chain_update(version)
             .finalize();
         Self(hash.into())
     }
@@ -48,12 +52,12 @@ impl Key {
     }
 }
 
-type Report = Box<dyn FnOnce(io::Error) + Send>;
+type ReportFailure = Box<dyn FnOnce(io::Error) + Send>;
 
 /// Compiled WebAssembly components shared by project windows.
 pub struct CodeCache {
     folder: PathBuf,
-    report: Mutex<Option<Report>>,
+    report: Mutex<Option<ReportFailure>>,
 }
 
 impl CodeCache {
@@ -87,8 +91,18 @@ impl CodeCache {
         file: &[u8; 32],
         bytes: &[u8],
     ) -> wasmtime::Result<Component> {
+        self.load(engine, file, bytes, MAX_BYTES)
+    }
+
+    fn load(
+        &self,
+        engine: &Engine,
+        file: &[u8; 32],
+        bytes: &[u8],
+        limit: u64,
+    ) -> wasmtime::Result<Component> {
         let key = Key::new(engine, file);
-        match self.read(engine, &key) {
+        match self.read(engine, &key, limit) {
             Ok(Some(component)) => return Ok(component),
             Ok(None) => {}
             Err(error) => self.report(error),
@@ -97,14 +111,14 @@ impl CodeCache {
         let saved = component
             .serialize()
             .map_err(|error| io::Error::other(error.to_string()))
-            .and_then(|code| self.write(&key, &code, MAX_BYTES));
+            .and_then(|code| self.write(&key, &code, limit));
         if let Err(error) = saved {
             self.report(error);
         }
         Ok(component)
     }
 
-    fn read(&self, engine: &Engine, key: &Key) -> io::Result<Option<Component>> {
+    fn read(&self, engine: &Engine, key: &Key, limit: u64) -> io::Result<Option<Component>> {
         let path = self.folder.join(key.name());
         let opened = folder::check(&self.folder, Contents::Rebuilt).and_then(|_| File::open(&path));
         let file = match opened {
@@ -112,7 +126,7 @@ impl CodeCache {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let bytes = read_bytes(file, MAX_BYTES)?;
+        let bytes = read_bytes(file, limit)?;
         let Some((digest, code)) = bytes.split_at_checked(32) else {
             return Ok(None);
         };
@@ -150,59 +164,111 @@ impl CodeCache {
         if size > limit {
             return Ok(());
         }
+        // Report NotFound here too. A missing drive can prevent every save.
         folder::create(&self.folder, Contents::Rebuilt)?;
+        self.save(key, code, limit - size, |path| fs::remove_file(path))
+    }
+
+    fn save(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = self.folder.join(key.name());
-        let (draft, mut file) = create_draft(&path)?;
+        let (draft, mut file) = match create_draft(&path) {
+            Ok(draft) => draft,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let written = file
             .write_all(&key.digest(code))
             .and_then(|_| file.write_all(code));
         drop(file);
-        let result = written.and_then(|_| fs::rename(&draft, &path));
-        if let Err(error) = result {
-            if error.kind() == ErrorKind::NotFound {
-                return Ok(());
-            }
+        if let Err(error) = written.and_then(|_| replace(&draft, &path)) {
             let _ = fs::remove_file(draft);
             return Err(error);
         }
-        self.trim(&path, limit - size)
+        self.trim(&path, space, remove)
     }
 
-    fn trim(&self, keep: &Path, space: u64) -> io::Result<()> {
+    fn trim(
+        &self,
+        keep: &Path,
+        space: u64,
+        mut remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let folder = match fs::read_dir(&self.folder) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let now = SystemTime::now();
+        let mut first_error = None;
         let mut entries = Vec::new();
         let mut total = 0u128;
-        for entry in fs::read_dir(&self.folder)? {
-            let entry = entry?;
-            if !entry.file_name().to_str().is_some_and(cache_name) || entry.path() == keep {
-                continue;
-            }
-            let metadata = match entry.metadata() {
-                Ok(metadata) if metadata.is_file() => metadata,
-                Ok(_) => continue,
+        for entry in folder {
+            match entry.and_then(|entry| candidate(entry, keep)) {
+                Ok(Some(entry)) => {
+                    total += entry.size;
+                    entries.push(entry);
+                }
+                Ok(None) => continue,
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
-            };
-            let modified = metadata.modified()?;
-            let size = u128::from(metadata.len());
-            total += size;
-            entries.push((modified, entry.path(), size));
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
-        entries.sort_unstable_by_key(|&(modified, _, _)| modified);
-        for (modified, path, size) in entries {
-            if now.duration_since(modified).unwrap_or_default() <= MAX_AGE
+        entries.sort_unstable_by_key(|entry| entry.modified);
+        for entry in entries {
+            if now.duration_since(entry.modified).unwrap_or_default() <= MAX_AGE
                 && total <= u128::from(space)
             {
                 break;
             }
-            if let Err(error) = fs::remove_file(path)
+            if let Err(error) = remove(&entry.path)
                 && error.kind() != ErrorKind::NotFound
             {
-                return Err(error);
+                first_error.get_or_insert(error);
+                continue;
             }
-            total -= size;
+            total -= entry.size;
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
+    }
+}
+
+struct CacheEntry {
+    modified: SystemTime,
+    path: PathBuf,
+    size: u128,
+}
+
+fn candidate(entry: fs::DirEntry, keep: &Path) -> io::Result<Option<CacheEntry>> {
+    if !entry.file_name().to_str().is_some_and(cache_name) {
+        return Ok(None);
+    }
+    let path = entry.path();
+    if path == keep {
+        return Ok(None);
+    }
+    let metadata = entry.metadata()?;
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(CacheEntry {
+        modified: metadata.modified()?,
+        path,
+        size: u128::from(metadata.len()),
+    }))
+}
+
+fn replace(draft: &Path, path: &Path) -> io::Result<()> {
+    match fs::rename(draft, path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
