@@ -207,6 +207,32 @@ fn a_restarted_caller_has_no_old_waits() {
 }
 
 #[test]
+fn a_restart_in_a_waker_ignores_waits_from_the_old_run() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let (host, _tick) = open(&files);
+    let caller = Caller::get(&host, &a);
+    let (mut first, _one) = hold(&host, &b, caller.source());
+    let (second, _two) = hold(&host, &b, caller.source());
+    let (send, readings) = mpsc::channel();
+    let restart = host.clone();
+    table::on_wake(&mut first, move || {
+        let answer = command(&restart, &caller.id);
+        send.send((answer, restart.activity())).unwrap();
+    });
+    host.stop(&a);
+    let (answer, snapshot) = readings.try_recv().unwrap();
+    let source = snapshot.iter().find(|entry| entry.module == a).unwrap();
+    let target = snapshot.iter().find(|entry| entry.module == b).unwrap();
+    assert!(source.waiting_for.is_empty());
+    assert_eq!(target.oldest_unanswered, None);
+    assert_eq!(target.unfinished, 2);
+    assert_eq!(wait(second), Err(RequestError::Interrupted));
+    assert_eq!(wait(answer), Ok(42));
+}
+
+#[test]
 fn a_refused_handle_leaves_no_wait() {
     let mut files = Files::new();
     let a = files.add("a", PING);

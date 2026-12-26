@@ -112,6 +112,52 @@ fn a_refused_thread_leaves_the_module_free_to_start_again() {
 }
 
 #[test]
+fn the_file_limit_applies_at_open_and_again_at_launch() {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    let mut files = Files::new();
+    let id = files.add("a", PING);
+    let path = &files.paths[&id];
+    let size = fs::metadata(path).unwrap().len();
+    let limits = Limits {
+        file: size - 1,
+        ..Limits::default()
+    };
+    let (_, errors) = Host::new(
+        engine().unwrap(),
+        files.paths.clone(),
+        &BTreeSet::from([id.clone()]),
+        limits,
+        |_| Ok(()),
+        |_, _| {},
+    );
+    assert!(matches!(&errors[..], [(module, FileError::TooLarge)] if module == &id));
+    let (host, reports) = files.open(
+        engine().unwrap(),
+        Limits {
+            file: size,
+            ..limits
+        },
+        |_| Ok(()),
+    );
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    assert_eq!(wait(command(&host, &id)), Err(RequestError::Unavailable));
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok((
+            id,
+            Ended::Failed("the module file exceeds the size limit".into())
+        ))
+    );
+}
+
+#[test]
 fn a_file_that_changed_fails_its_start() {
     let mut files = Files::new();
     let id = files.add("a", PING);
@@ -877,18 +923,52 @@ fn a_refused_call_that_panics_leaves_the_host_working() {
     assert_eq!(wait(command(&host, &id)), Ok(42));
 }
 
-#[test]
-fn stopping_a_caller_wakes_its_pending_answer() {
+pub(super) fn on_wake(answer: &mut Answer<()>, action: impl FnOnce() + Send + 'static) {
     use std::task::{Context, Wake, Waker};
 
-    struct Notify(Sender<()>);
+    struct Notify<F>(Mutex<Option<F>>);
 
-    impl Wake for Notify {
+    impl<F: FnOnce() + Send> Wake for Notify<F> {
         fn wake(self: Arc<Self>) {
-            self.0.send(()).unwrap();
+            let action = self.0.lock().unwrap().take();
+            if let Some(action) = action {
+                action();
+            }
         }
     }
 
+    let waker = Waker::from(Arc::new(Notify(Mutex::new(Some(action)))));
+    assert!(
+        answer
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+}
+
+#[test]
+fn a_panicking_waker_cannot_change_the_report_after_stop() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", PING);
+    let (host, reports) = open(&files);
+    let caller = Caller::get(&host, &a);
+    let (started, running) = mpsc::channel();
+    let mut answer = host.request(&b, caller.source(), 0, hold(started));
+    let _held = running.recv_timeout(WAIT).unwrap();
+    let (notify, wakes) = mpsc::channel();
+    on_wake(&mut answer, move || {
+        notify.send(()).unwrap();
+        panic!("failed to wake the caller");
+    });
+    host.stop(&a);
+    assert_eq!(wakes.try_recv(), Ok(()));
+    assert_eq!(reports.recv_timeout(WAIT), Ok((a, Ended::Stopped)));
+    assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+}
+
+#[test]
+fn stopping_a_caller_wakes_its_pending_answer() {
     let mut files = Files::new();
     let a = files.add("a", PING);
     let b = files.add("b", PING);
@@ -898,13 +978,7 @@ fn stopping_a_caller_wakes_its_pending_answer() {
     let mut answer = host.request(&b, caller.source(), 0, hold(started));
     let release = running.recv_timeout(WAIT).unwrap();
     let (notify, wakes) = mpsc::channel();
-    let waker = Waker::from(Arc::new(Notify(notify)));
-    assert!(
-        answer
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    on_wake(&mut answer, move || notify.send(()).unwrap());
     host.stop(&a);
     assert_eq!(wakes.try_recv(), Ok(()));
     assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));

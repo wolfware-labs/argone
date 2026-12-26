@@ -454,6 +454,7 @@ impl Host {
         answer: Answer<T>,
     ) -> Answer<T> {
         let mut table = self.0.table.lock().unwrap();
+        // The caller can end after we reserve the request but before we list its answer.
         let Some(run) = table.run_mut(caller, load) else {
             drop(table);
             return Box::pin(async { Err(RequestError::Interrupted) });

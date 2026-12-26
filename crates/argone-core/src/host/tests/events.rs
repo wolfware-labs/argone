@@ -315,6 +315,23 @@ fn an_event_skips_a_receiver_at_its_limit() {
 }
 
 #[test]
+fn a_restarted_subscriber_has_no_missed_events() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let (host, reports) = files.open(engine().unwrap(), per_publisher(1), |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let held = receive(&send(&host, &caller, "changed", 1));
+    skipped(&send(&host, &caller, "changed", 1));
+    host.stop(&b);
+    drop(held);
+    assert_eq!(reports.recv_timeout(WAIT), Ok((b.clone(), Ended::Stopped)));
+    assert_eq!(host.inbox_usage(&b).0, 0);
+    assert_eq!(wait(command(&host, &b)), Ok(42));
+    assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
 fn a_queued_event_reports_a_later_event_that_was_skipped() {
     let (_files, host, caller, b) = start(per_publisher(1));
     let (started, running) = mpsc::channel();
