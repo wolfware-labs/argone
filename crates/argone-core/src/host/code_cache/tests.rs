@@ -1,6 +1,6 @@
 //! Check saved components through module starts and the cache on disk.
 
-use super::{CodeCache, Key, MAX_BYTES, replace};
+use super::{CodeCache, Key, MAX_BYTES, record_scan_error, replace};
 use crate::host::tests::support::{Files, PING, command, wait, within};
 use crate::host::{Host, Limits, TimedEngine, engine};
 use argone_policy::folder::{self, Contents};
@@ -425,6 +425,19 @@ fn trim_reports_a_file_in_place_of_the_folder() {
         .cache()
         .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path));
     assert!(result.is_err());
+}
+
+#[test]
+fn a_scan_keeps_the_first_error_except_for_missing_entries() {
+    let mut first = None;
+    record_scan_error(&mut first, ErrorKind::NotFound.into());
+    assert!(first.is_none());
+
+    record_scan_error(&mut first, ErrorKind::PermissionDenied.into());
+    assert_eq!(first.as_ref().unwrap().kind(), ErrorKind::PermissionDenied);
+
+    record_scan_error(&mut first, ErrorKind::Other.into());
+    assert_eq!(first.unwrap().kind(), ErrorKind::PermissionDenied);
 }
 
 #[test]

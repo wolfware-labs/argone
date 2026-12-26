@@ -215,10 +215,7 @@ impl CodeCache {
                     entries.push(entry);
                 }
                 Ok(None) => continue,
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                }
+                Err(error) => record_scan_error(&mut first_error, error),
             }
         }
         entries.sort_unstable_by_key(|entry| entry.modified);
@@ -238,6 +235,13 @@ impl CodeCache {
         }
         first_error.map_or(Ok(()), Err)
     }
+}
+
+fn record_scan_error(first_error: &mut Option<io::Error>, error: io::Error) {
+    if error.kind() == ErrorKind::NotFound {
+        return;
+    }
+    first_error.get_or_insert(error);
 }
 
 struct CacheEntry {
