@@ -12,6 +12,9 @@ If your change touches a package with platform-specific Rust code, see
 [Mutation testing on Linux, macOS and Windows](docs/mutation-testing.md)
 to run the check locally and read a failure.
 
+Run the [daily advisory check](docs/advisories.md) locally to see which
+locked crates a new advisory affects.
+
 ## Contributor License Agreement
 
 Every contributor signs the [Contributor License Agreement](CLA.md) once. You keep the copyright to your contribution.

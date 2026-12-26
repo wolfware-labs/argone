@@ -1,0 +1,4 @@
+# [[exception]]
+# id = "RUSTSEC-2021-0003"
+# reason = "Why the fix must wait and why the risk is acceptable until then."
+# until = 2027-01-31
