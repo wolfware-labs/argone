@@ -96,7 +96,8 @@ fn refusal(folder: &Path, reason: Exposure, contents: Contents) -> Error {
         Exposure::Volume => {
             let advice = match contents {
                 Contents::Yours => {
-                    "turn ownership on for the disk or keep the folder on another one"
+                    "move the folder away, turn ownership on for the disk or choose another one, \
+                     let Argone create a new folder and copy back only files you have checked"
                 }
                 Contents::Rebuilt => {
                     "delete the folder first, then turn ownership on for the disk \
@@ -153,7 +154,8 @@ mod tests {
         for (contents, advice) in [
             (
                 Contents::Yours,
-                "turn ownership on for the disk or keep the folder on another one",
+                "move the folder away, turn ownership on for the disk or choose another one, \
+                 let Argone create a new folder and copy back only files you have checked",
             ),
             (
                 Contents::Rebuilt,
