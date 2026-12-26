@@ -207,6 +207,25 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `module_file.again.3mib` | Reread that file and compare its digest before compilation. |
 | `module_file.refused` | Check and format six errors for a missing file, excess size, damaged signature, missing manifest, wrong ID and unsupported interface. |
 
+## Project paths
+
+```sh
+cargo bench --locked -p argone-policy --bench path --profile release
+```
+
+The [benchmark](../crates/argone-policy/benches/path.rs) checks each
+result before timing it. The portability rows use [project paths](paths.md)
+that have already been parsed.
+
+| Row | One operation |
+|---|---|
+| `path.parse` | Parse `crates/argone-policy/src/path.rs`. |
+| `path.parse.longest` | Parse 4,096 bytes in 2,048 parts. |
+| `path.parse.refused` | Refuse a 4,096-byte path whose last part is `..`. |
+| `path.portable` | Check all four names in the first path. |
+| `path.portable.longest` | Check all 2,048 names in the longest path. |
+| `path.portable.device` | Find the device name in the last part, `com1.rs`. |
+
 ## Caller chains
 
 ```sh
