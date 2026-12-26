@@ -142,13 +142,12 @@ impl<K> Account<K> {
         let next = self.total.bytes + bytes;
         let extra = self.above_part(next) - self.above_part(self.total.bytes);
         // Only the count is shared. Each account's lock protects its own total.
-        if extra > 0
-            && self
-                .shared
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
-                    free.checked_sub(extra)
-                })
-                .is_err()
+        if self
+            .shared
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
+                free.checked_sub(extra)
+            })
+            .is_err()
         {
             return false;
         }
@@ -159,9 +158,7 @@ impl<K> Account<K> {
     fn release(&mut self, bytes: usize) {
         let next = self.total.bytes - bytes;
         let returned = self.above_part(self.total.bytes) - self.above_part(next);
-        if returned > 0 {
-            self.shared.fetch_add(returned, Ordering::Relaxed);
-        }
+        self.shared.fetch_add(returned, Ordering::Relaxed);
         self.total.bytes = next;
     }
 }
