@@ -245,6 +245,9 @@ be measured against a real module.
 | Caller chains | 1,024 |
 | Data copied on a host call | 64 MiB |
 
+The 256 MiB apply to each module. There is no total for all of them, so 100 modules can reach 25 GiB. The totals for
+requests, answers and events limit only what the core holds for modules.
+
 The copy limit is twice one receiver's share. Up to that limit, the
 host refuses a request that does not fit or drops an answer that does
 not fit. Copying more stops the module. A list also costs its elements'
