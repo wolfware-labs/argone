@@ -1,9 +1,7 @@
 //! Read and write the top-level `argone:manifest` section of a component.
 //!
-//! A host calls [`TrustedKeys::signer`](crate::signer::TrustedKeys::signer)
-//! on the file, then passes the same bytes and signer to [`identify`]. Check
-//! the resulting ID against the expected one before compiling those same
-//! bytes. Tools that only inspect declarations can call [`read`] alone.
+//! Use [`ModuleFile`](crate::module_file::ModuleFile) to check a module before
+//! running it. Tools that only inspect declarations can call [`read`] alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -49,6 +47,20 @@ pub struct Manifest {
     pub menu: Vec<CommandRef>,
     /// Toolbar commands in the order the module requests.
     pub toolbar: Vec<CommandRef>,
+}
+
+/// The interface this host implements.
+pub const INTERFACE: Version = Version {
+    major: 0,
+    minor: 1,
+    patch: 0,
+};
+
+impl Manifest {
+    /// A patch release keeps the same interface.
+    pub fn is_supported(&self) -> bool {
+        self.interface.major == INTERFACE.major && self.interface.minor == INTERFACE.minor
+    }
 }
 
 /// A command or tool window and the label the core displays for it.
