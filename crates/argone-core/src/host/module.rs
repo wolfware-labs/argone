@@ -94,7 +94,7 @@ impl Mailbox {
         let watch = self.watch;
         let missed = match &caller {
             Caller::Event(mark) => Some(mark.clone()),
-            _ => None,
+            Caller::Core | Caller::Module(..) => None,
         };
         let (ticket, answer) = requests.wait(
             request,

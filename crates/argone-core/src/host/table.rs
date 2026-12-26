@@ -37,7 +37,7 @@ pub enum Source<'a> {
     },
 }
 
-struct Delivery {
+struct Reserved {
     mailbox: Mailbox,
     request: Arc<Request>,
     chain: Chain,
@@ -485,7 +485,7 @@ impl Host {
         receiver: &ModuleId,
         source: Source<'_>,
         bytes: usize,
-    ) -> Result<Delivery, Refusal> {
+    ) -> Result<Reserved, Refusal> {
         let (payer, cause, chain) = match source {
             Source::User => (&self.0.core, Cause::User, None),
             Source::Core => (&self.0.core, Cause::Background, None),
@@ -509,7 +509,7 @@ impl Host {
         cause: Cause,
         chain: Option<&Chain>,
         permit: Permit,
-    ) -> Result<Delivery, Refusal> {
+    ) -> Result<Reserved, Refusal> {
         self.start(table, id, cause)?;
         let entry = &table.entries[id];
         let (mailbox, request) = entry.run.as_ref().unwrap().module.reserve(permit)?;
@@ -518,7 +518,7 @@ impl Host {
             Some(chain) => chain.pass_to(receiver),
             None => Chain::begin(receiver),
         };
-        Ok(Delivery {
+        Ok(Reserved {
             mailbox,
             request,
             chain,

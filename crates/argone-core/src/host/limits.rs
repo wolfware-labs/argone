@@ -29,13 +29,13 @@ pub struct Limits {
 /// What one account can hold, across all its peers and with each peer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Allowance {
-    /// Maximum number of outstanding requests.
+    /// Maximum number of outstanding requests or events.
     pub requests: usize,
-    /// Maximum outstanding requests with one peer.
+    /// Maximum outstanding requests or events with one peer.
     pub requests_per_peer: usize,
-    /// Total bytes for requests and answers.
+    /// Total bytes for requests or events. Request bytes include answers.
     pub bytes: usize,
-    /// Bytes for requests and answers with one peer.
+    /// Bytes for requests or events with one peer. Request bytes include answers.
     pub bytes_per_peer: usize,
 }
 
