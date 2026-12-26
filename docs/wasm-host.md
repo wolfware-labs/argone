@@ -51,6 +51,12 @@ running. If it never drops them, it stays full until it is stopped.
 One silent receiver can use its share. Four can use the entire
 allowance. Other callers have their own limits.
 
+There is no byte limit across callers yet. The memory the core holds
+for requests and unread answers can grow with the number of calling
+modules. By default, each caller's account covers up to 128 MiB in
+reported request and answer sizes. The core will limit the total
+when it takes over module loading.
+
 A receiver accepts up to 512 unfinished requests from all callers
 together, including queued requests. Eight callers at 64 requests
 each can fill it. A module that uses more than eight handles per
