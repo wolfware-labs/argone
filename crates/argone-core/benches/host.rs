@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::io;
 use std::sync::{Arc, mpsc};
-use support::{ASYNC, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait};
+use support::{
+    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
+};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -57,6 +59,7 @@ fn main() -> io::Result<()> {
 
     open(&engine)?;
     shared(&engine)?;
+    callers(&engine)?;
     between(&engine)?;
     text()?;
     memory()?;
@@ -98,6 +101,32 @@ fn shared(engine: &TimedEngine) -> io::Result<()> {
     let call = || block_on(black_box(&host).request(&id, 17, ping_call())).unwrap();
     assert_eq!(call(), 42);
     bench::measure("host.request.shared", 10_000, call)?;
+    stop((host, id, reports));
+    Ok(())
+}
+
+fn callers(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("callers", CALLERS);
+    let open = |callers| {
+        let limits = Limits {
+            callers,
+            ..Limits::default()
+        };
+        files.open(engine.clone(), limits, |linker| {
+            host::link_callers(&mut linker.instance("argone:test/core")?)
+        })
+    };
+    let (host, reports) = open(1);
+    let begin = || block_on(command(black_box(&host), &id)).unwrap();
+    assert_eq!(begin(), 42);
+    bench::measure("host.caller.begin", 1000, begin)?;
+    stop((host, id.clone(), reports));
+
+    let (host, reports) = open(0);
+    let refuse = || block_on(command(black_box(&host), &id)).unwrap_err();
+    assert_eq!(refuse(), RequestError::Busy);
+    bench::measure("host.caller.full", 1000, refuse)?;
     stop((host, id, reports));
     Ok(())
 }
@@ -152,7 +181,7 @@ fn failing_payload((host, id, reports): Running) {
     let answer = host.request::<()>(
         &id,
         0,
-        Box::new(move |_, _| resume_unwind(Box::new(Payload(flag)))),
+        without_caller(Box::new(move |_, _| resume_unwind(Box::new(Payload(flag))))),
     );
     assert_eq!(
         reports.recv_timeout(WAIT),
@@ -201,7 +230,7 @@ fn text() -> io::Result<()> {
         block_on(guest.request(
             &id,
             value.len(),
-            Box::new(move |cx, instance| {
+            without_caller(Box::new(move |cx, instance| {
                 Box::pin(async move {
                     let echo = cx.with(|ctx| {
                         instance.get_typed_func::<(Arc<str>,), (String,)>(ctx, "echo")
@@ -210,7 +239,7 @@ fn text() -> io::Result<()> {
                     let size = answer.len();
                     Ok((answer, size))
                 })
-            }),
+            })),
         ))
         .unwrap()
     };

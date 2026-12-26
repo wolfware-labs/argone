@@ -4,6 +4,7 @@ use super::Host;
 use super::table::Origin;
 use argone_policy::module::Identity;
 use argone_policy::registry::LoadId;
+use wasmtime::component::ResourceTable;
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
 /// Limits for each module and for the workbench. Sizes are in bytes.
@@ -18,6 +19,8 @@ pub struct Limits {
     pub ticks: u64,
     /// Maximum number of component handles in the store.
     pub handles: usize,
+    /// Maximum caller chains held by one module.
+    pub callers: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
     pub unfinished: usize,
     /// Requests and answers for each caller, including the core.
@@ -46,6 +49,7 @@ impl Default for Limits {
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,
             requests: Allowance {
@@ -62,6 +66,7 @@ impl Default for Limits {
 pub struct State {
     budget: MemoryBudget,
     origin: Origin,
+    pub(super) callers: ResourceTable,
 }
 
 impl State {
@@ -84,7 +89,10 @@ impl State {
 impl Limits {
     /// Create a store that checks its deadline at the next epoch.
     pub(crate) fn store(self, engine: &Engine, origin: Origin) -> Store<State> {
+        let mut callers = ResourceTable::new();
+        callers.set_max_capacity(self.callers);
         let state = State {
+            callers,
             origin,
             budget: MemoryBudget {
                 remaining: self.memory,

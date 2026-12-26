@@ -21,14 +21,18 @@ fn a_command_runs_in_its_module() {
     let (host, _) = open(&files);
     assert_eq!(wait(command(&host, &a)), Ok(42));
     assert_eq!(wait(command(&host, &b)), Ok(43));
-    let (identity, load) = wait(host.request(
+    let (identity, load, chain) = wait(host.request(
         &b,
         0,
-        Box::new(|cx, _| {
+        Box::new(|cx, _, caller| {
             Box::pin(async move {
                 let origin = cx.with(|mut cx| {
                     let state = cx.data_mut();
-                    (state.identity().clone(), state.load())
+                    (
+                        state.identity().clone(),
+                        state.load(),
+                        state.take_caller(caller).unwrap(),
+                    )
                 });
                 Ok((origin, 0))
             })
@@ -36,6 +40,7 @@ fn a_command_runs_in_its_module() {
     ))
     .unwrap();
     assert_eq!(identity.id(), &b);
+    assert_eq!(chain.modules(), std::slice::from_ref(&identity));
     assert_eq!(host.running()[&b], (load, true));
 }
 

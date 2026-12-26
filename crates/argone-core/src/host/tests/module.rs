@@ -2,6 +2,7 @@
 
 use super::answers_first;
 use super::loop_wait::LOOP_WAIT;
+use super::support::simple_request;
 use super::support::{
     self, ASYNC, PING, WAIT, module, ping, ping_with, start_module, test_permits, wait,
 };
@@ -127,7 +128,8 @@ fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
             |_| Ok(()),
         );
         let permit = test_permits(Limits::default()).take(0, 0).unwrap();
-        let answer = module.request(
+        let answer = simple_request(
+            &module,
             permit,
             Box::new(|_, _| Box::pin(async { Err(wasmtime::Error::msg("call failed")) })),
         );
@@ -305,7 +307,8 @@ fn check_key_panic(fault: KeyFault, expected: RequestError) {
     let ordinary = test_permits(limits);
     let budget = Budget::new(8, 2);
     let faulty = Permits::new(limits.requests, &budget);
-    let pending = module.request::<()>(
+    let pending = simple_request::<()>(
+        &module,
         ordinary.take(0, 0).unwrap(),
         Box::new(|_, _| Box::pin(std::future::pending())),
     );
@@ -315,7 +318,8 @@ fn check_key_panic(fault: KeyFault, expected: RequestError) {
         fault,
     };
     let arm = armed.clone();
-    let mut answer = module.request(
+    let mut answer = simple_request(
+        &module,
         faulty.take(key, 3).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
@@ -386,7 +390,8 @@ fn a_faulty_call_does_not_keep_what_the_others_hold() {
         let held = (index != 1).then(|| other.take(0, 0).unwrap());
         let guard = if index == 1 { Some(PanicOnDrop) } else { None };
         let send = send.clone();
-        module.request::<()>(
+        simple_request::<()>(
+            &module,
             account.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -418,7 +423,8 @@ fn a_waker_that_panics_on_an_answer_frees_the_others() {
         [(); 3].map(|()| futures_channel::oneshot::channel());
     let mut answers = [a, b, c].map(|release| {
         let send = send.clone();
-        module.request(
+        simple_request(
+            &module,
             account.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -529,7 +535,8 @@ fn a_request_is_released_before_its_caller_is_told() {
         );
         let (send, started) = mpsc::channel();
         // Start no WebAssembly task. It would keep the permit until it ended.
-        let mut answer = module.request(
+        let mut answer = simple_request(
+            &module,
             permits.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -579,7 +586,8 @@ fn a_failed_call_is_reported_before_its_future_is_dropped() {
         let module = Arc::new(module);
         let last = owns_module.then(|| module.clone());
         let guard = if owns_module { None } else { Some(PanicOnDrop) };
-        let answer = module.request::<()>(
+        let answer = simple_request::<()>(
+            &module,
             test_permits(Limits::default()).take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 // An async block would drop its values inside the poll,
@@ -607,7 +615,8 @@ fn a_failed_call_is_reported_before_its_future_is_dropped() {
 fn a_refused_answer_that_panics_is_still_reported() {
     let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
     let limits = Limits::default();
-    let mut answer = module.request(
+    let mut answer = simple_request(
+        &module,
         test_permits(limits).take(0, 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move { Ok((PanicOnDrop, limits.requests.bytes_per_peer + 1)) })
@@ -652,7 +661,8 @@ fn a_faulty_error_is_still_reported() {
     }
 
     let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
-    let mut answer = module.request::<()>(
+    let mut answer = simple_request::<()>(
+        &module,
         test_permits(Limits::default()).take(0, 0).unwrap(),
         Box::new(|_, _| Box::pin(async { Err(wasmtime::Error::new(FaultyError::Display)) })),
     );
@@ -690,7 +700,8 @@ fn a_failed_call_ends_the_run_at_once() {
     let first_started = started.clone();
     let (fail, ready) = futures_channel::oneshot::channel();
     let (wake, woken) = futures_channel::oneshot::channel();
-    let first = module.request::<()>(
+    let first = simple_request::<()>(
+        &module,
         permits.take(0, 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
@@ -701,7 +712,8 @@ fn a_failed_call_ends_the_run_at_once() {
             })
         }),
     );
-    let second = module.request(
+    let second = simple_request(
+        &module,
         permits.take(0, 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
@@ -762,7 +774,8 @@ fn a_panic_in_any_cleanup_step_is_still_reported() {
 
     let (running, reports) = module(IMPORT, link_with_guard);
     let (send, started) = mpsc::channel();
-    let answer = running.request::<()>(
+    let answer = simple_request::<()>(
+        &running,
         test_permits(Limits::default()).take(0, 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
@@ -818,11 +831,11 @@ fn a_refused_call_that_panics_leaves_the_receiver_running() {
     });
     let permit = permits.take(0, 0).unwrap();
     let guard = PanicOnDrop;
-    let call: crate::host::Call<()> = Box::new(move |_, _| {
+    let call: support::PlainCall<()> = Box::new(move |_, _| {
         let _guard = guard;
         Box::pin(async { Ok(((), 0)) })
     });
-    let second = catch_unwind(AssertUnwindSafe(|| module.request(permit, call)))
+    let second = catch_unwind(AssertUnwindSafe(|| simple_request(&module, permit, call)))
         .map(FutureExt::now_or_never);
 
     resume.send(()).unwrap();
@@ -833,6 +846,29 @@ fn a_refused_call_that_panics_leaves_the_receiver_running() {
     assert!(
         second.is_err() && first == Ok(42) && report == Ok(Ended::Stopped) && permit_back,
         "{second:?}, {first:?}, {report:?}, {permit_back:?}"
+    );
+}
+
+#[test]
+fn a_cleanup_panic_after_caller_table_refusal_ends_the_module() {
+    let limits = Limits {
+        callers: 0,
+        ..Limits::default()
+    };
+    let (module, reports) = start_module(&engine().unwrap(), limits, load_ping, |_| Ok(()));
+    let guard = PanicOnDrop;
+    let answer = simple_request(
+        &module,
+        test_permits(limits).take(0, 0).unwrap(),
+        Box::new(move |_, _| {
+            let _guard = guard;
+            Box::pin(async { Ok(((), 0)) })
+        }),
+    );
+    assert_eq!(wait(answer), Err(RequestError::Busy));
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok(Ended::Failed("A host function panicked.".into()))
     );
 }
 
@@ -856,7 +892,8 @@ fn a_late_request_that_panics_when_dropped_is_unavailable() {
         ..Limits::default()
     });
     let guard = PanicOnDrop;
-    let answer = module.request(
+    let answer = simple_request(
+        &module,
         permits.take(0, 0).unwrap(),
         Box::new(move |_, _| {
             let _guard = guard;
@@ -917,7 +954,8 @@ fn cleanup(case: Cleanup) -> AfterCleanup {
         } else {
             None
         };
-        answers.push(module.request::<()>(
+        answers.push(simple_request::<()>(
+            &module,
             permits.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -970,7 +1008,8 @@ fn a_waker_that_panics_leaves_the_others_their_results() {
     let (send, started) = mpsc::channel();
     let mut answers = [(); 3].map(|()| {
         let send = send.clone();
-        module.request::<()>(
+        simple_request::<()>(
+            &module,
             permits.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -1053,7 +1092,8 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
     }
     let results = [Fault::Call, Fault::Poll, Fault::Drop].map(|fault| {
         let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
-        let mut answer = module.request(
+        let mut answer = simple_request(
+            &module,
             test_permits(Limits::default()).take(0, 0).unwrap(),
             Box::new(move |_, _| match fault {
                 Fault::Call => panic!("call failed"),

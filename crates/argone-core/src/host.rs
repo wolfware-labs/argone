@@ -3,6 +3,7 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("The WASM host needs panic = \"unwind\" to contain failures in host code.");
 
+mod caller;
 mod end;
 mod engine;
 mod limits;
@@ -13,6 +14,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+pub use caller::link_callers;
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
 pub use limits::{Allowance, Limits, State};

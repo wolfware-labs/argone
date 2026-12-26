@@ -3,9 +3,11 @@
 mod host;
 pub use host::*;
 
+use crate::host::table::Origin;
 use crate::host::{
-    Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, engine, start,
+    Answer, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, engine, start,
 };
+use argone_policy::chain::Chain;
 use std::sync::mpsc::{self, Receiver};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
@@ -33,7 +35,7 @@ pub fn start_module(
     let module = start(
         engine,
         limits,
-        crate::host::table::Origin::isolated(),
+        Origin::isolated(),
         load,
         link,
         || {},
@@ -50,6 +52,15 @@ pub fn test_permits<K: Ord + Clone + Send + 'static>(limits: Limits) -> Permits<
     Permits::new(limits.requests, &budget)
 }
 
+pub fn simple_request<T: Send + 'static>(
+    module: &Module,
+    permit: Permit,
+    call: PlainCall<T>,
+) -> Answer<T> {
+    let chain = Chain::begin(&Origin::isolated().identity);
+    module.request(permit, chain, without_caller(call))
+}
+
 pub fn ping(module: &Module) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
     ping_with(module, test_permits(Limits::default()).take(0, 0).unwrap())
 }
@@ -58,5 +69,9 @@ pub fn ping_with(
     module: &Module,
     permit: Permit,
 ) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
-    module.request(permit, ping_call())
+    module.request(
+        permit,
+        Chain::begin(&Origin::isolated().identity),
+        ping_call(),
+    )
 }

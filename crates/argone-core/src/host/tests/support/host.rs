@@ -4,6 +4,7 @@ use crate::host::{Answer, Call, Ended, Host, Limits, State, TimedEngine};
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
+use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
-use wasmtime::component::Linker;
+use wasmtime::component::{Accessor, Instance, Linker};
 
 pub const WAIT: Duration = Duration::from_secs(60);
 
@@ -91,14 +92,27 @@ pub fn command(host: &Host, id: &ModuleId) -> Answer<u32> {
     host.request(id, 0, ping_call())
 }
 
+pub type PlainCall<T> = Box<
+    dyn for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, wasmtime::Result<(T, usize)>>
+        + Send,
+>;
+
+pub fn without_caller<T: 'static>(call: PlainCall<T>) -> Call<T> {
+    Box::new(move |cx, instance, caller| {
+        cx.with(|mut ctx| ctx.data_mut().take_caller(caller))
+            .unwrap();
+        call(cx, instance)
+    })
+}
+
 pub fn ping_call() -> Call<u32> {
-    Box::new(|accessor, instance| {
+    without_caller(Box::new(|accessor, instance| {
         Box::pin(async move {
             let ping = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, "ping"))?;
             let (result,) = ping.call_concurrent(accessor, ()).await?;
             Ok((result, 4))
         })
-    })
+    }))
 }
 
 pub const PING: &str = r#"(component
@@ -165,3 +179,36 @@ pub const LOOP: &str = r#"(component
     (core instance $i (instantiate $m
         (with "" (instance (export "started" (func $started))))))
     (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+pub const CALLERS: &str = r#"(component
+    (type $core (instance
+        (export "caller" (type (sub resource)))
+        (type $owned (own 0))
+        (export "begin" (func (result $owned)))))
+    (import "argone:test/core" (instance $core (type $core)))
+    (alias export $core "caller" (type $caller))
+    (alias export $core "begin" (func $begin))
+    (core func $begin (canon lower (func $begin)))
+    (core func $drop (canon resource.drop $caller))
+    (core module $m
+        (import "" "begin" (func $begin (result i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (func (export "start") (result i32) call $begin)
+        (func (export "ping") (result i32) call $begin call $drop i32.const 42)
+        (func (export "release") (param i32) local.get 0 call $drop)
+        (func (export "number") (param i32) (result i32) local.get 0)
+        (func (export "fill") (param $count i32)
+            (loop $again
+                (drop (call $begin))
+                (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "begin" (func $begin))
+        (export "drop" (func $drop))))))
+    (func (export "start") (result (own $caller)) (canon lift (core func $i "start")))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping")))
+    (func (export "keep") (param "handle" (own $caller)) (result u32)
+        (canon lift (core func $i "number")))
+    (func (export "take") (param "number" u32) (result (own $caller))
+        (canon lift (core func $i "number")))
+    (func (export "release") (param "number" u32) (canon lift (core func $i "release")))
+    (func (export "fill") (param "count" u32) (canon lift (core func $i "fill"))))"#;

@@ -56,6 +56,14 @@ pub(super) struct Ticket<T> {
     end: Arc<End>,
 }
 
+impl<T> Ticket<T> {
+    fn send(self, outcome: Outcome<T>) {
+        let send = self.slot.lock().unwrap().take().unwrap();
+        // A waker that panics ends the module. Closing the list tells the other callers.
+        let _ = send.send(outcome);
+    }
+}
+
 impl<T> Drop for Ticket<T> {
     fn drop(&mut self) {
         if self.slot.lock().unwrap().is_some() {
@@ -150,14 +158,18 @@ impl Requests {
         .await
     }
 
+    fn remove(&self, id: u64) -> Waiting {
+        self.groups.lock().unwrap().waiting.remove(&id).unwrap()
+    }
+
+    pub fn refuse<T>(&self, ticket: Ticket<T>, error: RequestError) {
+        let waiting = self.remove(ticket.id);
+        ticket.end.discard(waiting.request);
+        ticket.send(Err(error));
+    }
+
     pub fn answer<T>(&self, ticket: Ticket<T>, answer: (T, usize)) {
-        let waiting = self
-            .groups
-            .lock()
-            .unwrap()
-            .waiting
-            .remove(&ticket.id)
-            .unwrap();
+        let waiting = self.remove(ticket.id);
         let (value, bytes) = answer;
         // Borrow the request so a panic in grow cannot free it while unwinding.
         let grown = ticket.end.attempt(|| Ok(waiting.request.grow(bytes)));
@@ -169,9 +181,7 @@ impl Requests {
                 Err(error)
             }
         };
-        let send = ticket.slot.lock().unwrap().take().unwrap();
-        // A waker that panics ends the module. Closing the list tells the other callers.
-        let _ = send.send(outcome);
+        ticket.send(outcome);
     }
 
     /// Tell everyone who still waits. Nobody can be listed after this.

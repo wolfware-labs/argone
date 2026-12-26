@@ -5,6 +5,7 @@ use super::engine::Watch;
 use super::request::Requests;
 use super::table::Origin;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
+use argone_policy::chain::Chain;
 use futures_channel::mpsc;
 use futures_executor::{block_on, block_on_stream};
 use futures_util::StreamExt;
@@ -15,19 +16,25 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::thread;
 use wasmtime::Result;
-use wasmtime::component::{Accessor, Component, Instance, Linker};
+use wasmtime::component::{Accessor, Component, Instance, Linker, Resource};
 
 /// A pending reply. Dropping it ends the wait but does not cancel the work.
 pub type Answer<T> = BoxFuture<'static, Result<T, RequestError>>;
 
 /// Work on the receiver that returns an answer and its size in bytes.
+/// Pass the owned caller handle to the guest or release it with [`State::take_caller`].
 /// Work started through a separate `accessor.spawn` does not count toward this request.
 /// An `Err`, including a missing export, stops the receiver for every caller.
 /// If the call itself drops the module's last handle before it fails,
 /// the module reports [`Ended::Stopped`].
 /// Return expected errors inside the answer.
 pub type Call<T> = Box<
-    dyn for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, Result<(T, usize)>> + Send,
+    dyn for<'a> FnOnce(
+            &'a Accessor<State>,
+            Instance,
+            Resource<Chain>,
+        ) -> BoxFuture<'a, Result<(T, usize)>>
+        + Send,
 >;
 
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
@@ -44,8 +51,13 @@ impl Module {
     /// The call returns its answer and the number of bytes in that answer.
     /// An `Err` from the call, including a missing export, stops the receiver
     /// for every caller. Return expected errors inside the answer.
-    /// A full receiver returns [`RequestError::Busy`] without queuing work.
-    pub fn request<T: Send + 'static>(&self, permit: Permit, call: Call<T>) -> Answer<T> {
+    /// A full receiver returns [`RequestError::Busy`] without invoking the call.
+    pub fn request<T: Send + 'static>(
+        &self,
+        permit: Permit,
+        chain: Chain,
+        call: Call<T>,
+    ) -> Answer<T> {
         let requests = self.requests.clone();
         let request = match requests.reserve(permit) {
             Ok(request) => request,
@@ -64,8 +76,14 @@ impl Module {
                     return Ok(());
                 }
                 watch.reset();
+                let Ok(caller) = cx.with(|mut cx| cx.data_mut().callers.push(chain)) else {
+                    requests.refuse(ticket, RequestError::Busy);
+                    return Ok(());
+                };
                 let answer = requests
-                    .run(&ticket, || call.value().take().unwrap()(cx, instance))
+                    .run(&ticket, || {
+                        call.value().take().unwrap()(cx, instance, caller)
+                    })
                     .await;
                 watch.reset();
                 // An error ends the run in this poll, before another ready call can answer.
@@ -172,7 +190,7 @@ async fn serve(
 mod tests {
     use super::*;
     use crate::host::engine_with_manual_ticks;
-    use crate::host::tests::support::test_permits;
+    use crate::host::tests::support::{simple_request, test_permits};
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
     use std::time::Duration;
@@ -197,7 +215,8 @@ mod tests {
             watch: Arc::new(Watch::new(&engine, limits.ticks)),
         };
         let guard = PanicOnDrop;
-        let answer = module.request(
+        let answer = simple_request(
+            &module,
             test_permits(limits).take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 drop(guard);
@@ -234,7 +253,8 @@ mod tests {
         let _keep_open = module.queue.clone();
         let module = Arc::new(module);
         let last = module.clone();
-        let first = module.request(
+        let first = simple_request(
+            &module,
             permits.take(0, 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -243,7 +263,8 @@ mod tests {
                 })
             }),
         );
-        let second = module.request(
+        let second = simple_request(
+            &module,
             permits.take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
         );
@@ -276,7 +297,8 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        let answer = module.request(
+        let answer = simple_request(
+            &module,
             test_permits(limits).take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
         );

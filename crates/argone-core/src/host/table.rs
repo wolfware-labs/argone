@@ -4,6 +4,7 @@ use super::permit::Budget;
 use super::{
     Answer, Call, Ended, Limits, Module, Permits, RequestError, State, TimedEngine, start,
 };
+use argone_policy::chain::Chain;
 use argone_policy::manifest::Manifest;
 use argone_policy::module::{Identity, ModuleId};
 use argone_policy::module_file::{FileError, ModuleFile};
@@ -185,14 +186,14 @@ impl Host {
             Err(error) => return Box::pin(async move { Err(error) }),
         };
         match self.receiver(receiver) {
-            Ok(Some(module)) => return module.request(permit, call),
+            Ok(Some((module, chain))) => return module.request(permit, chain, call),
             Ok(None) => {}
             Err(error) => (self.0.report)(receiver, Ended::Failed(error.to_string())),
         }
         Box::pin(async { Err(RequestError::Unavailable) })
     }
 
-    fn receiver(&self, id: &ModuleId) -> std::io::Result<Option<Arc<Module>>> {
+    fn receiver(&self, id: &ModuleId) -> std::io::Result<Option<(Arc<Module>, Chain)>> {
         let mut table = self.0.table.lock().unwrap();
         match table.registry.begin_load(id, Cause::User) {
             Start::NotEnabled | Start::Down => return Ok(None),
@@ -213,7 +214,11 @@ impl Host {
                 }
             }
         }
-        Ok(Some(table.entries[id].run.as_ref().unwrap().module.clone()))
+        let entry = &table.entries[id];
+        Ok(Some((
+            entry.run.as_ref().unwrap().module.clone(),
+            Chain::begin(entry.file.identity()),
+        )))
     }
 
     fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {
