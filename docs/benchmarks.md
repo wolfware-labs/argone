@@ -1,25 +1,42 @@
 # Benchmarks
 
-Run the harness from the workspace root on Linux.
+To check the benchmark harness on Linux, macOS or Windows, run this
+command from the workspace root.
 
 ```sh
 cargo bench --locked -p argone --bench budgets --profile release
 ```
 
-This checks the timer and memory probe. It does not launch Argone or
-measure the product. The harness reads its own memory once, checks
-a fixed sample against known byte counts, then parses that sample 10,000
-times. It writes two tab-separated records to standard output.
+The harness checks a fixed sample against known byte counts, then
+times 10,000 parses of that sample. On Linux it also samples its own
+memory once before the check. It never launches Argone.
+
+Standard output has one tab-separated timing record on every system
+and a second record for memory on Linux.
 
 | First three fields | Remaining fields, in order |
 |---|---|
 | `v1`, `timing`, `harness.parse_rollup` | Operation count and total elapsed nanoseconds |
 | `v1`, `memory`, `harness` | RSS, PSS, anonymous PSS, file PSS and shared-memory PSS, all in bytes |
 
-Discard both records if the command fails or the output is incomplete.
-The probe needs a readable `/proc/self/smaps_rollup` with all five fields.
-Resident set size (RSS) counts resident pages in full. Proportional set
-size (PSS) divides the cost of shared pages among the processes using them.
+Discard the output if the command fails or the output is incomplete.
+On Linux the probe needs a readable `/proc/self/smaps_rollup` with all
+five fields. Resident set size (RSS) counts resident pages in full.
+Proportional set size (PSS) divides the cost of shared pages among the
+processes using them.
+
+## What CI runs
+
+On each pull request and each push to `main`, [CI](../.github/workflows/ci.yml)
+runs every workspace benchmark once in a debug build on Linux, macOS
+and Windows. To run the same checks locally, use this command.
+
+```sh
+cargo test --locked --workspace --bench '*' --no-fail-fast
+```
+
+If a check fails, Cargo runs the remaining targets and the job fails.
+CI neither compares nor publishes the times.
 
 ## Settings and shared stores
 
@@ -142,10 +159,47 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 | `registry.available` | List the modules that can take background work |
 | `registry.providers` | List two providers, one loading and one inactive |
 
+## Editor text
+
+Run the [text benchmark](../native/editor/benches/text.rs) to measure
+document access, editing and undo history.
+
+```sh
+cargo bench --locked -p argone-editor --bench text --profile release
+```
+
+Unless a row says otherwise, the document starts at 1 MiB. It contains
+16,384 lines of 64 bytes each, including the newline. The editor counts
+one more empty line after the last newline.
+
+| Row | One operation |
+|---|---|
+| `text.new` | Open the document |
+| `text.size` | Read the byte and line counts |
+| `text.line_start` | Find the byte offset where a line starts |
+| `text.line_at` | Find the line at a byte offset |
+| `text.read_line` | Copy one line |
+| `text.edit.key` | Insert one character at the start of a line |
+| `text.undo.key` | Undo one of those inserts |
+| `text.redo.key` | Redo one of those inserts |
+| `text.edit.refused` | Reject a batch of 1,001 edits because the last goes past the end, then format the error |
+| `text.edit.cursors` | Replace one character at each of 1,000 cursors in one edit, then undo it |
+| `text.edit.whole` | Delete the whole document and paste it back |
+| `text.edit.large` | Delete an 18 MiB document with an empty undo history |
+| `text.edit.drop_history` | Delete an 18 MiB document and discard the history of 196,608 earlier deletions |
+
+On Linux, `text.history.empty` records memory just after opening the
+1 MiB document. `text.history.full` records it after 196,608 deletions
+of one byte each.
+
 ## Adding a benchmark
 
-Use a Cargo bench target with `harness = false`. From a file in
-`crates/<package>/benches/`, include the [timer](../tools/bench/mod.rs)
+Use a Cargo bench target with `harness = false`. CI picks up new workspace
+targets automatically. Each must pass in a debug build on Linux, macOS
+and Windows.
+
+From a file in `crates/<package>/benches/`, include the
+[timer](../tools/bench/mod.rs)
 with `#[path = "../../../tools/bench/mod.rs"] mod bench;`. A spike in a
 separate workspace can adjust the relative path. Include the
 [memory probe](../tools/bench/memory.rs) separately when you need it.
@@ -158,8 +212,10 @@ each return value through the same function and drops it before the next
 iteration. Its total includes that drop. Divide by the count for a mean
 cost per operation.
 
-Call `sample.write_record(output, name)` on the sample from `snapshot()`
-to write a memory record. The name follows the same rules as `measure`.
+Call `snapshot()` only when `cfg!(target_os = "linux")` is true. Write
+the sample with `sample.write_record(output, name)`. The name follows
+the same rules as `measure`. Keep the workload and its checks on every
+system.
 
 For event latency, include the [latency writer](../tools/bench/latency.rs)
 and call `latency::write_record(output, name, id, start, end)` once per

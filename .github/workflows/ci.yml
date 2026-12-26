@@ -91,3 +91,5 @@ jobs:
       - name: Package and sign the WebAssembly modules with a test key
         if: matrix.platform == 'Linux'
         run: python3 -I -B tools/test_package_modules.py
+      - name: Run every benchmark once
+        run: cargo test --locked --workspace --bench '*' --no-fail-fast

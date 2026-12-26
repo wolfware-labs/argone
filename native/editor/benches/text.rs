@@ -1,4 +1,4 @@
-//! Measure document access, editing and history costs on Linux.
+//! Measure document access, editing and history costs.
 
 use std::hint::black_box;
 use std::io;
@@ -9,6 +9,13 @@ use argone_editor::text::{Buffer, DEFAULT_UNDO_LIMIT, Edit, InvalidEdit};
 mod bench;
 #[path = "../../../tools/bench/memory.rs"]
 mod memory;
+
+fn record_memory(name: &str) -> io::Result<()> {
+    if cfg!(target_os = "linux") {
+        memory::snapshot()?.write_record(io::stdout(), name)?;
+    }
+    Ok(())
+}
 
 fn main() -> io::Result<()> {
     const LINES: usize = 16_384;
@@ -33,9 +40,9 @@ fn main() -> io::Result<()> {
     };
 
     let mut history = open(&document);
-    memory::snapshot()?.write_record(io::stdout(), "text.history.empty")?;
+    record_memory("text.history.empty")?;
     fill_history(&mut history, line.len());
-    memory::snapshot()?.write_record(io::stdout(), "text.history.full")?;
+    record_memory("text.history.full")?;
     drop(history);
 
     let mut buffer = open(&document);
