@@ -1,9 +1,11 @@
 //! Exercise the component host with small in-memory modules.
 
 use argone_core::host::{
-    Ended, Limits, Module, Permits, TimedEngine, engine, engine_with_manual_ticks,
+    Ended, Limits, Module, Permit, Permits, RequestError, TimedEngine, engine,
+    engine_with_manual_ticks,
 };
 use futures_executor::block_on;
+use futures_util::FutureExt;
 use std::hint::black_box;
 use std::io;
 use std::sync::Arc;
@@ -49,6 +51,12 @@ fn main() -> io::Result<()> {
     stop(idle);
     measure_stop("host.stop.idle", launch().0)?;
 
+    failing_payload(launch().0, take());
+    let mut prepared = Some(launch().0);
+    bench::measure("host.call.panic", 1, || {
+        failing_payload(black_box(prepared.take().unwrap()), take())
+    })?;
+
     let (receiver, _) = module(PING, |_| Ok(()));
     let (caller, reports) = module(ASYNC, move |linker| {
         let account = Permits::new(Limits::default());
@@ -79,6 +87,33 @@ fn stop((module, reports): Running) {
 fn measure_stop(name: &str, running: Running) -> io::Result<()> {
     let mut prepared = Some(running);
     bench::measure(name, 1, || stop(black_box(prepared.take().unwrap())))
+}
+
+fn failing_payload((module, reports): Running, permit: Permit) {
+    use std::panic::resume_unwind;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Payload(Arc<AtomicBool>);
+
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+            resume_unwind(Box::new(()));
+        }
+    }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = dropped.clone();
+    let answer = module.request::<()>(
+        permit,
+        Box::new(move |_, _| resume_unwind(Box::new(Payload(flag)))),
+    );
+    assert_eq!(
+        reports.recv_timeout(WAIT),
+        Ok(Ended::Failed("A host function panicked.".into()))
+    );
+    assert!(dropped.load(Ordering::Relaxed));
+    assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
 }
 
 fn memory() -> io::Result<()> {

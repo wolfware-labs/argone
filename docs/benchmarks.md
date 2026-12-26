@@ -65,6 +65,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 |---|---|
 | `host.start.small` | Start a thread, compile a component from bytes, instantiate it and get its first answer |
 | `host.call` | Queue a request, deliver it and read the answer |
+| `host.call.panic` | Send one request to a prepared module and wait for its failure report when the panic payload also panics on drop |
 | `host.call.between` | Call through the host to a second module and back |
 | `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
 | `host.stop.idle` | Stop an idle module and wait for its report |

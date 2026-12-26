@@ -81,7 +81,13 @@ impl End {
 }
 
 fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::msg("A host function panicked."))
+    catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
+        if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+            // The second payload's destructor could panic too.
+            std::mem::forget(second);
+        }
+        Error::msg("A host function panicked.")
+    })
 }
 
 fn plain(error: &wasmtime::Error) -> String {
@@ -151,6 +157,48 @@ mod tests {
                 finish(&end, second);
                 assert_eq!(end.report(), expected, "{first:?} then {second:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_panic_while_dropping_a_panic_payload_is_reported() {
+        use std::panic::panic_any;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Payload {
+            drops: Arc<AtomicUsize>,
+            nested: bool,
+        }
+
+        impl Drop for Payload {
+            fn drop(&mut self) {
+                self.drops.fetch_add(1, Ordering::Relaxed);
+                if self.nested {
+                    panic_any(Payload {
+                        drops: self.drops.clone(),
+                        nested: false,
+                    });
+                }
+                panic!("payload cleanup failed");
+            }
+        }
+
+        for nested in [false, true] {
+            let end = End::default();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let payload = Payload {
+                drops: drops.clone(),
+                nested,
+            };
+            let result = end.attempt::<()>(|| panic_any(payload));
+            assert!(result.is_err(), "nested = {nested}");
+            assert_eq!(drops.load(Ordering::Relaxed), 1, "nested = {nested}");
+            assert_eq!(
+                end.report(),
+                Ended::Failed("A host function panicked.".into()),
+                "nested = {nested}"
+            );
         }
     }
 
