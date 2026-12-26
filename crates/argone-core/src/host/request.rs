@@ -3,11 +3,13 @@
 use super::end::{End, Guarded, Recorded};
 use super::engine::Work;
 use super::{Answer, Ended, Permit, RequestError};
+use argone_policy::module::ModuleId;
+use argone_policy::registry::LoadId;
 use futures_channel::oneshot;
 use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
 use std::future::poll_fn;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::Result;
 use wasmtime::component::{TaskGroupHook, TaskGroupId};
@@ -27,7 +29,16 @@ struct Groups {
     active: BTreeMap<TaskGroupId, Arc<Request>>,
 }
 
+#[derive(Clone)]
+pub(super) enum Caller {
+    Core,
+    Module(ModuleId, LoadId),
+    Event(Arc<AtomicBool>),
+}
+
 struct Waiting {
+    since: u64,
+    caller: Caller,
     request: Arc<Request>,
     work: Work,
     started: bool,
@@ -40,9 +51,17 @@ type Slot<T> = Mutex<Option<oneshot::Sender<Outcome<T>>>>;
 
 trait OnClose: Send + Sync {
     fn fail(&self, error: RequestError);
+    fn is_waited_for(&self) -> bool;
 }
 
 impl<T: Send> OnClose for Slot<T> {
+    fn is_waited_for(&self) -> bool {
+        self.lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|send| !send.is_canceled())
+    }
+
     fn fail(&self, error: RequestError) {
         let send = self.lock().unwrap().take().unwrap();
         let _ = send.send(Err(error));
@@ -86,7 +105,21 @@ impl Requests {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn unanswered(&self) -> impl Iterator<Item = (u64, Caller)> {
+        let waiting: Vec<_> = self
+            .groups
+            .lock()
+            .unwrap()
+            .waiting
+            .values()
+            .filter(|wait| !matches!(wait.caller, Caller::Event(_)))
+            .map(|wait| (wait.since, wait.caller.clone(), wait.slot.clone()))
+            .collect();
+        waiting
+            .into_iter()
+            .filter_map(|(since, caller, slot)| slot.is_waited_for().then_some((since, caller)))
+    }
+
     pub(super) fn available(&self) -> usize {
         self.available.load(Ordering::Relaxed)
     }
@@ -107,6 +140,8 @@ impl Requests {
         request: Arc<Request>,
         work: Work,
         end: Arc<End>,
+        since: u64,
+        caller: Caller,
     ) -> (Option<Ticket<T>>, Answer<T>) {
         let mut groups = self.groups.lock().unwrap();
         if groups.closed {
@@ -121,6 +156,8 @@ impl Requests {
         groups.waiting.insert(
             id,
             Waiting {
+                since,
+                caller,
                 request,
                 work,
                 started: false,
@@ -276,7 +313,7 @@ impl Drop for Request {
 
 #[cfg(test)]
 mod tests {
-    use super::Requests;
+    use super::{Caller, Requests};
     use crate::host::end::End;
     use crate::host::tests::support::test_permits;
     use crate::host::{Ended, Limits, RequestError, engine_with_manual_ticks};
@@ -294,7 +331,13 @@ mod tests {
             let requests = Requests::new(1);
             let permit = test_permits(Limits::default()).take(0, 0).unwrap();
             let request = requests.reserve(permit).unwrap();
-            let (ticket, mut answer) = requests.wait::<()>(request, engine.working(), end.clone());
+            let (ticket, mut answer) = requests.wait::<()>(
+                request,
+                engine.working(),
+                end.clone(),
+                engine.now(),
+                Caller::Core,
+            );
             let ticket = ticket.unwrap();
             if started {
                 let run = requests.run(&ticket, || Box::pin(async { Ok(()) }));

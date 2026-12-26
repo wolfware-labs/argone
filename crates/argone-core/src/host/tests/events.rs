@@ -11,14 +11,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// The subscriber stays busy until the test drops this event.
-struct Event {
+pub(super) struct Event {
     receiver: ModuleId,
     chain: Chain,
     missed: bool,
     _release: oneshot::Sender<()>,
 }
 
-fn send(host: &Host, publisher: &Caller, event: &str, bytes: usize) -> Receiver<Event> {
+pub(super) fn send(host: &Host, publisher: &Caller, event: &str, bytes: usize) -> Receiver<Event> {
     let (arrived, events) = mpsc::channel();
     host.publish(
         event,
@@ -59,7 +59,7 @@ fn skipped(events: &Receiver<Event>) {
     ));
 }
 
-fn receive(events: &Receiver<Event>) -> Event {
+pub(super) fn receive(events: &Receiver<Event>) -> Event {
     let event = events.recv_timeout(WAIT).unwrap();
     skipped(events);
     event

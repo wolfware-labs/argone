@@ -1,8 +1,9 @@
 //! Keep one checked file and at most one current run per module.
 
+use super::activity::{self, Activity, Running};
 use super::module::Mailbox;
 use super::permit::Budget;
-use super::request::Request;
+use super::request::{Caller, Request};
 use super::{
     Answer, Call, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, start,
 };
@@ -339,10 +340,44 @@ impl Host {
                 delivery.request,
                 delivery.chain,
                 call(missed),
-                Some(mark),
+                Caller::Event(mark),
             ));
         }
         Ok(())
+    }
+
+    /// One reading for each loading or running module, in ID order.
+    pub fn activity(&self) -> Vec<Activity> {
+        let table = self.0.table.lock().unwrap();
+        let running = table
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let run = entry.run.as_ref()?;
+                Some((
+                    id.clone(),
+                    Running {
+                        load: run.load,
+                        loading: !table.registry.is_active(id),
+                        mailbox: run.module.mailbox.clone(),
+                    },
+                ))
+            })
+            .collect();
+        drop(table);
+        activity::snapshot(running, self.0.limits.unfinished, self.0.engine.now())
+    }
+
+    /// Stop and start the module only when the user asks. Restarting loses
+    /// unsaved work in this module. Disabled modules stay disabled.
+    pub fn restart(&self, module: &ModuleId) {
+        self.stop(module);
+        let mut table = self.0.table.lock().unwrap();
+        let result = self.start(&mut table, module, Cause::User);
+        drop(table);
+        if let Err(Refusal::Launch(error)) = result {
+            (self.0.report)(module, Ended::Failed(error.to_string()));
+        }
     }
 
     /// Stop the current run without waiting for its thread to end.
@@ -382,9 +417,14 @@ impl Host {
         drop(table);
         let error = match prepared {
             Ok(delivery) => {
-                let answer = delivery
-                    .mailbox
-                    .deliver(delivery.request, delivery.chain, call, None);
+                let sender = match source {
+                    Source::Module { caller, load, .. } => Caller::Module(caller.clone(), load),
+                    Source::User | Source::Core => Caller::Core,
+                };
+                let answer =
+                    delivery
+                        .mailbox
+                        .deliver(delivery.request, delivery.chain, call, sender);
                 return match source {
                     Source::Module { caller, load, .. } => self.track(caller, load, answer),
                     Source::User | Source::Core => answer,

@@ -122,12 +122,15 @@ fn a_disabled_module_never_loads() {
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
 
-fn hold_first_load(files: &Files) -> (Host, Reports, Receiver<()>, Sender<()>) {
+pub(super) fn hold_first_load(
+    files: &Files,
+    clock: crate::host::TimedEngine,
+) -> (Host, Reports, Receiver<()>, Sender<()>) {
     let (entered, loading) = mpsc::channel();
     let (resume, held) = mpsc::channel();
     let held = Mutex::new(held);
     let count = AtomicUsize::new(0);
-    let (host, reports) = files.open(engine().unwrap(), Limits::default(), move |_| {
+    let (host, reports) = files.open(clock, Limits::default(), move |_| {
         if count.fetch_add(1, Ordering::Relaxed) == 0 {
             entered.send(()).unwrap();
             held.lock().unwrap().recv_timeout(WAIT).unwrap();
@@ -211,7 +214,7 @@ fn reports_name_the_module() {
 fn a_module_stopped_while_loading_loads_again() {
     let mut files = Files::new();
     let id = files.add("a", PING);
-    let (host, reports, loading, resume) = hold_first_load(&files);
+    let (host, reports, loading, resume) = hold_first_load(&files, engine().unwrap());
     let first = command(&host, &id);
     loading.recv_timeout(WAIT).unwrap();
     let (old, _) = host.running()[&id];
@@ -339,7 +342,7 @@ fn a_report_can_call_the_host() {
     );
 }
 
-fn hold(started: Sender<oneshot::Sender<()>>) -> Call<()> {
+pub(super) fn hold(started: Sender<oneshot::Sender<()>>) -> Call<()> {
     without_caller(Box::new(move |_, _| {
         Box::pin(async move {
             let (release, waiting) = oneshot::channel();
@@ -364,7 +367,7 @@ fn one_per_peer() -> Limits {
 fn the_first_call_starts_the_provider_and_waits() {
     let mut files = Files::new();
     let id = files.add("provider", PING);
-    let (host, _, loading, resume) = hold_first_load(&files);
+    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap());
     assert_eq!(host.providers("ping"), std::slice::from_ref(&id));
     assert!(host.running().is_empty());
     let mut answer = host.request(&id, Source::Core, 0, ping_call());

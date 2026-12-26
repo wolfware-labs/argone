@@ -1,5 +1,6 @@
 //! Run the host with small WebAssembly components.
 
+mod activity;
 #[path = "support/answers_first.rs"]
 mod answers_first;
 mod budget;

@@ -6,6 +6,7 @@ use argone_core::host::{
 };
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
+use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
 use std::collections::BTreeSet;
@@ -52,6 +53,16 @@ fn main() -> io::Result<()> {
         disable(black_box(prepared.take().unwrap()))
     })?;
 
+    let restart = |(host, id, reports): &Running| {
+        host.restart(id);
+        assert_eq!(block_on(command(host, id)), Ok(42));
+        assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
+    };
+    let prepared = launch().0;
+    restart(&prepared);
+    bench::measure("host.restart", 20, || restart(black_box(&prepared)))?;
+    stop(prepared);
+
     failing_payload(launch().0);
     let mut prepared = Some(launch().0);
     bench::measure("host.call.panic", 1, || {
@@ -63,6 +74,7 @@ fn main() -> io::Result<()> {
     callers(&engine)?;
     between(&engine)?;
     publish(&engine)?;
+    activity(&engine)?;
     text()?;
     memory()?;
     computation()
@@ -166,6 +178,68 @@ fn between(engine: &TimedEngine) -> io::Result<()> {
     Ok(())
 }
 
+fn source(host: &Host, id: &ModuleId) -> (LoadId, Chain) {
+    wait(host.request(
+        id,
+        Source::User,
+        0,
+        Box::new(|cx, _, caller| {
+            Box::pin(async move {
+                let source = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    (state.load(), state.take_caller(caller).unwrap())
+                });
+                Ok((source, 0))
+            })
+        }),
+    ))
+    .unwrap()
+}
+
+fn activity(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ids: Vec<_> = (0..8)
+        .map(|i| files.add(&format!("module{i}"), PING))
+        .collect();
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let mut held = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        let (load, chain) = source(&host, id);
+        let sender = Source::Module {
+            caller: id,
+            load,
+            chain: &chain,
+        };
+        let receiver = &ids[(i + 1) % ids.len()];
+        for _ in 0..64 {
+            held.push(host.request::<()>(
+                receiver,
+                sender,
+                0,
+                without_caller(Box::new(|_, _| Box::pin(std::future::pending()))),
+            ));
+        }
+    }
+    let snapshot = || black_box(&host).activity();
+    let current = snapshot();
+    assert_eq!(current.len(), 8);
+    for (i, entry) in current.iter().enumerate() {
+        assert_eq!(entry.module, ids[i]);
+        assert_eq!(entry.unfinished, 64);
+        assert!(entry.oldest_unanswered.is_some());
+        assert_eq!(
+            entry.waiting_for,
+            std::slice::from_ref(&ids[(i + 1) % ids.len()])
+        );
+    }
+    bench::measure("host.activity.8", 1000, snapshot)?;
+    drop(held);
+    assert!(snapshot().iter().all(|entry| entry.unfinished == 64
+        && entry.oldest_unanswered.is_none()
+        && entry.waiting_for.is_empty()));
+    bench::measure("host.activity.canceled", 1000, snapshot)
+}
+
 fn publish(engine: &TimedEngine) -> io::Result<()> {
     let mut files = Files::new();
     let publisher = files.add("publisher", PING);
@@ -181,21 +255,7 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     assert_eq!(listed, subscribers);
     bench::measure("host.subscriptions.8", 1000, subscriptions)?;
 
-    let (load, chain) = wait(host.request(
-        &publisher,
-        Source::User,
-        0,
-        Box::new(|cx, _, caller| {
-            Box::pin(async move {
-                let source = cx.with(|mut cx| {
-                    let state = cx.data_mut();
-                    (state.load(), state.take_caller(caller).unwrap())
-                });
-                Ok((source, 0))
-            })
-        }),
-    ))
-    .unwrap();
+    let (load, chain) = source(&host, &publisher);
     let (send, received) = mpsc::channel();
     let deliver = || {
         black_box(&host)

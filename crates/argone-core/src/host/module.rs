@@ -2,7 +2,7 @@
 
 use super::end::{End, Guarded};
 use super::engine::Watch;
-use super::request::{Request, Requests};
+use super::request::{Caller, Request, Requests};
 use super::table::Origin;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use argone_policy::chain::Chain;
@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::thread;
 use wasmtime::Result;
@@ -50,7 +50,7 @@ pub(crate) struct Module {
 pub(super) struct Mailbox {
     queue: mpsc::UnboundedSender<Delivery>,
     pub(super) requests: Requests,
-    watch: Arc<Watch>,
+    pub(super) watch: Arc<Watch>,
 }
 
 impl Module {
@@ -71,7 +71,7 @@ impl Module {
         call: Call<T>,
     ) -> Answer<T> {
         match self.reserve(permit) {
-            Ok((mailbox, request)) => mailbox.deliver(request, chain, call, None),
+            Ok((mailbox, request)) => mailbox.deliver(request, chain, call, Caller::Core),
             Err(error) => Box::pin(async move { Err(error) }),
         }
     }
@@ -86,13 +86,23 @@ impl Mailbox {
         request: Arc<Request>,
         chain: Chain,
         call: Call<T>,
-        missed: Option<Arc<AtomicBool>>,
+        caller: Caller,
     ) -> Answer<T> {
         let requests = self.requests;
         // The receiver answers only for work it has accepted.
         let mut call = Guarded::new(self.watch.end.clone(), Some(call));
         let watch = self.watch;
-        let (ticket, answer) = requests.wait(request, watch.engine.working(), watch.end.clone());
+        let missed = match &caller {
+            Caller::Event(mark) => Some(mark.clone()),
+            _ => None,
+        };
+        let (ticket, answer) = requests.wait(
+            request,
+            watch.engine.working(),
+            watch.end.clone(),
+            watch.engine.now(),
+            caller,
+        );
         let Some(ticket) = ticket else {
             return answer;
         };
@@ -186,6 +196,7 @@ pub(crate) fn start(
                 }
                 let _work = watch.engine.working();
                 watch.reset();
+                let _time = watch.start_poll();
                 run.as_mut().poll(cx)
             }))
         });
