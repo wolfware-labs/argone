@@ -20,7 +20,7 @@ the results of the WASM call spike (#18).
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
-| `crates/argone-policy` | `argone-policy` | Module registry, module identities and [manifests](manifest.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
+| `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), [module file checks](manifest.md#loading-order), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Editor library |
