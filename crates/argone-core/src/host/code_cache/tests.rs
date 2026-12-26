@@ -536,7 +536,7 @@ fn old_entries_go_first_and_other_files_stay() {
     fs::create_dir(&subfolder).unwrap();
     let other = [
         "notes.txt".to_owned(),
-        "A".repeat(64),
+        "E".repeat(64),
         "g".repeat(64),
         "1".repeat(63),
         format!("{:064x}.old", 2),
