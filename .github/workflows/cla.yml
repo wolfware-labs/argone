@@ -9,8 +9,9 @@ on:
 
 permissions: {}
 
-# Checks share a group per pull request. Close events and skipped comments
-# use separate groups so they cannot replace a pending check.
+# Checks share a group per pull request. They run one at a time, and a new
+# check waits behind the others instead of replacing one. Close events and
+# skipped comments use separate groups so they do not delay a check.
 concurrency:
   group: >-
     cla-${{
@@ -23,6 +24,7 @@ concurrency:
       format('comment-{0}', github.run_id)
     }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   cla:
