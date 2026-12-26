@@ -65,22 +65,82 @@ cargo bench --locked -p argone-core --bench host --profile release
 
 | Row | Operation |
 |---|---|
-| `host.start.small` | Start a thread, compile a component from bytes, instantiate it and get its first answer |
-| `host.call` | Queue a request, deliver it and read the answer |
-| `host.call.panic` | Send one request to a prepared module and wait for its failure report when the panic payload also panics on drop |
-| `host.call.between` | Call through the host to a second module and back |
+| `host.start.small` | Open a workbench, load a small component and read its first answer |
+| `host.open.8` | Read, check and hash eight module files without starting them |
+| `host.open.refused` | Open a workbench with one file above its size limit |
+| `host.manifests.8` | Copy the manifests of eight enabled modules |
+| `host.providers.8` | List eight available providers before any of them runs |
+| `host.subscriptions.8` | Build the initial caller chains for eight subscribers |
+| `host.load.changed` | Try to load a changed file and wait for the failure report |
+| `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
+| `host.request.running` | Send a user request to a running module and read the answer |
+| `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
+| `host.request.between` | Have one module ask another and wait for both answers |
+| `host.request.down` | Refuse a background request to a failed module |
+| `host.request.stale` | Refuse a request from a stopped run |
+| `host.request.busy` | Refuse a request when the shared bytes are in use |
+| `host.request.large` | Refuse a request that could never fit |
+| `host.answer.dropped` | Complete a request and discard its answer when the shared bytes are in use |
+| `host.caller.begin` | Create a caller handle in the guest and drop it |
+| `host.caller.full` | Answer a request with `Busy` when the caller table has no room |
+| `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
+| `host.publish.inbox` | Skip a subscriber with a full inbox |
+| `host.publish.receiver` | Skip a subscriber with no free places for work |
+| `host.publish.caller` | Queue an event and wait for the full caller table to refuse it |
+| `host.publish.large` | Refuse an oversized event before delivery |
+| `host.publish.stale` | Refuse an event from a stopped run |
+| `host.activity.8` | Read activity for eight modules with 64 unanswered requests each |
+| `host.activity.canceled` | Read the same activity after all callers give up while the work continues |
+| `host.call.panic` | Wait for a failure report after a panic whose payload also panics on drop |
 | `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
+| `host.memory.grow` | Grow linear memory by one page within the module's memory budget |
+| `host.disable` | Turn off an idle module and wait for its report |
+| `host.restart` | Restart an idle module, check the new answer and wait for the old report |
 | `host.stop.idle` | Stop an idle module and wait for its report |
 | `host.stop.computing` | Interrupt a WebAssembly loop and wait for its report |
-| `host.memory.grow` | Grow linear memory by one page under the shared memory budget |
-| `host.permit` | Take a permit for a request and give it back |
+| `host.stop.waiting` | Stop a caller with one pending request, check the interrupted answer and wait for the report |
 | `host.tick` | Advance the tick number and engine epoch while a module computes |
 
-Each stop row measures one prepared module. The tick row measures
+The stop rows each use one prepared module. The tick row measures
 the work of the ticker. A module can miss ticks between deadline
 checks. See [how the host counts time](wasm-host.md#computing-time).
 Use the [call spike](spikes/C0.6.md) for existing measurements until
 the host runs on a quiet machine.
+
+The host rows use a workbench, including its module table and byte
+budgets. This changes the work even for rows that kept their names.
+Use `host.request.running` for a call including the permit and
+`host.request.between` for calls between modules.
+
+## Module registry
+
+Run the [registry benchmark](../crates/argone-policy/benches/module_registry.rs)
+to exercise load transitions and service queries without running WASM.
+
+```sh
+cargo bench --locked -p argone-policy --bench module_registry --profile release
+```
+
+| Row | One operation |
+|---|---|
+| `registry.new` | Build a three-module catalog with two modules enabled |
+| `registry.begin` | Start loading an inactive module |
+| `registry.finish` | Mark a matching load active |
+| `registry.stop` | Stop an active module |
+| `registry.enable` | Turn off two modules, one loading and one active, and enable a third |
+| `registry.end.late` | Ignore an exit report from a previous run |
+| `registry.begin.loading` | Find a load already in progress |
+| `registry.begin.active` | Find an active module |
+| `registry.begin.disabled` | Refuse to load a disabled module |
+| `registry.begin.down` | Refuse a background restart |
+| `registry.retry` | Start a failed module on user action and record another failure |
+| `registry.active.hit` | Check an active module |
+| `registry.active.miss` | Check a failed module |
+| `registry.provider.hit` | Find a service with an available provider |
+| `registry.provider.miss` | Look up a service whose only provider failed |
+| `registry.enabled` | List enabled modules, including a failed one |
+| `registry.available` | List the modules that can take background work |
+| `registry.providers` | List two providers, one loading and one inactive |
 
 ## Adding a benchmark
 
@@ -142,6 +202,10 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
 | `manifest.read.largest` | Read 64 KiB of TOML with 128 commands, each with a 60-character label, and 128 menu entries. |
 | `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
+| `module_file.unsigned.3mib` | Read and check an unsigned 3 MiB file and keep its identity and digest. |
+| `module_file.read.3mib` | Read and check a signed file, including its signature, manifest, ID, interface and digest. |
+| `module_file.again.3mib` | Reread that file and compare its digest before compilation. |
+| `module_file.refused` | Check and format six errors for a missing file, excess size, damaged signature, missing manifest, wrong ID and unsupported interface. |
 
 ## Caller chains
 

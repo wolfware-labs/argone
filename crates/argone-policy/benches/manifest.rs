@@ -1,17 +1,22 @@
 //! Measure module IDs, manifests and identities.
 
+use std::fs;
 use std::hint::black_box;
 use std::io;
+use std::path::Path;
 
 use argone_policy::manifest::{self, MAX_BYTES, MAX_ITEMS};
 use argone_policy::module::{Identity, ModuleId, Owner};
+use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::signature::{PublicKey, attach, signed_message};
-use argone_policy::signer::Signer;
+use argone_policy::signer::{Signer, TrustedKeys};
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
 const SMALL: &str = "id='dev.example.hello'\nname='Hello'\nversion='1.0.0'\ninterface='0.1.0'\n";
@@ -28,6 +33,53 @@ fn component(text: &[u8]) -> Vec<u8> {
     file.push(0);
     file.resize(size, 0);
     file
+}
+
+fn refused(dir: &Path, id: &ModuleId, signed: &[u8]) -> io::Result<()> {
+    let keys = TrustedKeys::built_in();
+    let missing = dir.join("missing.wasm");
+    let damaged = dir.join("damaged.wasm");
+    let empty = dir.join("empty.wasm");
+    let other = dir.join("other.wasm");
+    let newer = dir.join("newer.wasm");
+    let mut bytes = signed.to_vec();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&damaged, bytes)?;
+    fs::write(&empty, COMPONENT)?;
+    for (path, text) in [
+        (&other, SMALL.replace("hello", "other")),
+        (&newer, SMALL.replace("0.1.0", "0.2.0")),
+    ] {
+        fs::write(path, manifest::embed(COMPONENT, text.as_bytes()).unwrap())?;
+    }
+
+    let check = || {
+        let read = |path: &Path, limit| {
+            ModuleFile::read(black_box(path.to_owned()), id, &keys, limit).unwrap_err()
+        };
+        [
+            read(&missing, 64 << 20),
+            read(&damaged, 1),
+            read(&damaged, 64 << 20),
+            read(&empty, 64 << 20),
+            read(&other, 64 << 20),
+            read(&newer, 64 << 20),
+        ]
+    };
+    assert!(matches!(
+        check(),
+        [
+            FileError::Io(_),
+            FileError::TooLarge,
+            FileError::Signature(_),
+            FileError::Manifest(_),
+            FileError::WrongId { .. },
+            FileError::Interface(_),
+        ]
+    ));
+    bench::measure("module_file.refused", 10, || {
+        check().map(|error| error.to_string())
+    })
 }
 
 fn main() -> io::Result<()> {
@@ -72,6 +124,29 @@ fn main() -> io::Result<()> {
     assert_eq!(identity.owner(), Owner::Publisher(publisher));
     assert_eq!(manifest, expected);
     bench::measure("manifest.identify.signed", 10_000, identify)?;
+
+    let dir = support::directory(Path::new(env!("CARGO_TARGET_TMPDIR")), "module-file-bench");
+    let path = dir.join("module.wasm");
+    let keys = TrustedKeys::built_in();
+    let limit = 64 << 20;
+    let open = || ModuleFile::read(black_box(path.clone()), black_box(&id), &keys, limit).unwrap();
+    fs::write(&path, &small)?;
+    let file = open();
+    assert_eq!(file.manifest(), &expected);
+    assert_eq!(file.read_again(limit).unwrap(), small);
+    bench::measure("module_file.unsigned.3mib", 10, open)?;
+
+    fs::write(&path, &signed)?;
+    let file = open();
+    assert_eq!(file.identity(), &identity);
+    assert_eq!(file.manifest(), &expected);
+    bench::measure("module_file.read.3mib", 10, open)?;
+
+    let again = || black_box(&file).read_again(limit).unwrap();
+    assert_eq!(again(), signed);
+    bench::measure("module_file.again.3mib", 10, again)?;
+    refused(&dir, &id, &signed)?;
+    fs::remove_dir_all(dir)?;
 
     let mut largest = SMALL.to_owned();
     let count = MAX_ITEMS / 2;

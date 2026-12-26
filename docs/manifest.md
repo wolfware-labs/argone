@@ -121,23 +121,28 @@ loader must handle it like an unsupported interface version.
 
 ## Loading order
 
-Argone does not load module files yet. The WASM host work (#28) will
-add the loader, including the ID comparison in step 3. The loader must
-follow these steps in order.
+Create the [WASM host](wasm-host.md) off the UI thread when opening
+a workbench. The host calls
+[`ModuleFile::read`](../crates/argone-policy/src/module_file.rs)
+with the expected ID from the core's list of modules. The file name
+does not establish the ID. The default file limit is 64 MiB.
 
-1. Call `TrustedKeys::built_in().signer(file)` to check the signature.
-   Stop on an invalid signature.
-2. Pass the same bytes and the result to `manifest::identify(file, signer)`.
-   It requires exactly one readable manifest, checks reserved IDs and pairs
-   the ID with its owner. Argone owns linked modules and modules signed by
-   Argone. A signed plugin's owner is its publisher's public key. An unsigned
-   plugin's owner is the SHA-256 digest of the whole file.
-3. Compare the ID with the one in the list of modules to load, from the
-   workbench or the installed plugin's record. For shipped files, identify
-   each file and look its ID up in that list. Never infer the expected ID
-   from the file name.
-4. Check that the host supports the interface version. Validate and compile
-   the same WebAssembly bytes that passed the checks.
+1. `TrustedKeys::built_in().signer(file)` checks the signature. An
+   invalid signature stops the check. A file may be unsigned.
+2. `manifest::identify(file, signer)` uses the same bytes. It requires
+   exactly one readable manifest, checks reserved IDs and pairs the
+   module ID with its owner. Argone owns linked modules and modules
+   signed by Argone. A signed plugin's owner is its publisher's public
+   key. An unsigned plugin's owner is the SHA-256 digest of the file.
+3. The declared module ID must match the expected ID.
+4. The interface major and minor versions must match `INTERFACE`.
+   The host currently accepts 0.1 with any patch version. For example,
+   0.1.9 passes and 0.2.0 fails.
+
+The host keeps the checked manifest, identity, path and SHA-256 digest.
+On first use, `ModuleFile::read_again` reads the file under the same size
+limit and compares its digest. A change fails that load. Wasmtime
+validates and compiles the bytes returned by this second read.
 
 For inspection alone, `manifest::read(file)` reads the declarations without
 checking the signer or the right to use the ID.

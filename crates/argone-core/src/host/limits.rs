@@ -1,121 +1,67 @@
-//! Set per-module resource limits and account for memory and table growth.
+//! Set workbench and module limits.
 
-use wasmtime::{Engine, ResourceLimiter, Result, Store};
-
-/// Limits for one module. Sizes are in bytes. The defaults have not yet
-/// been measured against a real module.
+/// Limits for each module and for the workbench. Sizes are in bytes.
+/// The defaults have not yet been measured against a real module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
+    /// Maximum size of one module file.
+    pub file: u64,
     /// Combined budget for linear memories and tables.
     pub memory: usize,
     /// Maximum observed ticks of continuous computation. One tick is 100 ms.
     pub ticks: u64,
     /// Maximum number of component handles in the store.
     pub handles: usize,
+    /// Maximum caller chains held by one module.
+    pub callers: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
     pub unfinished: usize,
-    /// Maximum requests this caller can have outstanding across all receivers.
+    /// Requests and answers for each caller, including the core.
+    pub requests: Allowance,
+    /// Bytes for requests and answers across the whole workbench.
+    pub total_bytes: usize,
+    /// Events held by each subscriber, counted by publisher.
+    pub events: Allowance,
+    /// Bytes for events across the whole workbench.
+    pub total_event_bytes: usize,
+}
+
+/// What one account can hold, across all its peers and with each peer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Allowance {
+    /// Maximum number of outstanding requests or events.
     pub requests: usize,
-    /// Maximum outstanding requests from this caller to one receiver.
+    /// Maximum outstanding requests or events with one peer.
     pub requests_per_peer: usize,
-    /// Total allowance for this caller's requests and answers.
+    /// Total bytes for requests or events. Request bytes include answers.
     pub bytes: usize,
-    /// Allowance for requests and answers between this caller and one receiver.
+    /// Bytes for requests or events with one peer. Request bytes include answers.
     pub bytes_per_peer: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            file: 64 << 20,
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            callers: 1024,
             unfinished: 512,
-            requests: 256,
-            requests_per_peer: 64,
-            bytes: 128 << 20,
-            bytes_per_peer: 32 << 20,
-        }
-    }
-}
-
-/// Per-module store data shared by host functions.
-pub struct State {
-    budget: Budget,
-}
-
-impl Limits {
-    /// Create a store that checks its deadline at the next epoch.
-    pub fn store(self, engine: &Engine) -> Store<State> {
-        let state = State {
-            budget: Budget {
-                remaining: self.memory,
+            total_bytes: 512 << 20,
+            total_event_bytes: 128 << 20,
+            events: Allowance {
+                requests: 512,
+                requests_per_peer: 64,
+                bytes: 32 << 20,
+                bytes_per_peer: 4 << 20,
             },
-        };
-        let mut store = Store::new(engine, state);
-        store.limiter(|state| &mut state.budget);
-        store.set_max_component_handles(self.handles);
-        // Allow the host to refuse data above one peer's share before Wasmtime traps.
-        store.set_hostcall_fuel(self.bytes_per_peer.saturating_mul(2));
-        store.set_epoch_deadline(1);
-        store
-    }
-}
-
-struct Budget {
-    remaining: usize,
-}
-
-impl Budget {
-    fn reserve(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-        size: usize,
-    ) -> bool {
-        if maximum.is_some_and(|max| desired > max) {
-            return false;
+            requests: Allowance {
+                requests: 256,
+                requests_per_peer: 64,
+                bytes: 128 << 20,
+                bytes_per_peer: 32 << 20,
+            },
         }
-        let Some(bytes) = (desired - current).checked_mul(size) else {
-            return false;
-        };
-        if bytes > self.remaining {
-            return false;
-        }
-        self.remaining -= bytes;
-        true
-    }
-}
-
-impl ResourceLimiter for Budget {
-    fn memory_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> Result<bool> {
-        Ok(self.reserve(current, desired, maximum, 1))
-    }
-
-    fn table_growing(
-        &mut self,
-        current: usize,
-        desired: usize,
-        maximum: Option<usize>,
-    ) -> Result<bool> {
-        Ok(self.reserve(current, desired, maximum, 16))
-    }
-
-    fn instances(&self) -> usize {
-        256
-    }
-
-    fn tables(&self) -> usize {
-        64
-    }
-
-    fn memories(&self) -> usize {
-        16
     }
 }

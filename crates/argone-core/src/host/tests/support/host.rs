@@ -1,0 +1,230 @@
+//! Exercise a workbench using only the public host interface.
+
+use crate::host::{Answer, Call, Ended, Host, Limits, Source, State, TimedEngine};
+use argone_policy::manifest;
+use argone_policy::module::ModuleId;
+use futures_executor::block_on;
+use futures_util::future::BoxFuture;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+use wasmtime::component::{Accessor, Instance, Linker};
+
+/// Leave room for several failed waits before the mutation runner stops the suite.
+pub const WAIT: Duration = Duration::from_secs(5);
+
+pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static) -> T {
+    within(move || block_on(answer))
+}
+
+pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(work());
+    });
+    receive.recv_timeout(WAIT).unwrap()
+}
+
+pub type Reports = Receiver<(ModuleId, Ended)>;
+
+pub struct Files {
+    directory: PathBuf,
+    pub paths: BTreeMap<ModuleId, PathBuf>,
+}
+
+impl Files {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let exe = std::env::current_exe().unwrap();
+        let directory = loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = exe.with_file_name(format!("workbench-{}-{number}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        Self {
+            directory,
+            paths: BTreeMap::new(),
+        }
+    }
+
+    pub fn add(&mut self, name: &str, component: &str) -> ModuleId {
+        self.add_with_subscriptions(name, component, &[])
+    }
+
+    pub fn add_with_subscriptions(
+        &mut self,
+        name: &str,
+        component: &str,
+        events: &[&str],
+    ) -> ModuleId {
+        let id: ModuleId = format!("test.{name}").parse().unwrap();
+        let path = self.directory.join(format!("{id}.wasm"));
+        let text = format!(
+            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nservices=['ping']\nsubscriptions={events:?}\n"
+        );
+        let bytes = wat::parse_str(component).unwrap();
+        fs::write(&path, manifest::embed(&bytes, text.as_bytes()).unwrap()).unwrap();
+        self.paths.insert(id.clone(), path);
+        id
+    }
+
+    pub fn open(
+        &self,
+        engine: TimedEngine,
+        limits: Limits,
+        link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
+    ) -> (Host, Reports) {
+        let (send, reports) = mpsc::channel();
+        let (host, errors) = Host::new(
+            engine,
+            self.paths.clone(),
+            &self.paths.keys().cloned().collect(),
+            limits,
+            link,
+            move |id, end| {
+                let _ = send.send((id.clone(), end));
+            },
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        (host, reports)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.directory).unwrap();
+    }
+}
+
+pub fn command(host: &Host, id: &ModuleId) -> Answer<u32> {
+    host.request(id, Source::User, 0, ping_call())
+}
+
+pub type PlainCall<T> = Box<
+    dyn for<'a> FnOnce(&'a Accessor<State>, Instance) -> BoxFuture<'a, wasmtime::Result<(T, usize)>>
+        + Send,
+>;
+
+pub fn without_caller<T: 'static>(call: PlainCall<T>) -> Call<T> {
+    Box::new(move |cx, instance, caller| {
+        cx.with(|mut ctx| ctx.data_mut().take_caller(caller))
+            .unwrap();
+        call(cx, instance)
+    })
+}
+
+pub fn ping_call() -> Call<u32> {
+    without_caller(Box::new(|accessor, instance| {
+        Box::pin(async move {
+            let ping = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, "ping"))?;
+            let (result,) = ping.call_concurrent(accessor, ()).await?;
+            Ok((result, 4))
+        })
+    }))
+}
+
+pub const PING: &str = r#"(component
+    (core module $m (func (export "ping") (result i32) i32.const 42))
+    (core instance $i (instantiate $m))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+pub const ASYNC: &str = r#"(component
+    (import "record" (func $record async))
+    (core func $record (canon lower (func $record) async))
+    (core func $new (canon waitable-set.new))
+    (core func $join (canon waitable.join))
+    (core func $drop-set (canon waitable-set.drop))
+    (core func $drop-task (canon subtask.drop))
+    (core func $cancel (canon subtask.cancel))
+    (core func $return (canon task.return (result u32)))
+    (core module $m
+        (import "" "record" (func $record (result i32)))
+        (import "" "new" (func $new (result i32)))
+        (import "" "join" (func $join (param i32 i32)))
+        (import "" "drop-set" (func $drop-set (param i32)))
+        (import "" "drop-task" (func $drop-task (param i32)))
+        (import "" "cancel" (func $cancel (param i32) (result i32)))
+        (import "" "return" (func $return (param i32)))
+        (global $set (mut i32) (i32.const 0))
+        (global $returned (mut i32) (i32.const 0))
+        (func (export "pong") (result i32)
+            (call $return (global.get $returned))
+            i32.const 0)
+        (func $done (result i32)
+            (global.set $returned (i32.const 1))
+            (call $return (i32.const 42))
+            i32.const 0)
+        (func (export "ping") (result i32) (local $task i32)
+            (local.set $task (i32.shr_u (call $record) (i32.const 4)))
+            (if (i32.eqz (local.get $task)) (then (return (call $done))))
+            (global.set $set (call $new))
+            (call $join (local.get $task) (global.get $set))
+            (i32.or (i32.shl (global.get $set) (i32.const 4)) (i32.const 2)))
+        (func (export "callback") (param i32 i32 i32) (result i32)
+            (call $drop-task (local.get 1))
+            (call $drop-set (global.get $set))
+            call $done))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "record" (func $record))
+        (export "new" (func $new))
+        (export "join" (func $join))
+        (export "drop-set" (func $drop-set))
+        (export "drop-task" (func $drop-task))
+        (export "cancel" (func $cancel))
+        (export "return" (func $return))))))
+    (func (export "pong") async (result u32)
+        (canon lift (core func $i "pong") async (callback (core func $i "callback"))))
+    (func (export "ping") async (result u32)
+        (canon lift (core func $i "ping") async (callback (core func $i "callback")))))"#;
+
+pub const LOOP: &str = r#"(component
+    (import "started" (func $started))
+    (core func $started (canon lower (func $started)))
+    (core module $m
+        (import "" "started" (func $started))
+        (func (export "ping") (result i32)
+            call $started (loop br 0) unreachable))
+    (core instance $i (instantiate $m
+        (with "" (instance (export "started" (func $started))))))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+pub const CALLERS: &str = r#"(component
+    (type $core (instance
+        (export "caller" (type (sub resource)))
+        (type $owned (own 0))
+        (export "begin" (func (result $owned)))))
+    (import "argone:test/core" (instance $core (type $core)))
+    (alias export $core "caller" (type $caller))
+    (alias export $core "begin" (func $begin))
+    (core func $begin (canon lower (func $begin)))
+    (core func $drop (canon resource.drop $caller))
+    (core module $m
+        (import "" "begin" (func $begin (result i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (func (export "start") (result i32) call $begin)
+        (func (export "ping") (result i32) call $begin call $drop i32.const 42)
+        (func (export "release") (param i32) local.get 0 call $drop)
+        (func (export "number") (param i32) (result i32) local.get 0)
+        (func (export "fill") (param $count i32)
+            (loop $again
+                (drop (call $begin))
+                (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "begin" (func $begin))
+        (export "drop" (func $drop))))))
+    (func (export "start") (result (own $caller)) (canon lift (core func $i "start")))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping")))
+    (func (export "keep") (param "handle" (own $caller)) (result u32)
+        (canon lift (core func $i "number")))
+    (func (export "take") (param "number" u32) (result (own $caller))
+        (canon lift (core func $i "number")))
+    (func (export "release") (param "number" u32) (canon lift (core func $i "release")))
+    (func (export "fill") (param "count" u32) (canon lift (core func $i "fill"))))"#;

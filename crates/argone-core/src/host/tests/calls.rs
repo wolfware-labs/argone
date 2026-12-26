@@ -1,20 +1,22 @@
 //! Test calls between modules, cancellation and request allowances.
 
-#[path = "support/answers_first.rs"]
-mod answers_first;
-#[path = "support/loop_wait.rs"]
-mod loop_wait;
-mod support;
-
-use argone_core::host::{Ended, Limits, Module, Permits, RequestError, engine};
+use super::answers_first;
+use super::loop_wait::LOOP_WAIT;
+use super::support::{
+    ASYNC, PING, WAIT, module, ping, ping_with, start_module, test_permits, wait,
+};
+use super::support::{CALLERS, simple_request};
+use crate::host::table::Origin;
+use crate::host::{Allowance, Ended, Limits, Module, Permits, RequestError, engine};
+use crate::host::{Answer, Call, Permit, State, link_callers, start};
+use argone_policy::chain::Chain;
+use argone_policy::module::{Identity, Owner};
 use futures_channel::oneshot;
-use loop_wait::LOOP_WAIT;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
-use wasmtime::component::Component;
+use wasmtime::component::{Accessor, Component, Instance, Resource};
 
 #[test]
 fn request_errors_say_what_happened() {
@@ -75,11 +77,12 @@ fn receiver_survives(exit: Exit) {
         Exit::Stop => ASYNC.to_owned(),
     };
     let (caller, reports) = module(&text, move |linker| {
-        let permits = Permits::new(Limits::default());
+        let permits = test_permits(Limits::default());
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let started = started.clone();
             let finished = finished.clone();
-            let answer = target.request(
+            let answer = simple_request(
+                &target,
                 permits.take(0, 0).unwrap(),
                 Box::new(move |cx, instance| {
                     Box::pin(async move {
@@ -156,7 +159,7 @@ fn call_back(mode: Mode) {
     let computing = Mutex::new(computing);
     let (send, returned) = mpsc::channel();
     let (receiver, _) = module(ASYNC, move |linker| {
-        let permits = Permits::new(Limits::default());
+        let permits = test_permits(Limits::default());
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let a = target.get().unwrap().upgrade().unwrap();
             if mode == Mode::Computing {
@@ -164,7 +167,8 @@ fn call_back(mode: Mode) {
             }
             let (scheduled, pending_call) = oneshot::channel();
             let send = send.clone();
-            let answer = a.request(
+            let answer = simple_request(
+                &a,
                 permits.take(0, 0).unwrap(),
                 Box::new(move |cx, instance| {
                     Box::pin(async move {
@@ -268,10 +272,11 @@ fn a_call_back_waits_behind_a_sync_import() {
 
 #[test]
 fn canceled_requests_count_until_they_finish() {
-    let permits = Permits::new(Limits::default());
+    let permits = test_permits(Limits::default());
     let (silent, _) = module(PING, |_| Ok(()));
     for _ in 0..64 {
-        drop(silent.request::<()>(
+        drop(simple_request::<()>(
+            &silent,
             permits.take(0, 0).unwrap(),
             Box::new(|_, _| Box::pin(pending())),
         ));
@@ -282,13 +287,17 @@ fn canceled_requests_count_until_they_finish() {
 
 #[test]
 fn a_silent_receiver_blocks_only_itself() {
-    let permits = Permits::new(Limits {
-        requests_per_peer: 1,
+    let permits = test_permits(Limits {
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     let (silent, _) = module(PING, |_| Ok(()));
     let (other, _) = module(PING, |_| Ok(()));
-    let blocked = silent.request::<()>(
+    let blocked = simple_request::<()>(
+        &silent,
         permits.take(0, 0).unwrap(),
         Box::new(|_, _| Box::pin(pending())),
     );
@@ -301,7 +310,7 @@ fn a_silent_receiver_blocks_only_itself() {
 
 #[test]
 fn all_receivers_share_one_total() {
-    let permits = Permits::new(Limits::default());
+    let permits = test_permits(Limits::default());
     let held: Vec<_> = (0..256).map(|n| permits.take(n / 64, 0).unwrap()).collect();
     assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
     drop(held);
@@ -313,10 +322,11 @@ fn a_full_receiver_is_busy_and_still_answers() {
     let (receiver, _) = module(PING, |_| Ok(()));
     let mut waiting = Vec::new();
     for _ in 0..8 {
-        let account = Permits::new(Limits::default());
+        let account = test_permits(Limits::default());
         for _ in 0..64 {
             let (release, pause) = oneshot::channel();
-            let answer = receiver.request(
+            let answer = simple_request(
+                &receiver,
                 account.take(0, 0).unwrap(),
                 Box::new(move |_, _| {
                     Box::pin(async move {
@@ -328,8 +338,11 @@ fn a_full_receiver_is_busy_and_still_answers() {
             waiting.push((release, answer));
         }
     }
-    let ninth = Permits::new(Limits {
-        requests_per_peer: 1,
+    let ninth = test_permits(Limits {
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     let request = || ping_with(&receiver, ninth.take(0, 0).unwrap());
@@ -376,13 +389,17 @@ fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits<u32>) {
 #[test]
 fn work_started_by_the_call_itself_counts() {
     let limits = Limits {
-        requests_per_peer: 1,
+        requests: Allowance {
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     };
     let (started, waiting) = mpsc::channel();
     let (receiver, _) = answers_then_waits(limits, started);
-    let account = Permits::new(limits);
-    let answer = receiver.request(
+    let account = test_permits(limits);
+    let answer = simple_request(
+        &receiver,
         account.take(0, 0).unwrap(),
         Box::new(|cx, instance| {
             let ping = cx
@@ -413,19 +430,23 @@ fn a_request_counts_until_its_work_ends() {
         let (started, waiting) = mpsc::channel();
         let limits = Limits {
             unfinished: if matches!(end, End::Trap) { 2 } else { 1 },
-            requests_per_peer: 1,
+            requests: Allowance {
+                requests_per_peer: 1,
+                ..Limits::default().requests
+            },
             ..Limits::default()
         };
         let (receiver, reports) = answers_then_waits(limits, started);
-        let account = Permits::new(limits);
+        let account = test_permits(limits);
         let answer = ping_with(&receiver, account.take(0, 0).unwrap());
         let resume = waiting.recv_timeout(WAIT).unwrap();
         assert_eq!(wait(answer), Ok(42));
         assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
 
-        let other = Permits::new(limits);
+        let other = test_permits(limits);
         let next = || {
-            receiver.request(
+            simple_request(
+                &receiver,
                 other.take(0, 0).unwrap(),
                 Box::new(|cx, instance| {
                     Box::pin(async move {
@@ -443,7 +464,8 @@ fn a_request_counts_until_its_work_ends() {
         match end {
             End::Resume => {
                 resume_and_wait(resume, &account);
-                let answer = receiver.request(
+                let answer = simple_request(
+                    &receiver,
                     other.take(0, 0).unwrap(),
                     Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
                 );
@@ -464,7 +486,10 @@ fn a_request_counts_until_its_work_ends() {
 
 fn copy_limits() -> Limits {
     Limits {
-        bytes_per_peer: 65_536,
+        requests: Allowance {
+            bytes_per_peer: 65_536,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     }
 }
@@ -490,9 +515,10 @@ fn a_large_answer_is_dropped_and_the_module_lives() {
         move |engine| Component::from_binary(engine, &bytes),
         |_| Ok(()),
     );
-    let account = Permits::new(copy_limits());
+    let account = test_permits(copy_limits());
     let answer = |size| {
-        wait(module.request(
+        wait(simple_request(
+            &module,
             account.take(0, 0).unwrap(),
             Box::new(move |cx, instance| {
                 Box::pin(async move {
@@ -537,7 +563,7 @@ fn a_large_request_is_refused_and_its_sender_lives() {
             copy_limits(),
             move |engine| Component::from_binary(engine, &bytes),
             move |linker| {
-                let account = Permits::new(copy_limits());
+                let account = test_permits(copy_limits());
                 linker
                     .root()
                     .func_wrap("send", move |_, (text,): (String,)| {
@@ -562,18 +588,24 @@ fn a_large_request_is_refused_and_its_sender_lives() {
 }
 
 fn small() -> Permits<u8> {
-    Permits::new(Limits {
-        bytes: 12,
-        bytes_per_peer: 8,
+    test_permits(Limits {
+        requests: Allowance {
+            bytes: 12,
+            bytes_per_peer: 8,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     })
 }
 
 #[test]
 fn the_total_byte_limit_can_be_smaller_than_the_peer_limit() {
-    let permits = Permits::new(Limits {
-        bytes: 4,
-        bytes_per_peer: 8,
+    let permits = test_permits(Limits {
+        requests: Allowance {
+            bytes: 4,
+            bytes_per_peer: 8,
+            ..Limits::default().requests
+        },
         ..Limits::default()
     });
     assert_eq!(permits.take(0, 5).err(), Some(RequestError::TooLarge));
@@ -602,7 +634,8 @@ fn an_answer_is_charged_to_its_caller() {
     let (send, ran) = mpsc::channel();
     let request = |bytes| {
         let send = send.clone();
-        receiver.request(
+        simple_request(
+            &receiver,
             permits.take(0, bytes).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -630,7 +663,8 @@ fn errors_tell_whether_the_work_started() {
         let (resume, pause) = mpsc::channel();
         let (receiver, reports) = module(PING, |_| Ok(()));
         let permits = small();
-        let running = receiver.request::<()>(
+        let running = simple_request::<()>(
+            &receiver,
             permits.take(0, 4).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
@@ -680,7 +714,8 @@ fn permits_come_back() {
     assert!(permits.take(0, 8).is_ok());
 
     let (silent, reports) = module(PING, |_| Ok(()));
-    let blocked = silent.request::<()>(
+    let blocked = simple_request::<()>(
+        &silent,
         permits.take(0, 8).unwrap(),
         Box::new(|_, _| Box::pin(pending())),
     );
@@ -705,7 +740,8 @@ fn a_stopped_module_skips_queued_work() {
     let permits = small();
     let receiver = Arc::new(receiver);
     let last = receiver.clone();
-    let first = receiver.request(
+    let first = simple_request(
+        &receiver,
         permits.take(0, 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
@@ -716,7 +752,8 @@ fn a_stopped_module_skips_queued_work() {
     );
     let ran = Arc::new(AtomicBool::new(false));
     let flag = ran.clone();
-    let second = receiver.request(
+    let second = simple_request(
+        &receiver,
         permits.take(0, 0).unwrap(),
         Box::new(move |_, _| {
             flag.store(true, Ordering::Release);
@@ -729,4 +766,196 @@ fn a_stopped_module_skips_queued_work() {
     assert_eq!(wait(second), Err(RequestError::Unavailable));
     assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
     assert!(!ran.load(Ordering::Acquire));
+}
+
+fn caller_module(name: &str, limits: Limits) -> (Module, Identity, mpsc::Receiver<Ended>) {
+    let identity = Identity::new(format!("test.{name}").parse().unwrap(), Owner::Argone).unwrap();
+    let mut origin = Origin::isolated();
+    origin.identity = identity.clone();
+    let bytes = wat::parse_str(CALLERS).unwrap();
+    let (send, reports) = mpsc::channel();
+    let module = start(
+        &engine().unwrap(),
+        limits,
+        origin,
+        move |engine| Component::from_binary(engine, &bytes),
+        |linker| link_callers(&mut linker.instance("argone:test/core")?),
+        || {},
+        move |end| {
+            let _ = send.send(end);
+        },
+    )
+    .unwrap();
+    (module, identity, reports)
+}
+
+fn permit() -> Permit {
+    test_permits(Limits::default()).take(0, 0).unwrap()
+}
+
+async fn keep(
+    cx: &Accessor<State>,
+    instance: Instance,
+    caller: Resource<Chain>,
+) -> wasmtime::Result<u32> {
+    let keep = cx.with(|ctx| instance.get_typed_func::<(Resource<Chain>,), (u32,)>(ctx, "keep"))?;
+    let (number,) = keep.call_concurrent(cx, (caller,)).await?;
+    Ok(number)
+}
+
+fn take(module: &Module, number: u32) -> Answer<Chain> {
+    simple_request(
+        module,
+        permit(),
+        Box::new(move |cx, instance| {
+            Box::pin(async move {
+                let take = cx.with(|ctx| {
+                    instance.get_typed_func::<(u32,), (Resource<Chain>,)>(ctx, "take")
+                })?;
+                let (handle,) = take.call_concurrent(cx, (number,)).await?;
+                let chain = cx.with(|mut cx| cx.data_mut().take_caller(handle))?;
+                Ok((chain, 0))
+            })
+        }),
+    )
+}
+
+fn retain(module: &Module, chain: Chain) -> u32 {
+    wait(module.request(
+        permit(),
+        chain,
+        Box::new(|cx, instance, caller| {
+            Box::pin(async move { Ok((keep(cx, instance, caller).await?, 4)) })
+        }),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_request_carries_its_chain() {
+    let (a, first, _) = caller_module("a", Limits::default());
+    let (b, middle, _) = caller_module("b", Limits::default());
+    let (c, last, _) = caller_module("c", Limits::default());
+    let expected = [first, middle.clone(), last.clone()];
+    let inspect: Call<Chain> = Box::new(|cx, _, caller| {
+        Box::pin(async move {
+            let chain = cx.with(|mut cx| cx.data_mut().take_caller(caller))?;
+            Ok((chain, 0))
+        })
+    });
+    let forward: Call<Chain> = Box::new(move |cx, _, caller| {
+        Box::pin(async move {
+            let chain = cx.with(|mut cx| cx.data_mut().take_caller(caller))?;
+            let seen = c.request(permit(), chain.pass_to(&last), inspect).await?;
+            Ok((seen, 0))
+        })
+    });
+    let answer = simple_request(
+        &a,
+        permit(),
+        Box::new(move |cx, instance| {
+            Box::pin(async move {
+                let start =
+                    cx.with(|ctx| instance.get_typed_func::<(), (Resource<Chain>,)>(ctx, "start"))?;
+                let (caller,) = start.call_concurrent(cx, ()).await?;
+                let chain = cx.with(|mut cx| cx.data_mut().take_caller(caller))?;
+                let seen = b.request(permit(), chain.pass_to(&middle), forward).await?;
+                Ok((seen, 0))
+            })
+        }),
+    );
+    assert_eq!(wait(answer).unwrap().modules(), expected);
+}
+
+#[test]
+fn a_kept_handle_keeps_its_chain() {
+    let (b, receiver, _) = caller_module("b", Limits::default());
+    let a = Identity::new("test.a".parse().unwrap(), Owner::Argone).unwrap();
+    let number = retain(&b, Chain::begin(&a).pass_to(&receiver));
+    assert_eq!(wait(ping(&b)), Ok(42));
+    assert_eq!(wait(take(&b, number)).unwrap().modules(), [a, receiver]);
+}
+
+#[test]
+fn the_1025th_handle_stops_the_module() {
+    let (module, _, reports) = caller_module("a", Limits::default());
+    let (send, full) = mpsc::channel();
+    let answer = simple_request(
+        &module,
+        permit(),
+        Box::new(move |cx, instance| {
+            Box::pin(async move {
+                let fill = cx.with(|ctx| instance.get_typed_func::<(u32,), ()>(ctx, "fill"))?;
+                fill.call_concurrent(cx, (1024,)).await?;
+                send.send(()).unwrap();
+                fill.call_concurrent(cx, (1,)).await?;
+                Ok(((), 0))
+            })
+        }),
+    );
+    full.recv_timeout(WAIT).unwrap();
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+    let end = reports.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(&end, Ended::Failed(text) if text.contains("resource table has no free keys")),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn a_full_receiver_refuses_the_request() {
+    let limits = Limits {
+        callers: 1,
+        unfinished: 2,
+        requests: Allowance {
+            requests_per_peer: 2,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (module, id, reports) = caller_module("a", limits);
+    let permits = test_permits(limits);
+    let (send, ready) = mpsc::channel();
+    let (resume, held) = oneshot::channel();
+    let first = module.request(
+        permits.take(0, 0).unwrap(),
+        Chain::begin(&id),
+        Box::new(move |cx, instance, caller| {
+            Box::pin(async move {
+                let number = keep(cx, instance, caller).await?;
+                send.send(()).unwrap();
+                held.await.unwrap();
+                let release =
+                    cx.with(|ctx| instance.get_typed_func::<(u32,), ()>(ctx, "release"))?;
+                release.call_concurrent(cx, (number,)).await?;
+                Ok(((), 0))
+            })
+        }),
+    );
+    ready.recv_timeout(WAIT).unwrap();
+    let second = ping_with(&module, permits.take(0, 0).unwrap());
+    assert_eq!(wait(second), Err(RequestError::Busy));
+    let next = permits.take(0, 0).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(wait(first), Ok(()));
+    assert_eq!(wait(ping_with(&module, next)), Ok(42));
+    module.stop();
+    assert_eq!(reports.recv_timeout(WAIT), Ok(Ended::Stopped));
+}
+
+#[test]
+fn a_copied_number_never_gives_the_other_chain() {
+    let (a, first, _) = caller_module("a", Limits::default());
+    let (b, second, _) = caller_module("b", Limits::default());
+    let (empty, _, reports) = caller_module("empty", Limits::default());
+    let number = retain(&a, Chain::begin(&first));
+    assert_eq!(retain(&b, Chain::begin(&second)), number);
+    assert_eq!(wait(take(&empty, number)), Err(RequestError::Interrupted));
+    let end = reports.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(&end, Ended::Failed(text) if text.contains("unknown handle index")),
+        "{end:?}"
+    );
+    assert_eq!(wait(take(&b, number)).unwrap().modules(), [second]);
+    assert_eq!(wait(take(&a, number)).unwrap().modules(), [first]);
 }

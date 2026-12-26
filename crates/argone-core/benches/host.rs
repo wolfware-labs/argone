@@ -1,87 +1,496 @@
-//! Exercise the component host with small in-memory modules.
+//! Exercise the public host interface with small modules on disk.
 
+use argone_core::host;
 use argone_core::host::{
-    Ended, Limits, Module, Permit, Permits, RequestError, TimedEngine, engine,
-    engine_with_manual_ticks,
+    Ended, Host, Limits, RequestError, Source, TimedEngine, engine, engine_with_manual_ticks,
 };
+use argone_policy::chain::Chain;
+use argone_policy::module::ModuleId;
+use argone_policy::module_file::FileError;
+use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
+use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::io;
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
-use support::{ASYNC, PING, WAIT, module, ping, ping_with, start_module, wait};
-use wasmtime::component::Component;
+use std::sync::{Arc, mpsc};
+use support::{
+    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
+};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
-#[path = "../tests/support/mod.rs"]
+#[path = "../src/host/tests/support/host.rs"]
 mod support;
 
-type Running = (Module, Receiver<Ended>);
+type Running = (Host, ModuleId, Reports);
 
 fn main() -> io::Result<()> {
     let engine = engine().unwrap();
-    let permits = Permits::new(Limits::default());
-    let take = || permits.take(black_box(0), black_box(4)).unwrap();
-    let mut permit = take();
-    permit.grow(4).unwrap();
-    drop(permit);
-    bench::measure("host.permit", 100_000, take)?;
-
-    let bytes: Arc<[u8]> = wat::parse_str(PING).unwrap().into();
+    let mut files = Files::new();
+    let id = files.add("small", PING);
     let launch = || {
-        let bytes = black_box(bytes.clone());
-        let (module, reports) = start_module(
-            &engine,
-            Limits::default(),
-            move |engine| Component::from_binary(engine, &bytes),
-            |_| Ok(()),
-        );
-        let answer = block_on(ping_with(&module, take())).unwrap();
-        ((module, reports), answer)
+        let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        let answer = block_on(command(&host, &id)).unwrap();
+        ((host, id.clone(), reports), answer)
     };
     let (idle, first) = launch();
     assert_eq!(first, 42);
     bench::measure("host.start.small", 20, launch)?;
 
-    let call = || block_on(ping_with(black_box(&idle.0), take())).unwrap();
+    let call = || block_on(command(black_box(&idle.0), &id)).unwrap();
     assert_eq!(call(), 42);
-    bench::measure("host.call", 10_000, call)?;
+    bench::measure("host.request.running", 10_000, call)?;
     stop(idle);
     measure_stop("host.stop.idle", launch().0)?;
 
-    failing_payload(launch().0, take());
+    let disable = |(host, id, reports): Running| {
+        host.set_enabled(&BTreeSet::new());
+        assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
+    };
+    disable(launch().0);
     let mut prepared = Some(launch().0);
-    bench::measure("host.call.panic", 1, || {
-        failing_payload(black_box(prepared.take().unwrap()), take())
+    bench::measure("host.disable", 1, || {
+        disable(black_box(prepared.take().unwrap()))
     })?;
 
-    let (receiver, _) = module(PING, |_| Ok(()));
-    let (caller, reports) = module(ASYNC, move |linker| {
-        let account = Permits::new(Limits::default());
-        linker.root().func_wrap_concurrent("record", move |_, ()| {
-            let reply = ping_with(&receiver, account.take(0, 0).unwrap());
+    let restart = |(host, id, reports): &Running| {
+        host.restart(id);
+        assert_eq!(block_on(command(host, id)), Ok(42));
+        assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
+    };
+    let prepared = launch().0;
+    restart(&prepared);
+    bench::measure("host.restart", 20, || restart(black_box(&prepared)))?;
+    stop(prepared);
+
+    failing_payload(launch().0);
+    let mut prepared = Some(launch().0);
+    bench::measure("host.call.panic", 1, || {
+        failing_payload(black_box(prepared.take().unwrap()))
+    })?;
+
+    open(&engine)?;
+    load_failure(&engine)?;
+    full_budget(&engine)?;
+    full_subscriber(&engine)?;
+    stop_waiting(&engine)?;
+    shared(&engine)?;
+    callers(&engine)?;
+    between(&engine)?;
+    publish(&engine)?;
+    activity(&engine)?;
+    text()?;
+    memory()?;
+    computation()
+}
+
+fn open(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    for i in 0..8 {
+        files.add(&format!("module{i}"), PING);
+    }
+    let open = || files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let (host, _) = open();
+    assert_eq!(host.manifests().len(), 8);
+    assert_eq!(host.providers("ping").len(), 8);
+    bench::measure("host.open.8", 100, open)?;
+    bench::measure("host.manifests.8", 1000, || black_box(&host).manifests())?;
+    bench::measure("host.providers.8", 1000, || {
+        black_box(&host).providers("ping")
+    })?;
+    let id = files.paths.keys().next().unwrap();
+    let first = |host: Host| block_on(host.request(id, Source::Core, 0, ping_call())).unwrap();
+    assert_eq!(first(host), 42);
+    let mut prepared = Some(open().0);
+    bench::measure("host.request.first", 1, || {
+        first(black_box(prepared.take().unwrap()))
+    })
+}
+
+fn load_failure(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("changed", PING);
+    let refuse = || {
+        Host::new(
+            engine.clone(),
+            black_box(files.paths.clone()),
+            &BTreeSet::from([id.clone()]),
+            Limits {
+                file: 1,
+                ..Limits::default()
+            },
+            |_| Ok(()),
+            |_, _| {},
+        )
+    };
+    let (empty, errors) = refuse();
+    assert!(empty.manifests().is_empty());
+    assert!(matches!(errors.as_slice(), [(module, FileError::TooLarge)] if *module == id));
+    bench::measure("host.open.refused", 100, refuse)?;
+
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    files.add("changed", &PING.replace("42", "43"));
+    let load = || {
+        let result = block_on(command(black_box(&host), &id));
+        let report = reports.recv_timeout(WAIT).unwrap();
+        (result, report)
+    };
+    assert_eq!(
+        load(),
+        (
+            Err(RequestError::Unavailable),
+            (id.clone(), Ended::Failed("the module file changed".into()))
+        )
+    );
+    bench::measure("host.load.changed", 20, load)?;
+    let down = || block_on(black_box(&host).request(&id, Source::Core, 0, ping_call()));
+    assert_eq!(down(), Err(RequestError::Unavailable));
+    bench::measure("host.request.down", 1000, down)
+}
+
+fn full_budget(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let caller = files.add("caller", PING);
+    let receiver = files.add("receiver", PING);
+    let limits = Limits {
+        total_bytes: 24,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+    let (load, chain) = source(&host, &caller);
+    let sender = Source::Module {
+        caller: &caller,
+        load,
+        chain: &chain,
+    };
+    // One module uses its four bytes and all twelve shared bytes.
+    let held = host.request::<()>(
+        &receiver,
+        sender,
+        16,
+        without_caller(Box::new(|_, _| Box::pin(std::future::pending()))),
+    );
+    let ask =
+        |bytes| block_on(black_box(&host).request(&receiver, Source::User, bytes, ping_call()));
+    assert_eq!(ask(5), Err(RequestError::Busy));
+    bench::measure("host.request.busy", 1000, || ask(5))?;
+    assert_eq!(ask(17), Err(RequestError::TooLarge));
+    bench::measure("host.request.large", 1000, || ask(17))?;
+    assert_eq!(ask(1), Err(RequestError::AnswerDropped));
+    bench::measure("host.answer.dropped", 1000, || ask(1))?;
+    assert_eq!(ask(0), Ok(42));
+
+    host.stop(&caller);
+    assert_eq!(held.now_or_never(), Some(Err(RequestError::Interrupted)));
+    let stale = || block_on(black_box(&host).request(&receiver, sender, 0, ping_call()));
+    assert_eq!(stale(), Err(RequestError::Unavailable));
+    bench::measure("host.request.stale", 1000, stale)
+}
+
+fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let publisher = files.add("publisher", PING);
+    let id = files.add_with_subscriptions("listener", PING, &["changed"]);
+    let mut inbox = Limits::default();
+    inbox.events.requests = 1;
+    let receiver = Limits {
+        unfinished: 1,
+        ..Limits::default()
+    };
+    for (limits, name) in [
+        (inbox, "host.publish.inbox"),
+        (receiver, "host.publish.receiver"),
+    ] {
+        let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+        let (load, chain) = source(&host, &publisher);
+        let (started, running) = mpsc::channel();
+        host.publish("changed", &publisher, load, &chain, 1, move |missed| {
+            assert!(!missed);
+            let started = started.clone();
+            without_caller(Box::new(move |_, _| {
+                started.send(()).unwrap();
+                Box::pin(std::future::pending())
+            }))
+        })
+        .unwrap();
+        running.recv_timeout(WAIT).unwrap();
+        let skip = || {
+            black_box(&host)
+                .publish("changed", &publisher, load, &chain, 1, |_| {
+                    panic!("delivered to a full subscriber")
+                })
+                .unwrap()
+        };
+        skip();
+        let progress = host
+            .activity()
+            .into_iter()
+            .find(|entry| entry.module == id)
+            .unwrap();
+        assert_eq!(progress.unfinished, 1);
+        assert_eq!(progress.at_limit, limits.unfinished == 1);
+        bench::measure(name, 1000, skip)?;
+    }
+
+    let limits = Limits {
+        callers: 1,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
+    let (load, chain) = source(&host, &publisher);
+    // Leave the only caller handle in the store.
+    wait(host.request(
+        &id,
+        Source::User,
+        0,
+        Box::new(|_, _, _| Box::pin(async { Ok(((), 0)) })),
+    ))
+    .unwrap();
+    let refuse = || {
+        let (send, dropped) = mpsc::channel();
+        black_box(&host)
+            .publish("changed", &publisher, load, &chain, 1, move |_| {
+                let _ = send.send(());
+                without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) })))
+            })
+            .unwrap();
+        assert_eq!(
+            dropped.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    };
+    refuse();
+    bench::measure("host.publish.caller", 1000, refuse)?;
+
+    let skip = |size| {
+        black_box(&host).publish("changed", &publisher, load, &chain, size, |_| {
+            panic!("delivered a refused event")
+        })
+    };
+    assert_eq!(skip(usize::MAX), Err(RequestError::TooLarge));
+    bench::measure("host.publish.large", 1000, || skip(usize::MAX))?;
+    host.stop(&publisher);
+    assert_eq!(skip(1), Err(RequestError::Unavailable));
+    bench::measure("host.publish.stale", 1000, || skip(1))
+}
+
+fn stop_waiting(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let caller = files.add("caller", PING);
+    let receiver = files.add("receiver", PING);
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let prepare = || {
+        let (load, chain) = source(&host, &caller);
+        let sender = Source::Module {
+            caller: &caller,
+            load,
+            chain: &chain,
+        };
+        let (started, running) = mpsc::channel();
+        let held = host.request::<()>(
+            &receiver,
+            sender,
+            0,
+            without_caller(Box::new(move |_, _| {
+                started.send(()).unwrap();
+                Box::pin(std::future::pending())
+            })),
+        );
+        running.recv_timeout(WAIT).unwrap();
+        held
+    };
+    let stop = |answer: host::Answer<()>| {
+        black_box(&host).stop(&caller);
+        assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Ok((caller.clone(), Ended::Stopped))
+        );
+    };
+    stop(prepare());
+    let mut pending = Some(prepare());
+    bench::measure("host.stop.waiting", 1, || stop(pending.take().unwrap()))
+}
+
+fn shared(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("shared", PING);
+    let limits = Limits {
+        total_bytes: 64,
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine.clone(), limits, |_| Ok(()));
+    // Charge one byte above the core's 16-byte part, then the four-byte answer.
+    let call = || block_on(black_box(&host).request(&id, Source::User, 17, ping_call())).unwrap();
+    assert_eq!(call(), 42);
+    bench::measure("host.request.shared", 10_000, call)?;
+    stop((host, id, reports));
+    Ok(())
+}
+
+fn callers(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("callers", CALLERS);
+    let open = |callers| {
+        let limits = Limits {
+            callers,
+            ..Limits::default()
+        };
+        files.open(engine.clone(), limits, |linker| {
+            host::link_callers(&mut linker.instance("argone:test/core")?)
+        })
+    };
+    let (host, reports) = open(1);
+    let begin = || block_on(command(black_box(&host), &id)).unwrap();
+    assert_eq!(begin(), 42);
+    bench::measure("host.caller.begin", 1000, begin)?;
+    stop((host, id.clone(), reports));
+
+    let (host, reports) = open(0);
+    let refuse = || block_on(command(black_box(&host), &id)).unwrap_err();
+    assert_eq!(refuse(), RequestError::Busy);
+    bench::measure("host.caller.full", 1000, refuse)?;
+    stop((host, id, reports));
+    Ok(())
+}
+
+fn between(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let receiver = files.add("receiver", PING);
+    let caller = files.add("caller", ASYNC);
+    let (host, reports) = files.open(engine.clone(), Limits::default(), move |linker| {
+        let receiver = receiver.clone();
+        linker.root().func_wrap_concurrent("record", move |cx, ()| {
+            let reply = cx.with(|mut cx| {
+                let state = cx.data_mut();
+                let source = Source::Module {
+                    caller: state.identity().id(),
+                    load: state.load(),
+                    chain: &Chain::begin(state.identity()),
+                };
+                state
+                    .host()
+                    .unwrap()
+                    .request(&receiver, source, 0, ping_call())
+            });
             Box::pin(async move {
                 wasmtime::ensure!(reply.await == Ok(42), "unexpected answer");
                 Ok(())
             })
         })
     });
-    assert_eq!(wait(ping(&caller)), Ok(42));
-    bench::measure("host.call.between", 1000, || {
-        block_on(ping_with(black_box(&caller), take())).unwrap()
+    assert_eq!(wait(command(&host, &caller)), Ok(42));
+    bench::measure("host.request.between", 1000, || {
+        block_on(command(black_box(&host), &caller)).unwrap()
     })?;
-    stop((caller, reports));
-
-    text()?;
-    memory()?;
-    computation()
+    stop((host, caller, reports));
+    Ok(())
 }
 
-fn stop((module, reports): Running) {
-    module.stop();
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
+fn source(host: &Host, id: &ModuleId) -> (LoadId, Chain) {
+    wait(host.request(
+        id,
+        Source::User,
+        0,
+        Box::new(|cx, _, caller| {
+            Box::pin(async move {
+                let source = cx.with(|mut cx| {
+                    let state = cx.data_mut();
+                    (state.load(), state.take_caller(caller).unwrap())
+                });
+                Ok((source, 0))
+            })
+        }),
+    ))
+    .unwrap()
+}
+
+fn activity(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ids: Vec<_> = (0..8)
+        .map(|i| files.add(&format!("module{i}"), PING))
+        .collect();
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let mut held = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        let (load, chain) = source(&host, id);
+        let sender = Source::Module {
+            caller: id,
+            load,
+            chain: &chain,
+        };
+        let receiver = &ids[(i + 1) % ids.len()];
+        for _ in 0..64 {
+            held.push(host.request::<()>(
+                receiver,
+                sender,
+                0,
+                without_caller(Box::new(|_, _| Box::pin(std::future::pending()))),
+            ));
+        }
+    }
+    let snapshot = || black_box(&host).activity();
+    let current = snapshot();
+    assert_eq!(current.len(), 8);
+    for (i, entry) in current.iter().enumerate() {
+        assert_eq!(entry.module, ids[i]);
+        assert_eq!(entry.unfinished, 64);
+        assert!(entry.oldest_unanswered.is_some());
+        assert_eq!(
+            entry.waiting_for,
+            std::slice::from_ref(&ids[(i + 1) % ids.len()])
+        );
+    }
+    bench::measure("host.activity.8", 1000, snapshot)?;
+    drop(held);
+    assert!(snapshot().iter().all(|entry| entry.unfinished == 64
+        && entry.oldest_unanswered.is_none()
+        && entry.waiting_for.is_empty()));
+    bench::measure("host.activity.canceled", 1000, snapshot)
+}
+
+fn publish(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let publisher = files.add("publisher", PING);
+    let subscribers: BTreeSet<_> = (0..8)
+        .map(|i| files.add_with_subscriptions(&format!("listener{i}"), PING, &["changed"]))
+        .collect();
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let subscriptions = || black_box(&host).subscriptions("changed");
+    let listed: BTreeSet<_> = subscriptions()
+        .into_iter()
+        .map(|chain| chain.modules()[0].id().clone())
+        .collect();
+    assert_eq!(listed, subscribers);
+    bench::measure("host.subscriptions.8", 1000, subscriptions)?;
+
+    let (load, chain) = source(&host, &publisher);
+    let (send, received) = mpsc::channel();
+    let deliver = || {
+        let send = send.clone();
+        black_box(&host)
+            .publish("changed", &publisher, load, &chain, 64, move |missed| {
+                assert!(!missed);
+                let send = send.clone();
+                without_caller(Box::new(move |cx, _| {
+                    let id = cx.with(|mut cx| cx.data_mut().identity().id().clone());
+                    Box::pin(async move {
+                        send.send(id).unwrap();
+                        Ok(((), 0))
+                    })
+                }))
+            })
+            .unwrap();
+        [(); 8].map(|_| received.recv_timeout(WAIT).unwrap())
+    };
+    assert_eq!(BTreeSet::from(deliver()), subscribers);
+    bench::measure("host.publish.8", 1000, deliver)
+}
+
+fn stop((host, id, reports): Running) {
+    host.stop(&id);
+    assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
 }
 
 fn measure_stop(name: &str, running: Running) -> io::Result<()> {
@@ -89,7 +498,7 @@ fn measure_stop(name: &str, running: Running) -> io::Result<()> {
     bench::measure(name, 1, || stop(black_box(prepared.take().unwrap())))
 }
 
-fn failing_payload((module, reports): Running, permit: Permit) {
+fn failing_payload((host, id, reports): Running) {
     use std::panic::resume_unwind;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -104,13 +513,15 @@ fn failing_payload((module, reports): Running, permit: Permit) {
 
     let dropped = Arc::new(AtomicBool::new(false));
     let flag = dropped.clone();
-    let answer = module.request::<()>(
-        permit,
-        Box::new(move |_, _| resume_unwind(Box::new(Payload(flag)))),
+    let answer = host.request::<()>(
+        &id,
+        Source::User,
+        0,
+        without_caller(Box::new(move |_, _| resume_unwind(Box::new(Payload(flag))))),
     );
     assert_eq!(
         reports.recv_timeout(WAIT),
-        Ok(Ended::Failed("A host function panicked.".into()))
+        Ok((id, Ended::Failed("A host function panicked.".into())))
     );
     assert!(dropped.load(Ordering::Relaxed));
     assert_eq!(answer.now_or_never(), Some(Err(RequestError::Interrupted)));
@@ -120,13 +531,14 @@ fn memory() -> io::Result<()> {
     let text = PING
         .replace("(core module $m", "(core module $m (memory 1)")
         .replace("i32.const 42", "i32.const 1 memory.grow");
-    let (guest, reports) = module(&text, |_| Ok(()));
-    let account = Permits::new(Limits::default());
-    let grow = || block_on(ping_with(black_box(&guest), account.take(0, 0).unwrap())).unwrap();
+    let mut files = Files::new();
+    let id = files.add("grow", &text);
+    let (guest, reports) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
+    let grow = || block_on(command(black_box(&guest), &id)).unwrap();
     assert_eq!(grow(), 1);
     bench::measure("host.memory.grow", 256, grow)?;
     assert_eq!(grow(), 258);
-    stop((guest, reports));
+    stop((guest, id, reports));
     Ok(())
 }
 
@@ -145,14 +557,17 @@ const ECHO: &str = r#"(component
         (canon lift (core func $i "echo") (memory $memory) (realloc $alloc))))"#;
 
 fn text() -> io::Result<()> {
-    let (guest, reports) = module(ECHO, |_| Ok(()));
-    let account = Permits::new(Limits::default());
+    let mut files = Files::new();
+    let id = files.add("echo", ECHO);
+    let (guest, reports) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
     let input: Arc<str> = "ä".repeat(1 << 19).into();
     let echo = || {
         let value = black_box(input.clone());
         block_on(guest.request(
-            account.take(0, value.len()).unwrap(),
-            Box::new(move |cx, instance| {
+            &id,
+            Source::User,
+            value.len(),
+            without_caller(Box::new(move |cx, instance| {
                 Box::pin(async move {
                     let echo = cx.with(|ctx| {
                         instance.get_typed_func::<(Arc<str>,), (String,)>(ctx, "echo")
@@ -161,53 +576,44 @@ fn text() -> io::Result<()> {
                     let size = answer.len();
                     Ok((answer, size))
                 })
-            }),
+            })),
         ))
         .unwrap()
     };
     assert_eq!(echo(), &*input);
     bench::measure("host.call.text.1mib", 100, echo)?;
-    stop((guest, reports));
+    stop((guest, id, reports));
     Ok(())
 }
 
-const LOOP: &str = r#"(component
-    (import "started" (func $started))
-    (core func $started (canon lower (func $started)))
-    (core module $m
-        (import "" "started" (func $started))
-        (func (export "ping") (result i32)
-            call $started (loop br 0) unreachable))
-    (core instance $i (instantiate $m
-        (with "" (instance (export "started" (func $started))))))
-    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
-
 fn computing(engine: &TimedEngine, ticks: u64) -> Running {
     let (started, running) = mpsc::channel();
-    let (guest, reports) = start_module(
-        engine,
+    let mut files = Files::new();
+    let id = files.add("loop", LOOP);
+    let (guest, reports) = files.open(
+        engine.clone(),
         Limits {
             ticks,
             ..Limits::default()
         },
-        |engine| Component::from_binary(engine, &wat::parse_str(LOOP).unwrap()),
         move |linker| {
+            let started = started.clone();
             linker.root().func_wrap("started", move |_, ()| {
                 started.send(()).unwrap();
                 Ok(())
             })
         },
     );
-    drop(ping(&guest));
+    drop(command(&guest, &id));
     running.recv_timeout(WAIT).unwrap();
-    (guest, reports)
+    (guest, id, reports)
 }
 
 fn computation() -> io::Result<()> {
     let (engine, tick) = engine_with_manual_ticks().unwrap();
-    let (_guest, reports) = computing(&engine, 1);
+    let (_guest, id, reports) = computing(&engine, 1);
     tick();
-    assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Overran);
+    assert_eq!(reports.recv_timeout(WAIT).unwrap(), (id, Ended::Overran));
     let running = computing(&engine, u64::MAX);
     bench::measure("host.tick", 10_000, || black_box(&tick)())?;
     stop(running);

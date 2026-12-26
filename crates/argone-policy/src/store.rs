@@ -166,7 +166,7 @@ pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
     parse(&read_bytes(source, max_bytes)?)
 }
 
-fn read_bytes(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bytes(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source
         .take(max_bytes.saturating_add(1))

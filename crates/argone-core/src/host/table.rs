@@ -1,0 +1,638 @@
+//! Keep one checked file and at most one current run per module.
+
+use super::activity::{self, Activity, Running};
+use super::module::Mailbox;
+use super::permit::Budget;
+use super::request::{Caller, Request};
+use super::{
+    Answer, Call, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, start,
+};
+use argone_policy::chain::Chain;
+use argone_policy::manifest::Manifest;
+use argone_policy::module::{Identity, ModuleId};
+use argone_policy::module_file::{FileError, ModuleFile};
+use argone_policy::registry::{Cause, LoadId, Registry, Start};
+use argone_policy::signer::TrustedKeys;
+use futures_util::task::AtomicWaker;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll};
+use wasmtime::component::{Component, Linker};
+
+/// What prompted a request, which account pays and whether a restart is allowed.
+#[derive(Clone, Copy)]
+pub enum Source<'a> {
+    /// A user action may start a stopped or failed module.
+    User,
+    /// Background work from the core may start a module for the first time.
+    Core,
+    /// A module's host function supplies its identity and load from the store.
+    Module {
+        caller: &'a ModuleId,
+        load: LoadId,
+        chain: &'a Chain,
+    },
+}
+
+struct Reserved {
+    mailbox: Mailbox,
+    request: Arc<Request>,
+    chain: Chain,
+}
+
+enum Refusal {
+    Request(RequestError),
+    Launch(std::io::Error),
+}
+
+impl From<RequestError> for Refusal {
+    fn from(error: RequestError) -> Self {
+        Self::Request(error)
+    }
+}
+
+/// One workbench. Dropping its last handle stops every module.
+#[derive(Clone)]
+pub struct Host(Arc<Workbench>);
+
+type Link = dyn Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync;
+type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
+
+struct Workbench {
+    engine: TimedEngine,
+    limits: Limits,
+    link: Arc<Link>,
+    report: Arc<Report>,
+    core: Permits<ModuleId>,
+    table: Mutex<Table>,
+}
+
+struct Table {
+    registry: Registry,
+    entries: BTreeMap<ModuleId, Entry>,
+}
+
+impl Table {
+    fn subscribers(&self, event: &str) -> impl Iterator<Item = &ModuleId> {
+        self.registry.available().filter(move |id| {
+            self.entries[*id]
+                .file
+                .manifest()
+                .subscriptions
+                .iter()
+                .any(|name| name == event)
+        })
+    }
+
+    fn run_mut(&mut self, id: &ModuleId, load: LoadId) -> Option<&mut Run> {
+        self.entries
+            .get_mut(id)?
+            .run
+            .as_mut()
+            .filter(|run| run.load == load)
+    }
+
+    fn current(&self, id: &ModuleId, load: LoadId) -> Result<&Entry, RequestError> {
+        self.entries
+            .get(id)
+            .filter(|entry| entry.run.as_ref().is_some_and(|run| run.load == load))
+            .ok_or(RequestError::Unavailable)
+    }
+}
+
+struct Entry {
+    file: Arc<ModuleFile>,
+    account: Permits<ModuleId>,
+    inbox: Permits<ModuleId>,
+    missed: Arc<AtomicBool>,
+    run: Option<Run>,
+}
+
+impl Entry {
+    fn take_run(&mut self) -> Option<Run> {
+        // A late refusal by this run cannot mark the next one.
+        self.missed = Arc::default();
+        self.run.take()
+    }
+}
+
+struct Run {
+    load: LoadId,
+    module: Module,
+    waits: Waits,
+}
+
+/// The run drops its module before interrupting the answers it still holds.
+#[derive(Default)]
+struct Waits {
+    next: u64,
+    slots: BTreeMap<u64, Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        for interrupt in std::mem::take(&mut self.slots).into_values() {
+            interrupt();
+        }
+    }
+}
+
+struct Awaited<T> {
+    host: Weak<Workbench>,
+    caller: ModuleId,
+    load: LoadId,
+    id: u64,
+    slot: Arc<Mutex<Option<Answer<T>>>>,
+    waker: Arc<AtomicWaker>,
+}
+
+impl<T> Future for Awaited<T> {
+    type Output = Result<T, RequestError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.waker.register(cx.waker());
+        match self.slot.lock().unwrap().as_mut() {
+            Some(answer) => answer.as_mut().poll(cx),
+            None => Poll::Ready(Err(RequestError::Interrupted)),
+        }
+    }
+}
+
+impl<T> Drop for Awaited<T> {
+    fn drop(&mut self) {
+        if let Some(host) = self.host.upgrade() {
+            let mut table = host.table.lock().unwrap();
+            let interrupt = table
+                .run_mut(&self.caller, self.load)
+                .and_then(|run| run.waits.slots.remove(&self.id));
+            drop(table);
+            drop(interrupt);
+        }
+    }
+}
+
+pub(crate) struct Origin {
+    pub identity: Identity,
+    pub load: LoadId,
+    host: Weak<Workbench>,
+}
+
+impl Origin {
+    pub fn host(&self) -> Option<Host> {
+        self.host.upgrade().map(Host)
+    }
+
+    #[cfg(test)]
+    pub fn isolated() -> Self {
+        let id: ModuleId = "test.module".parse().unwrap();
+        let mut registry = Registry::new(
+            BTreeMap::from([(id.clone(), BTreeSet::new())]),
+            &BTreeSet::from([id.clone()]),
+        );
+        let Start::Load(load) = registry.begin_load(&id, Cause::User) else {
+            unreachable!()
+        };
+        Self {
+            identity: Identity::new(id, argone_policy::module::Owner::Argone).unwrap(),
+            load,
+            host: Weak::new(),
+        }
+    }
+}
+
+impl Host {
+    /// Read and check files off the UI thread. Refused files are returned in
+    /// ID order. The others can start on their first request.
+    ///
+    /// The module thread calls `link` before instantiation. Each run reports
+    /// once after cleanup, even after replacement. If a thread cannot start,
+    /// the requesting thread reports the failure. Neither callback holds the
+    /// table lock. Avoid capturing the host in either callback.
+    pub fn new(
+        engine: TimedEngine,
+        files: BTreeMap<ModuleId, PathBuf>,
+        enabled: &BTreeSet<ModuleId>,
+        limits: Limits,
+        link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
+        report: impl Fn(&ModuleId, Ended) + Send + Sync + 'static,
+    ) -> (Self, Vec<(ModuleId, FileError)>) {
+        let budget = Budget::new(limits.total_bytes, files.len() + 1);
+        let events = Budget::new(limits.total_event_bytes, files.len());
+        let keys = TrustedKeys::built_in();
+        let mut errors = Vec::new();
+        let mut catalog = BTreeMap::new();
+        let mut entries = BTreeMap::new();
+        for (id, path) in files {
+            match ModuleFile::read(path, &id, &keys, limits.file) {
+                Ok(file) => {
+                    catalog.insert(
+                        id.clone(),
+                        file.manifest().services.iter().cloned().collect(),
+                    );
+                    entries.insert(
+                        id,
+                        Entry {
+                            file: Arc::new(file),
+                            account: Permits::new(limits.requests, &budget),
+                            inbox: Permits::new(limits.events, &events),
+                            missed: Arc::default(),
+                            run: None,
+                        },
+                    );
+                }
+                Err(error) => errors.push((id, error)),
+            }
+        }
+        let table = Table {
+            registry: Registry::new(catalog, enabled),
+            entries,
+        };
+        let host = Self(Arc::new(Workbench {
+            engine,
+            limits,
+            link: Arc::new(link),
+            report: Arc::new(report),
+            core: Permits::new(limits.requests, &budget),
+            table: Mutex::new(table),
+        }));
+        (host, errors)
+    }
+
+    /// Declarations of all enabled modules in ID order, even before they run.
+    pub fn manifests(&self) -> Vec<Manifest> {
+        let table = self.0.table.lock().unwrap();
+        table
+            .registry
+            .enabled()
+            .map(|id| table.entries[id].file.manifest().clone())
+            .collect()
+    }
+
+    /// Available providers in ID order. This makes no permission check.
+    pub fn providers(&self, service: &str) -> Vec<ModuleId> {
+        self.0
+            .table
+            .lock()
+            .unwrap()
+            .registry
+            .providers(service)
+            .cloned()
+            .collect()
+    }
+
+    /// Each available subscriber starts its own chain. This makes no permission check.
+    pub fn subscriptions(&self, event: &str) -> Vec<Chain> {
+        let table = self.0.table.lock().unwrap();
+        table
+            .subscribers(event)
+            .map(|id| Chain::begin(table.entries[id].file.identity()))
+            .collect()
+    }
+
+    /// Publish an event without waiting for the subscribers. Take the publisher
+    /// and load from the store. This makes no permission check.
+    ///
+    /// The host reads the flag for missed events when the delivery runs.
+    /// The flag can therefore include an event published after this one.
+    /// This is safe because the subscriber reads the current state.
+    ///
+    /// `call` runs once per delivery on the subscriber's thread. A panic in
+    /// `call` ends that subscriber. A `call` that always panics ends every
+    /// subscriber it reaches.
+    pub fn publish(
+        &self,
+        event: &str,
+        publisher: &ModuleId,
+        load: LoadId,
+        chain: &Chain,
+        bytes: usize,
+        call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
+    ) -> Result<(), RequestError> {
+        let mut table = self.0.table.lock().unwrap();
+        table.current(publisher, load)?;
+        if bytes > self.0.limits.events.bytes_per_peer {
+            return Err(RequestError::TooLarge);
+        }
+        let subscribers: Vec<_> = table.subscribers(event).cloned().collect();
+        let mut deliveries = Vec::new();
+        let mut failed = Vec::new();
+        for id in subscribers {
+            let entry = &table.entries[&id];
+            let mark = entry.missed.clone();
+            let Ok(permit) = entry.inbox.take(publisher.clone(), bytes) else {
+                mark.store(true, Ordering::Relaxed);
+                continue;
+            };
+            match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
+                Ok(delivery) => deliveries.push((delivery, mark)),
+                Err(Refusal::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
+                Err(Refusal::Request(_)) => {}
+                Err(Refusal::Launch(error)) => failed.push((id, error)),
+            }
+        }
+        drop(table);
+        for (id, error) in failed {
+            self.launch_failed(&id, error);
+        }
+        let call = Arc::new(call);
+        for (delivery, mark) in deliveries {
+            let call = call.clone();
+            let missed = mark.clone();
+            drop(delivery.mailbox.deliver(
+                delivery.request,
+                delivery.chain,
+                Box::new(move |cx, instance, caller| {
+                    call(missed.swap(false, Ordering::Relaxed))(cx, instance, caller)
+                }),
+                Caller::Event(mark),
+            ));
+        }
+        Ok(())
+    }
+
+    /// One reading for each loading or running module, in ID order.
+    pub fn activity(&self) -> Vec<Activity> {
+        let table = self.0.table.lock().unwrap();
+        let running = table
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let run = entry.run.as_ref()?;
+                Some((
+                    id.clone(),
+                    Running {
+                        load: run.load,
+                        loading: !table.registry.is_active(id),
+                        mailbox: run.module.mailbox.clone(),
+                    },
+                ))
+            })
+            .collect();
+        drop(table);
+        activity::snapshot(running, self.0.limits.unfinished, self.0.engine.now())
+    }
+
+    /// Stop and start the module only when the user asks. Restarting loses
+    /// unsaved work in this module. Disabled modules stay disabled.
+    pub fn restart(&self, module: &ModuleId) {
+        self.stop(module);
+        let mut table = self.0.table.lock().unwrap();
+        let result = self.start(&mut table, module, Cause::User);
+        drop(table);
+        if let Err(Refusal::Launch(error)) = result {
+            self.launch_failed(module, error);
+        }
+    }
+
+    /// Stop the current run without waiting for its thread to end.
+    pub fn stop(&self, module: &ModuleId) {
+        let mut table = self.0.table.lock().unwrap();
+        if table.registry.stop(module) {
+            let run = table.entries.get_mut(module).unwrap().take_run();
+            drop(table);
+            drop(run);
+        }
+    }
+
+    /// Stop modules turned off and allow newly enabled modules to start.
+    pub fn set_enabled(&self, enabled: &BTreeSet<ModuleId>) {
+        let mut table = self.0.table.lock().unwrap();
+        let stopped: Vec<_> = table
+            .registry
+            .set_enabled(enabled)
+            .into_iter()
+            .filter_map(|id| table.entries.get_mut(&id).unwrap().take_run())
+            .collect();
+        drop(table);
+        drop(stopped);
+    }
+
+    /// Queue work even while the receiver loads. Only user actions can restart
+    /// a stopped or failed module. This makes no permission check.
+    pub fn request<T: Send + 'static>(
+        &self,
+        receiver: &ModuleId,
+        source: Source<'_>,
+        bytes: usize,
+        call: Call<T>,
+    ) -> Answer<T> {
+        let mut table = self.0.table.lock().unwrap();
+        let prepared = self.prepare(&mut table, receiver, source, bytes);
+        drop(table);
+        let error = match prepared {
+            Ok(delivery) => {
+                let sender = match source {
+                    Source::Module { caller, load, .. } => Caller::Module(caller.clone(), load),
+                    Source::User | Source::Core => Caller::Core,
+                };
+                let answer =
+                    delivery
+                        .mailbox
+                        .deliver(delivery.request, delivery.chain, call, sender);
+                return match source {
+                    Source::Module { caller, load, .. } => self.track(caller, load, answer),
+                    Source::User | Source::Core => answer,
+                };
+            }
+            Err(Refusal::Request(error)) => error,
+            Err(Refusal::Launch(error)) => {
+                self.launch_failed(receiver, error);
+                RequestError::Unavailable
+            }
+        };
+        drop(call);
+        Box::pin(async move { Err(error) })
+    }
+
+    fn track<T: Send + 'static>(
+        &self,
+        caller: &ModuleId,
+        load: LoadId,
+        answer: Answer<T>,
+    ) -> Answer<T> {
+        let mut table = self.0.table.lock().unwrap();
+        // The caller can end after we reserve the request but before we list its answer.
+        let Some(run) = table.run_mut(caller, load) else {
+            drop(table);
+            return Box::pin(async { Err(RequestError::Interrupted) });
+        };
+        let id = run.waits.next;
+        run.waits.next += 1;
+        let awaited = Awaited {
+            host: Arc::downgrade(&self.0),
+            caller: caller.clone(),
+            load,
+            id,
+            slot: Arc::new(Mutex::new(Some(answer))),
+            waker: Arc::default(),
+        };
+        let slot = awaited.slot.clone();
+        let waker = awaited.waker.clone();
+        let end = run.module.end().clone();
+        run.waits.slots.insert(
+            id,
+            Box::new(move || {
+                let answer = slot.lock().unwrap().take();
+                end.discard(answer);
+                let _ = end.attempt(|| {
+                    waker.wake();
+                    Ok(())
+                });
+            }),
+        );
+        drop(table);
+        Box::pin(awaited)
+    }
+
+    fn prepare(
+        &self,
+        table: &mut Table,
+        receiver: &ModuleId,
+        source: Source<'_>,
+        bytes: usize,
+    ) -> Result<Reserved, Refusal> {
+        let (payer, cause, chain) = match source {
+            Source::User => (&self.0.core, Cause::User, None),
+            Source::Core => (&self.0.core, Cause::Background, None),
+            Source::Module {
+                caller,
+                load,
+                chain,
+            } => {
+                let entry = table.current(caller, load)?;
+                (&entry.account, Cause::Background, Some(chain))
+            }
+        };
+        let permit = payer.take(receiver.clone(), bytes)?;
+        self.reserve(table, receiver, cause, chain, permit)
+    }
+
+    fn reserve(
+        &self,
+        table: &mut Table,
+        id: &ModuleId,
+        cause: Cause,
+        chain: Option<&Chain>,
+        permit: Permit,
+    ) -> Result<Reserved, Refusal> {
+        self.start(table, id, cause)?;
+        let entry = &table.entries[id];
+        let (mailbox, request) = entry.run.as_ref().unwrap().module.reserve(permit)?;
+        let receiver = entry.file.identity();
+        let chain = match chain {
+            Some(chain) => chain.pass_to(receiver),
+            None => Chain::begin(receiver),
+        };
+        Ok(Reserved {
+            mailbox,
+            request,
+            chain,
+        })
+    }
+
+    fn start(&self, table: &mut Table, id: &ModuleId, cause: Cause) -> Result<(), Refusal> {
+        match table.registry.begin_load(id, cause) {
+            Start::NotEnabled | Start::Down => Err(RequestError::Unavailable.into()),
+            Start::Active | Start::Loading => Ok(()),
+            Start::Load(load) => {
+                let entry = table.entries.get_mut(id).unwrap();
+                match self.launch(entry.file.clone(), load) {
+                    Ok(module) => {
+                        entry.run = Some(Run {
+                            load,
+                            module,
+                            waits: Waits::default(),
+                        });
+                        Ok(())
+                    }
+                    Err(error) => {
+                        table.registry.ended(id, load);
+                        Err(Refusal::Launch(error))
+                    }
+                }
+            }
+        }
+    }
+
+    fn launch_failed(&self, id: &ModuleId, error: std::io::Error) {
+        (self.0.report)(id, Ended::failed(&error.into()));
+    }
+
+    fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {
+        let limits = self.0.limits;
+        let link = self.0.link.clone();
+        let report = self.0.report.clone();
+        let host = Arc::downgrade(&self.0);
+        let id = file.identity().id().clone();
+        let origin = Origin {
+            identity: file.identity().clone(),
+            load,
+            host: host.clone(),
+        };
+        let ready = host.clone();
+        let loading = id.clone();
+        start(
+            &self.0.engine,
+            limits,
+            origin,
+            move |engine| Component::from_binary(engine, &file.read_again(limits.file)?),
+            move |linker| link(linker),
+            move || {
+                if let Some(host) = ready.upgrade() {
+                    host.table.lock().unwrap().registry.loaded(&loading, load);
+                }
+            },
+            move |end| {
+                if let Some(host) = host.upgrade() {
+                    let mut table = host.table.lock().unwrap();
+                    if table.registry.ended(&id, load) {
+                        let run = table.entries.get_mut(&id).unwrap().take_run().unwrap();
+                        debug_assert_eq!(run.load, load);
+                        drop(table);
+                        drop(run);
+                    }
+                }
+                report(&id, end);
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn usage(&self, id: &ModuleId) -> (usize, usize, usize) {
+        self.0.table.lock().unwrap().entries[id].account.usage()
+    }
+
+    #[cfg(test)]
+    pub(super) fn inbox_usage(&self, id: &ModuleId) -> (usize, usize, usize) {
+        self.0.table.lock().unwrap().entries[id].inbox.usage()
+    }
+
+    #[cfg(test)]
+    pub(super) fn available(&self, id: &ModuleId) -> usize {
+        let table = self.0.table.lock().unwrap();
+        table.entries[id]
+            .run
+            .as_ref()
+            .unwrap()
+            .module
+            .mailbox
+            .requests
+            .available()
+    }
+
+    #[cfg(test)]
+    pub(super) fn running(&self) -> BTreeMap<ModuleId, (LoadId, bool)> {
+        let table = self.0.table.lock().unwrap();
+        table
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let run = entry.run.as_ref()?;
+                Some((id.clone(), (run.load, table.registry.is_active(id))))
+            })
+            .collect()
+    }
+}

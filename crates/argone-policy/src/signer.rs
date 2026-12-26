@@ -52,7 +52,8 @@ impl TrustedKeys<'static> {
 
 impl TrustedKeys<'_> {
     /// Verifies the signature before identifying the signer.
-    /// Compile the same bytes that passed this check. Do not reopen the file.
+    /// Compile only the bytes that passed this check. For a later read, use
+    /// [`ModuleFile`](crate::module_file::ModuleFile) to compare the file digest.
     pub fn signer(&self, file: &[u8]) -> Result<Signer, SignatureError> {
         Ok(match verify(file)? {
             None => Signer::Unsigned,

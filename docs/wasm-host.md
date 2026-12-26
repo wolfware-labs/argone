@@ -1,17 +1,65 @@
 # WASM host
 
-The [host](../crates/argone-core/src/host.rs) runs a WebAssembly
-component on its own thread. That thread compiles the component,
-creates its instance and runs requests. Requests can queue while the
-module loads. The window never has to wait for loading or for a call
-to finish.
+The [host](../crates/argone-core/src/host.rs) runs each WebAssembly
+module on its own thread. The window can keep working while the thread
+loads the component or answers a request.
 
-The current entry point, `start`, takes a loader and a function that
-supplies imports. It does not check the file's signature or module ID.
-Only the imports supplied through the linker are available. A missing
-import fails the load.
+## Loading and first use
+
+Call `Host::new` off the UI thread. Give it the module IDs and paths
+from the core, the enabled set, the limits and callbacks for imports
+and exit reports. Only use paths to module files the core manages.
+A path to a pipe, for example, could block the read.
+
+The host [checks the files](manifest.md#loading-order) and returns
+each refused ID with its error. Other modules remain available.
+`Host::manifests` lists the enabled modules' declarations in ID order
+so the shell can draw menus and buttons before any module runs.
+Changing a file on disk cannot change that list. Open a new host to
+pick up added or replaced files.
+
+`Host::providers` includes an enabled module before it starts. Opening
+a view, running a command, calling a service or delivering a subscribed
+event starts the module on first use. The thread rereads the file and
+checks its digest before compiling the returned bytes. Only the imports
+supplied through the linker are available. A changed file or missing
+import fails the load. Calls that arrive during loading share the same
+queue. If loading fails, they all get `Unavailable`.
+
+A stopped or failed module provides no services. Only a user action
+can start it again. Background calls and events skip it. Turning a
+module off stops it and prevents all starts. Turning it back on makes
+it available for first use again. Each load has a new `LoadId`, so a
+late report from the previous run cannot stop the replacement.
 
 ## Calls between modules
+
+`Host::request` queues a call and returns an `Answer` future. The
+`Source` determines which account pays and which caller chain the
+receiver gets. The chain lists each module identity once, in the
+order it first received the request.
+
+| Source | Account | Chain | Can restart a stopped or failed module |
+|---|---|---|---|
+| `User` | Core | Receiver alone | Yes |
+| `Core` | Core | Receiver alone | No |
+| `Module` | Calling module | Incoming chain with the receiver added if new | No |
+
+A host function takes the calling module's ID and load number from
+`State`. If A calls B and B calls A back, the chain still reads A, B.
+When A then calls C, A pays and C gets A, B, C. Using the last module
+in the chain would charge B. The host refuses requests and events from
+a run that has already been replaced. The chain records who took part.
+Permission checks belong to #30.
+
+`link_callers` defines the caller resource and `begin` import. Each
+delivery owns a handle to its chain. Pass it to the guest or consume
+it with `State::take_caller`. The guest can keep a handle, drop it or
+use `begin` to start a chain with its own identity. Handles are local
+to a store. A full caller table makes a delivery return `Busy` before
+the call runs. The receiver drops the refused call. A panic in that
+cleanup ends the receiver as `Failed`. If the guest asks `begin` for
+one more handle when the table is full, the module stops.
 
 Use **async exports and async imports** for contract calls. A module
 waiting for another module can then answer a call back from it. With
@@ -29,11 +77,12 @@ a missing export. Return expected errors inside the answer.
 
 ## What a request costs
 
-Keep one `Permits` account per caller across all its receivers. The core
-uses an account for its own requests too. Pass the size of the request
-to `take`, including every string and list. When the receiver answers,
-the host adds the answer's size to the permit. The caller gets the
-permit back when all three conditions hold.
+The host charges one account per caller across all receivers. The core
+has its own account for commands and background work. The code making
+the call supplies its size, including every string and list. The host
+reserves those bytes before it starts the receiver. It adds the size
+of the answer when the receiver replies. The permit comes back when
+all three conditions hold.
 
 - The receiver has finished all work the request started.
 - The module has dropped its handles to the calls it made (`subtask.drop`).
@@ -51,24 +100,113 @@ running. If it never drops them, it stays full until it is stopped.
 One silent receiver can use its share. Four can use the entire
 allowance. Other callers have their own limits.
 
-There is no byte limit across callers yet. The memory the core holds
-for requests and unread answers can grow with the number of calling
-modules. By default, each caller's account covers up to 128 MiB in
-reported request and answer sizes. The core will limit the total
-when it takes over module loading.
+A receiver has 512 places for requests and events together. A queued
+request takes a place, as does an unread answer. Eight callers with
+64 requests each can fill the receiver. A restart gives a caller no
+extra allowance for work still running on other modules. A module that
+uses more than eight handles per request can still reach the store's
+handle limit.
 
-A receiver accepts up to 512 unfinished requests from all callers
-together, including queued requests. Eight callers at 64 requests
-each can fill it. A module that uses more than eight handles per
-request can still reach the store's handle limit.
+## How the workbench shares memory
 
-| Result | What the receiver did | When to retry |
+The default budgets are 512 MiB for requests and answers and 128 MiB
+for events. The host divides half of each budget equally among its
+accounts and shares the rest. An account uses its own part first.
+The number of accounts stays fixed for the life of the workbench.
+Each module file counts even when turned off. Requests have one extra
+account for the core.
+
+| Module files | Request accounts | Guaranteed bytes per request account, rounded |
+|---:|---:|---:|
+| 10 | 11 | 23.3 MiB |
+| 50 | 51 | 5.0 MiB |
+| 100 | 101 | 2.5 MiB |
+
+One caller can hold at most 128 MiB, leaving room in the shared
+256 MiB for another full account. Several callers together can use
+all the shared bytes. For example, with 100 modules, three busy callers
+can leave the core only its own 2.5 MiB. A command can finish a write
+and still lose its answer. Check the result before trying again.
+
+| Result | What happened | When to retry |
 |---|---|---|
-| `Busy` | Nothing. The caller has used its allowance or the receiver is full. | When space is available |
-| `TooLarge` | Nothing. The request cannot fit on its own. | With less data |
+| `Busy` | Nothing ran. The caller reached its allowance, the receiver is full or other modules used up the shared half. | When space is available |
+| `TooLarge` | Nothing ran. The request cannot fit on its own. | With less data |
 | `Unavailable` | The receiver never started the request. | When it is available |
-| `Interrupted` | The receiver started work and may have changed something. | Check the effect first |
-| `AnswerDropped` | The receiver answered, but the answer did not fit. It may still be working. | Do not repeat the work |
+| `Interrupted` | The work may have made changes before the wait ended. | Check the effect first |
+| `AnswerDropped` | The work produced an answer that did not fit. Other modules can cause this. When they have used up the shared half, an answer above the caller's own part is dropped although the work is done. | Do not repeat the work |
+
+The two budgets cover up to 640 MiB of reported sizes. They exclude
+request bookkeeping, the stores and data in transit before the host
+knows its size. Each module can have one such copy of up to 64 MiB.
+If 100 modules copy that much at once, the copies can add 6,400 MiB.
+
+## Events
+
+`Host::subscriptions` lists available subscribers for the exact event
+name in their manifests. Each subscription starts with that module
+alone, even before it runs. `Host::publish` adds the subscriber to the
+publisher's incoming chain for delivery. The host function passes the
+publisher ID and load from the store, just like a request.
+
+| Default allowance per inbox | Events | Bytes |
+|---|---:|---:|
+| All publishers together | 512 | 32 MiB |
+| Any one publisher | 64 | 4 MiB |
+
+An event over 4 MiB gets `TooLarge` before anyone receives it.
+Otherwise the host reserves room in each subscriber's inbox before
+starting it. The host skips that delivery if the inbox is full,
+the event budget has no room or the receiver has no free places.
+The others can still receive it. Publication succeeds, so sending it
+again could deliver duplicates.
+
+The flag on a delivery tells the subscriber it missed events before
+that delivery ran. A queued event can report a later publication that
+the host skipped. This works because the subscriber reads the current
+state. If the caller table is full when an event arrives, the host sets
+the flag. The next delivery that runs carries it. If the host skips
+the last event and nothing else is queued, the subscriber learns about
+it only when another event arrives. A stopped or failed module gets no
+flag for the time it was down.
+
+`call` runs once per delivery on the subscriber's thread. A panic in
+`call` ends that subscriber. A `call` that always panics ends every
+subscriber it reaches.
+
+One publisher can exhaust the shared half of the event budget. For
+example, send a 4 MiB event to 20 subscribers in a workbench with
+101 modules. Starting with empty inboxes, 19 deliveries fit. If none
+has finished, the twentieth misses the event. Events from other
+publishers can also be skipped and marked missed until those deliveries
+finish. A delivery that fits in an inbox's own part can still arrive.
+The request budget stays separate.
+
+## Activity and restart
+
+`Host::activity` returns a reading for each loading or running module
+in ID order. Modules can keep working during the readings.
+
+- `oldest_unanswered` gives the age of the oldest request someone
+  still waits for. The host measures it in ticks. An event or a
+  canceled wait has no age.
+- `waiting_for` names the modules that still owe this one an answer.
+  A module waiting on another can look unresponsive too.
+- `unfinished` counts occupied places, including work after an answer.
+  At the limit, `at_limit` is true and a command gets `Busy`, even
+  when no request has an age.
+- `computing` adds the time spent polling the module, including the
+  current poll. It stops growing between polls. This elapsed time can
+  include time waiting for a CPU. On Windows, system sleep can inflate
+  a reading.
+- `loading` stays true during compilation and startup. Restarting
+  during compilation can compile the same file twice.
+
+The shell (#23) can use these readings to offer Wait or Restart. The
+host never restarts a slow module automatically. Call `Host::restart`
+only when the user asks. **Restart loses unsaved work in the module.**
+Until the lifecycle hook (#108) exists, turning a module off also stops
+it without asking about unsaved work.
 
 ## Computing time
 
@@ -104,6 +242,7 @@ be measured against a real module.
 | Tables | 64 |
 | Instances | 256 |
 | Component handles, including the startup thread | 4,096 |
+| Caller chains | 1,024 |
 | Data copied on a host call | 64 MiB |
 
 The copy limit is twice one receiver's share. Up to that limit, the
@@ -118,14 +257,15 @@ the epoch without advancing the tick number, so it costs other
 modules no computing time. It can interrupt a WebAssembly loop.
 It cannot interrupt compilation or a blocking native function.
 
-If the thread cannot start, `start` returns an error without a report.
-Otherwise the module thread reports the outcome once, after cleanup.
-The first cause recorded decides the report.
+If a thread cannot start, the requesting thread reports the failure.
+Otherwise the module thread reports the outcome once after cleanup,
+even if another run has replaced it. The first recorded cause decides
+the report.
 
-- `Stopped` means someone stopped the module or dropped its handle,
-  even while it was loading. A later host panic still appears on
+- `Stopped` means someone stopped the module or dropped the last
+  host handle, even during loading. A later host panic still appears on
   standard error and leaves the report as `Stopped`. If a call itself
-  drops the last handle before it fails, the report is `Stopped`.
+  drops the last host handle before it fails, the report is `Stopped`.
 - `Overran` means the module reached its computing limit.
 - `Failed` reports a load error, trap or host panic. A failed call
   records the error before waking its caller, so stopping the module
@@ -137,10 +277,10 @@ answers every caller still waiting. A request that never started gets
 `Interrupted`. This holds even if a host function panics during cleanup
 or a caller's waker panics.
 
-If a host function panics during cleanup, the module can lose answers
-from other modules that it had not yet read. Those answers still
-count against the ended module's allowance and take up places in the
-other modules until Argone restarts. No host function does this today.
+When a module ends, the host also drops the answers it was waiting
+for, even if a host function panics during cleanup. Its pending waits
+return `Interrupted`. Work still in progress on another module keeps
+its permit until that work ends.
 
 The error text starts with the cause. The host replaces control,
 line-break and text-direction characters with spaces and limits the

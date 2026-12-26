@@ -1,0 +1,14 @@
+//! Run the host with small WebAssembly components.
+
+mod activity;
+#[path = "support/answers_first.rs"]
+mod answers_first;
+mod budget;
+mod calls;
+mod events;
+mod limits;
+#[path = "support/loop_wait.rs"]
+pub(super) mod loop_wait;
+mod module;
+pub(super) mod support;
+mod table;

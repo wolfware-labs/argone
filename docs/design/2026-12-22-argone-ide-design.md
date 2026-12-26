@@ -178,7 +178,8 @@ A module receives only the events its manifest lists.
 
 A service has a provider when an enabled module's manifest declares it, unless that module failed to start
 or the core stopped it. The module does not need to be running: the first call starts it and waits. A module
-that failed or was stopped provides nothing until it is started again; #28 settles when that happens.
+that failed or was stopped provides nothing. It starts again when you open its view, run its command
+or restart it.
 
 **Native modules** are part of the program. The editor is the only one. It stays in its own crate, meets the
 core only through `argone-abi`, and is linked into the binary; a workbench can still leave it out. Loading
@@ -188,7 +189,9 @@ deferred until there is a second native module, or a server to fetch updates fro
 **WASM** uses the component model with native async (WASI 0.3) on wasmtime. Preview features are allowed when
 they earn their place. Shared-memory threads are not available, so a module cannot share memory with the
 core. Every WASM call runs off the UI thread with time and memory limits; a module that fails or overruns is
-stopped and reported, and the IDE carries on. The interface is version 0.x in the MVP and may change.
+stopped and reported, and the IDE carries on. When a module leaves a request unanswered or keeps
+computing for a long time, the core tells you and you choose to wait or restart it. The interface is version
+0.x in the MVP and may change.
 
 ### Host services and manifests
 

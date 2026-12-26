@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::{Config, Result, UpdateDeadline};
+
+pub(super) const TICK_MILLIS: u64 = 100;
 
 /// A Wasmtime engine and the ticker shared by its modules.
 #[derive(Clone)]
@@ -25,7 +27,7 @@ struct Clock {
 pub fn engine() -> Result<TimedEngine> {
     let (engine, starts) = with_starts()?;
     let tick = engine.ticker();
-    thread::Builder::new().spawn(move || run(starts, Duration::from_millis(100), tick))?;
+    thread::Builder::new().spawn(move || run(starts, Duration::from_millis(TICK_MILLIS), tick))?;
     Ok(engine)
 }
 
@@ -95,7 +97,7 @@ impl TimedEngine {
         }
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         self.0.tick.load(Ordering::Relaxed)
     }
 }
@@ -104,7 +106,24 @@ pub(super) struct Watch {
     pub engine: TimedEngine,
     pub end: Arc<End>,
     counter: Mutex<Counter>,
+    time: Mutex<Time>,
     limit: u64,
+}
+
+#[derive(Default)]
+struct Time {
+    total: Duration,
+    started: Option<Instant>,
+}
+
+pub(super) struct PollTime<'a>(&'a Mutex<Time>);
+
+impl Drop for PollTime<'_> {
+    fn drop(&mut self) {
+        let mut time = self.0.lock().unwrap();
+        let elapsed = time.started.take().unwrap().elapsed();
+        time.total += elapsed;
+    }
 }
 
 #[derive(Default)]
@@ -129,8 +148,19 @@ impl Watch {
             engine: engine.clone(),
             end: Arc::default(),
             counter: Mutex::default(),
+            time: Mutex::default(),
             limit,
         }
+    }
+
+    pub fn start_poll(&self) -> PollTime<'_> {
+        self.time.lock().unwrap().started = Some(Instant::now());
+        PollTime(&self.time)
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        let time = self.time.lock().unwrap();
+        time.total + time.started.map_or(Duration::ZERO, |start| start.elapsed())
     }
 
     pub fn reset(&self) {
