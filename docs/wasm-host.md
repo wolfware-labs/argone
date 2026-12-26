@@ -40,9 +40,10 @@ Pass a [`CodeCache`](../crates/argone-core/src/host/code_cache.rs) to
 compile on every start. You can delete the cache at any time.
 
 Choose an absolute path outside every project. Only the core may use
-this folder. No file grant reaches it. Choose parent folders and link
-targets you trust. Argone checks the [folder permissions](settings.md#choosing-a-folder-and-file)
-before reading or writing an entry.
+this folder. The file service (#30) must keep it out of every grant.
+Choose parent folders and link targets you trust. Argone checks the
+[folder permissions](settings.md#choosing-a-folder-and-file) before
+reading or writing an entry.
 
 **Delete a cache folder that other users could once open.** Never
 repair its permissions or copy entries back. Code someone put there

@@ -13,7 +13,7 @@ use std::time::Duration;
 pub struct Activity {
     /// Module being loaded or run.
     pub module: ModuleId,
-    /// Still compiling or starting. Restarting it now would compile it a second time.
+    /// Still loading or starting. A restart repeats the load and may compile the module again.
     pub loading: bool,
     /// Age of the oldest request that someone still waits for.
     pub oldest_unanswered: Option<Duration>,
