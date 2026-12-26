@@ -308,12 +308,17 @@ or not; one you do not have goes through the normal import.
 
 **Stores that windows share.** Each window is its own process, so every store kept outside the project follows
 one rule: your layers, imported workbenches, the workbench chosen for each project, trust, grants, approvals,
-run configurations, module storage, installed plugins, module updates and local history. To change settings or an
-index, the core locks a separate lock file that is never replaced, rereads the store, changes only the keys that
-this change is about, and replaces the store atomically. Removing a key is such a change, so an older copy in
-another window never brings the key back. Larger content, such as a plugin's WASM file or an earlier version of a
-file, is written once under a new name and never changed, so an install does not alter a file another
-window is using.
+run configurations, module storage, installed plugins, module updates, compiled modules and local history.
+
+To change settings or an index, the core locks a separate lock file that is never replaced, rereads the store,
+changes only the keys that this change is about, and replaces the store atomically. Removing a key is such a
+change, so an older copy in another window never brings the key back. Larger content, such as a plugin's WASM
+file or an earlier version of a file, is written once under a new name and never changed, so an install does
+not alter a file another window is using.
+
+Only the core writes [compiled modules](../wasm-host.md#compiled-code). No file grant reaches them.
+The module file and build determine each entry's name. Each window writes a complete draft and
+renames it over the old entry. The code never changes in place, so no lock is needed.
 
 Before reading or updating a store, Argone checks that the
 [store folder](../settings.md#choosing-a-folder-and-file) keeps other users out, except for system administrators.
