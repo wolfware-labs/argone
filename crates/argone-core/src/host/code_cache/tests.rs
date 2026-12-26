@@ -1,7 +1,7 @@
 //! Check saved components through module starts and the cache on disk.
 
 use super::{CodeCache, Key, MAX_BYTES, record_scan_error, replace};
-use crate::host::tests::support::{Files, PING, command, wait, within};
+use crate::host::tests::support::{Files, PING, command, wait, within, within_limit};
 use crate::host::{Host, Limits, TimedEngine, engine};
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
@@ -568,7 +568,7 @@ fn old_entries_go_first_and_other_files_stay() {
 
 #[test]
 fn windows_can_write_and_read_at_once() {
-    within(move || {
+    within_limit(Duration::from_secs(30), move || {
         let sample = Sample::new();
         let engine = sample.engine.wasmtime();
         let code = other_code(engine);

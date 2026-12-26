@@ -22,11 +22,18 @@ pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static)
 }
 
 pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    within_limit(WAIT, work)
+}
+
+pub fn within_limit<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
     });
-    receive.recv_timeout(WAIT).unwrap()
+    receive.recv_timeout(limit).unwrap()
 }
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
