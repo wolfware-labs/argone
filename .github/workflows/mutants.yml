@@ -21,14 +21,14 @@ jobs:
     uses: ./.github/workflows/mutants-platform.yml
     with:
       runner: ubuntu-latest
-      base: "5853170" # temporary: remove before the PR
+      base: "a540bfd" # temporary: remove before the PR
   macos:
     name: Mutants (macOS)
     needs: linux
     uses: ./.github/workflows/mutants-platform.yml
     with:
       runner: macos-latest
-      base: "5853170" # temporary: remove before the PR
+      base: "a540bfd" # temporary: remove before the PR
       after: Linux
   windows:
     name: Mutants (Windows)
@@ -36,6 +36,6 @@ jobs:
     uses: ./.github/workflows/mutants-platform.yml
     with:
       runner: windows-latest
-      base: "5853170" # temporary: remove before the PR
+      base: "a540bfd" # temporary: remove before the PR
       after: macOS
       final: true

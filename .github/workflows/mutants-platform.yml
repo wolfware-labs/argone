@@ -25,11 +25,12 @@ jobs:
   test:
     name: Test
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 360 # temporary: remove before the PR
     defaults:
       run:
         shell: bash
     steps:
+      - run: python3 -I -B -c 'import os; print(os.cpu_count())' # temporary: remove before the PR
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
