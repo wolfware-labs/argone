@@ -295,9 +295,9 @@ impl Host {
     /// Publish an event without waiting for the subscribers. Take the publisher
     /// and load from the store. This makes no permission check.
     ///
-    /// The flag tells the subscriber that it missed events before this delivery
-    /// ran. It can include a later publication because the subscriber reads the
-    /// current state.
+    /// The host reads the flag for missed events when the delivery runs.
+    /// The flag can therefore include an event published after this one.
+    /// This is safe because the subscriber reads the current state.
     ///
     /// `call` runs once per delivery on the subscriber's thread. A panic in
     /// `call` ends that subscriber. A `call` that always panics ends every
