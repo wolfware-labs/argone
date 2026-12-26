@@ -125,12 +125,16 @@ The first cause recorded decides the report.
   records the error before waking its caller, so stopping the module
   in response leaves the report as `Failed`.
 
-Before sending the report, the host releases waiting callers. A
-request that never started gets `Unavailable`. A request that started
-but produced no answer gets `Interrupted`. The host cleans up each
-request separately so a panic while dropping one call or its future
-still lets the other callers receive their results. The same holds if
-a caller's waker panics.
+After cleaning up the module and before sending the report, the host
+answers every caller still waiting. A request that never started gets
+`Unavailable`. A request that started but produced no answer gets
+`Interrupted`. This holds even if a host function panics during cleanup
+or a caller's waker panics.
+
+If a host function panics during cleanup, the module can lose answers
+from other modules that it had not yet read. Those answers still
+count against the ended module's allowance and take up places in the
+other modules until Argone restarts. No host function does this today.
 
 The error text starts with the cause. The host replaces control,
 line-break and text-direction characters with spaces and limits the
