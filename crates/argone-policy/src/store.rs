@@ -14,7 +14,7 @@ use std::time::Duration;
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use toml_edit::DocumentMut;
 
-use crate::folder;
+use crate::folder::{self, Contents};
 
 /// Shared stores, including your settings, may contain up to 1 MiB of TOML.
 pub const MAX_BYTES: u64 = 1024 * 1024;
@@ -50,15 +50,12 @@ impl Store {
     }
 
     fn folder(&self) -> io::Result<&Path> {
-        self.path
-            .parent()
-            .filter(|_| self.path.is_absolute())
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::InvalidInput,
-                    format!("{}: expected an absolute file path", self.path.display()),
-                )
-            })
+        self.path.parent().ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                format!("{}: expected an absolute file path", self.path.display()),
+            )
+        })
     }
 
     /// The last successful read or write, empty after a read error.
@@ -95,8 +92,7 @@ impl Store {
     /// the file may already have changed. Refresh before relying on it again.
     pub fn update(&mut self, change: impl FnOnce(&mut DocumentMut)) -> io::Result<bool> {
         let folder = self.folder()?;
-        argone_os::create_private(folder)?;
-        folder::check(folder)?;
+        folder::create(folder, Contents::Yours)?;
         let lock = File::options()
             .write(true)
             .create(true)
@@ -136,7 +132,8 @@ impl Store {
 
     fn load(&mut self) -> io::Result<Option<(Vec<u8>, DocumentMut)>> {
         let result = (|| {
-            let opened = folder::check(self.folder()?).and_then(|_| File::open(&self.path));
+            let opened =
+                folder::check(self.folder()?, Contents::Yours).and_then(|_| File::open(&self.path));
             let text = match opened {
                 Ok(file) => read_bytes(file, MAX_BYTES)?,
                 Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
@@ -166,7 +163,11 @@ pub fn read(source: impl Read, max_bytes: u64) -> io::Result<DocumentMut> {
     parse(&read_bytes(source, max_bytes)?)
 }
 
-pub(crate) fn read_bytes(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
+/// Read up to `max_bytes`, consuming at most one extra byte to check the limit.
+///
+/// # Errors
+/// Propagates read errors and returns [`ErrorKind::FileTooLarge`] above the limit.
+pub fn read_bytes(source: impl Read, max_bytes: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source
         .take(max_bytes.saturating_add(1))

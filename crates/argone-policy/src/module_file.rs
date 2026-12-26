@@ -110,6 +110,11 @@ impl ModuleFile {
         Ok(bytes)
     }
 
+    /// The SHA-256 digest of the whole file checked at workbench open.
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+
     /// The module ID and its verified owner.
     pub fn identity(&self) -> &Identity {
         &self.identity
