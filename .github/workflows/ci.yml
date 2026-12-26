@@ -50,7 +50,7 @@ jobs:
               --prefix none --format '{p}' > "$RUNNER_TEMP/$package.txt"
           done
           for name in artic wasmtime; do
-            if ! grep -Eq "^${name}(-[a-z0-9-]+)? " "$RUNNER_TEMP/argone-core.txt"; then
+            if ! grep -Eq "^${name} " "$RUNNER_TEMP/argone-core.txt"; then
               echo "The dependency check did not find $name in argone-core."
               exit 1
             fi
