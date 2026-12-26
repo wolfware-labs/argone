@@ -67,13 +67,16 @@ impl Files {
         component: &str,
         events: &[&str],
     ) -> ModuleId {
+        self.add_bytes(name, &wat::parse_str(component).unwrap(), events)
+    }
+
+    pub fn add_bytes(&mut self, name: &str, bytes: &[u8], events: &[&str]) -> ModuleId {
         let id: ModuleId = format!("test.{name}").parse().unwrap();
         let path = self.directory.join(format!("{id}.wasm"));
         let text = format!(
             "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nservices=['ping']\nsubscriptions={events:?}\n"
         );
-        let bytes = wat::parse_str(component).unwrap();
-        fs::write(&path, manifest::embed(&bytes, text.as_bytes()).unwrap()).unwrap();
+        fs::write(&path, manifest::embed(bytes, text.as_bytes()).unwrap()).unwrap();
         self.paths.insert(id.clone(), path);
         id
     }

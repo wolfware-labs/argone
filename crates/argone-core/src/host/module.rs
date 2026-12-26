@@ -4,6 +4,7 @@ use super::end::{End, Guarded};
 use super::engine::Watch;
 use super::request::{Caller, Request, Requests};
 use super::table::Origin;
+use super::wasi::link_wasi;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use argone_policy::chain::Chain;
 use futures_channel::mpsc;
@@ -186,6 +187,7 @@ pub(crate) fn start(
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));
+            link_wasi(linker)?;
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine, origin));
             store.task_group_hook(requests.clone());

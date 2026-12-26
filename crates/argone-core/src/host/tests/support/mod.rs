@@ -1,6 +1,8 @@
 //! Test individual modules without a workbench.
 
+mod guest;
 mod host;
+pub use guest::*;
 pub use host::*;
 
 use crate::host::table::Origin;

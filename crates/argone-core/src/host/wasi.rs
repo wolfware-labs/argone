@@ -1,0 +1,196 @@
+//! Supply the WASI 0.3 imports available to every module.
+
+use super::State;
+use futures_channel::oneshot;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::{Instant, SystemTime};
+use wasmtime::component::{
+    ComponentType, FutureReader, Lift, Linker, Lower, Resource, ResourceType, Source,
+    StreamConsumer, StreamReader, StreamResult,
+};
+use wasmtime::{Error, Result, StoreContextMut};
+
+struct TerminalInput;
+struct TerminalOutput;
+
+#[derive(Clone, Copy, ComponentType, Lower, Lift)]
+#[component(enum)]
+#[repr(u8)]
+#[expect(
+    dead_code,
+    reason = "WASI requires these cases even for infallible streams"
+)]
+enum ErrorCode {
+    #[component(name = "io")]
+    Io,
+    #[component(name = "illegal-byte-sequence")]
+    IllegalByteSequence,
+    #[component(name = "pipe")]
+    Pipe,
+}
+
+#[derive(ComponentType, Lower)]
+#[component(record)]
+struct SystemInstant {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+fn system_time(now: SystemTime) -> SystemInstant {
+    let nanos = match now.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_nanos() as i128,
+        Err(before) => -(before.duration().as_nanos() as i128),
+    };
+    SystemInstant {
+        seconds: nanos.div_euclid(1_000_000_000) as i64,
+        nanoseconds: nanos.rem_euclid(1_000_000_000) as u32,
+    }
+}
+
+struct Writer {
+    // The result is ready when Wasmtime drops the consumer at end of stream.
+    _done: oneshot::Sender<()>,
+}
+
+impl StreamConsumer<State> for Writer {
+    type Item = u8;
+
+    fn poll_consume(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        store: StoreContextMut<State>,
+        source: Source<'_, u8>,
+        _: bool,
+    ) -> Poll<Result<StreamResult>> {
+        let mut source = source.as_direct(store);
+        let count = source.remaining()?.len();
+        source.mark_read(count);
+        Poll::Ready(Ok(StreamResult::Completed))
+    }
+}
+
+fn random_bytes(max: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; max.min(64 << 10) as usize];
+    getrandom::fill(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn link_wasi(linker: &mut Linker<State>) -> Result<()> {
+    let mut env = linker.instance("wasi:cli/environment@0.3.0")?;
+    env.func_wrap("get-environment", |_, ()| {
+        Ok((Vec::<(String, String)>::new(),))
+    })?;
+    env.func_wrap("get-arguments", |_, ()| Ok((Vec::<String>::new(),)))?;
+    env.func_wrap("get-initial-cwd", |_, ()| Ok((None::<String>,)))?;
+
+    let mut exit = linker.instance("wasi:cli/exit@0.3.0")?;
+    exit.func_wrap("exit", |_, (_status,): (Result<(), ()>,)| -> Result<()> {
+        wasmtime::bail!("module exited")
+    })?;
+    exit.func_wrap("exit-with-code", |_, (_code,): (u8,)| -> Result<()> {
+        wasmtime::bail!("module exited")
+    })?;
+
+    linker.instance("wasi:cli/types@0.3.0")?;
+    linker
+        .instance("wasi:cli/stdin@0.3.0")?
+        .func_wrap("read-via-stream", |mut store, ()| {
+            let stream = StreamReader::new(&mut store, std::iter::empty::<u8>())?;
+            let done = FutureReader::new(store, async {
+                wasmtime::error::Ok(Ok::<(), ErrorCode>(()))
+            })?;
+            Ok(((stream, done),))
+        })?;
+    for name in ["wasi:cli/stdout@0.3.0", "wasi:cli/stderr@0.3.0"] {
+        linker.instance(name)?.func_wrap(
+            "write-via-stream",
+            |mut store, (data,): (StreamReader<u8>,)| {
+                let (send, received) = oneshot::channel();
+                data.pipe(&mut store, Writer { _done: send })?;
+                let done = FutureReader::new(store, async move {
+                    let _ = received.await;
+                    wasmtime::error::Ok(Ok::<(), ErrorCode>(()))
+                })?;
+                Ok((done,))
+            },
+        )?;
+    }
+
+    linker.instance("wasi:cli/terminal-input@0.3.0")?.resource(
+        "terminal-input",
+        ResourceType::host::<TerminalInput>(),
+        |_, _| Ok(()),
+    )?;
+    linker
+        .instance("wasi:cli/terminal-output@0.3.0")?
+        .resource(
+            "terminal-output",
+            ResourceType::host::<TerminalOutput>(),
+            |_, _| Ok(()),
+        )?;
+    linker
+        .instance("wasi:cli/terminal-stdin@0.3.0")?
+        .func_wrap("get-terminal-stdin", |_, ()| {
+            Ok((None::<Resource<TerminalInput>>,))
+        })?;
+    for name in ["terminal-stdout", "terminal-stderr"] {
+        linker
+            .instance(&format!("wasi:cli/{name}@0.3.0"))?
+            .func_wrap(&format!("get-{name}"), |_, ()| {
+                Ok((None::<Resource<TerminalOutput>>,))
+            })?;
+    }
+
+    linker.instance("wasi:clocks/types@0.3.0")?;
+    let mut clock = linker.instance("wasi:clocks/monotonic-clock@0.3.0")?;
+    let origin = Instant::now();
+    clock.func_wrap("now", move |_, ()| {
+        Ok((origin.elapsed().as_nanos() as u64,))
+    })?;
+    clock.func_wrap("get-resolution", |_, ()| Ok((1_u64,)))?;
+    for name in ["wait-until", "wait-for"] {
+        clock.func_wrap_concurrent(name, |_, (_,): (u64,)| {
+            Box::pin(async { Err::<(), _>(Error::msg("sleeping is unavailable")) })
+        })?;
+    }
+    let mut system = linker.instance("wasi:clocks/system-clock@0.3.0")?;
+    system.func_wrap("now", |_, ()| Ok((system_time(SystemTime::now()),)))?;
+    system.func_wrap("get-resolution", |_, ()| Ok((1_u64,)))?;
+
+    for (interface, prefix) in [("random", ""), ("insecure", "insecure-")] {
+        let mut random = linker.instance(&format!("wasi:random/{interface}@0.3.0"))?;
+        random.func_wrap(&format!("get-{prefix}random-bytes"), |_, (max,)| {
+            Ok((random_bytes(max)?,))
+        })?;
+        random.func_wrap(&format!("get-{prefix}random-u64"), |_, ()| {
+            Ok((getrandom::u64()?,))
+        })?;
+    }
+    linker
+        .instance("wasi:random/insecure-seed@0.3.0")?
+        .func_wrap("get-insecure-seed", |_, ()| {
+            Ok(((getrandom::u64()?, getrandom::u64()?),))
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_time;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn nanoseconds_always_count_forward() {
+        let epoch = SystemTime::UNIX_EPOCH;
+        for (time, seconds, nanoseconds) in [
+            (epoch - Duration::from_secs(1), -1, 0),
+            (epoch - Duration::from_nanos(1), -1, 999_999_999),
+            (epoch, 0, 0),
+            (epoch + Duration::from_nanos(1), 0, 1),
+        ] {
+            let now = system_time(time);
+            assert_eq!((now.seconds, now.nanoseconds), (seconds, nanoseconds));
+        }
+    }
+}
