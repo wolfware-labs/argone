@@ -80,6 +80,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "argone-os"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "windows-sys",
+]
+
+[[package]]
 name = "argone-plugin"
 version = "0.1.0"
 
@@ -87,6 +95,7 @@ version = "0.1.0"
 name = "argone-policy"
 version = "0.1.0"
 dependencies = [
+ "argone-os",
  "ed25519-dalek",
  "nix",
  "notify",

@@ -39,8 +39,10 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.refresh.same.1mib` | Read and compare the text of an unchanged 1 MiB store with 65,536 keys |
 | `store.refresh.replaced` | Refresh one of 500 copies after a single replacement |
 | `store.update` | Lock and reread a 200-key store, check the changed text and replace the file |
+| `store.update.new-folder` | Create a private folder and write the first key in a new store |
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
+| `folder.settings` | Look up the path to your settings folder |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |

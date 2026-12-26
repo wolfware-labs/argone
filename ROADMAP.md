@@ -22,7 +22,7 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 - [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
 - [x] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
 - [ ] **C0.7 Spike: terminal output through WASM:** throughput and echo latency of a terminal running as a module are reported.
-- [ ] **C0.9 Spike: reused crates on WASM:** we know which OpenIDEA crates compile to WASM and what each needs from the host.
+- [x] **C0.9 Spike: reused crates on WASM:** we know which OpenIDEA crates compile to WASM and what each needs from the host.
 - [x] **C0.10 Decision: contribution terms:** outside contributions need the [Contributor License Agreement](CLA.md).
 
 ## M1: Core and module system
@@ -40,6 +40,7 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 - [x] **C1.21 Module manifest:** a module's file carries its ID, version and interface version in one section, with one reader, set limits and a tool that writes it before signing. It comes before C1.6, C1.7 and C1.8.
 - [ ] **C1.3 Commands and keymap:** every action is a command; the defaults are Argone's own table, delivered here, and each can be changed.
 - [x] **C1.4 Layered settings:** defaults, workbench, your changes and project settings resolve in that order; each setting declares which layers may set it; an untrusted project sets only inert editor settings, and no project sets a program, its arguments, its environment or a network host. Every store that windows share follows the design's one rule for changing it.
+- [x] **C1.23 Settings store folder on Windows:** the policy crate picks the settings folder on each system. Every store that windows share refuses a folder other users can open, including through Windows permissions or a macOS access list, and missing folders are created private.
 - [ ] **C1.6 WASM host:** modules run off the UI thread with time and memory limits, and a failing one is stopped and reported.
 - [ ] **C1.7 Plugin interface and SDK:** version 0.x of the WIT files, with a core package and one package per contract between modules, and the Rust SDK, which builds a plugin as one WASM file with an optional publisher signature. The manifest inside declares the plugin's capabilities, what it adds and the events it subscribes to.
 - [ ] **C1.8 Host services and capabilities:** files, search, processes, terminals and network, each behind a declared and granted capability. Implement the file dialog, document handles and the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules), including search and withdrawal. The design's access test, with a plugin that has no grants, passes.

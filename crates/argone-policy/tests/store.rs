@@ -5,6 +5,8 @@ use std::io::{self, ErrorKind};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "macos"))]
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,14 +16,16 @@ use argone_policy::store::{
 };
 use toml_edit::{Array, value};
 
+#[path = "support/private.rs"]
+mod private;
+
 fn store_path(test: &str) -> io::Result<PathBuf> {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     if folder.try_exists()? {
         fs::remove_dir_all(&folder)?;
     }
     fs::create_dir_all(&folder)?;
-    #[cfg(unix)]
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    private::make_private(&folder)?;
     Ok(folder.join("settings.toml"))
 }
 
@@ -29,6 +33,158 @@ fn write_store(path: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     fs::write(path, text)?;
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn refuses_a_folder_an_access_list_opens() -> io::Result<()> {
+    let path = store_path("refuses_a_folder_an_access_list_opens")?;
+    let folder = path.parent().unwrap();
+    write_store(&path, "k = 1")?;
+    let mut store = Store::new(path.clone());
+    assert!(store.refresh()?);
+
+    #[cfg(windows)]
+    let grant = Command::new("icacls")
+        .arg(folder)
+        .args(["/grant", "*S-1-1-0:(RX)"])
+        .status()?;
+    #[cfg(target_os = "macos")]
+    {
+        let deny = Command::new("chmod")
+            .args(["+a", "everyone deny chown"])
+            .arg(folder)
+            .status()?;
+        assert!(
+            deny.success(),
+            "chmod deny chown failed for {}",
+            folder.display()
+        );
+    }
+    #[cfg(target_os = "macos")]
+    let grant = Command::new("chmod")
+        .args(["+a", "everyone allow list"])
+        .arg(folder)
+        .status()?;
+    assert!(grant.success());
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("ls").arg("-lde").arg(folder).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let acl = String::from_utf8_lossy(&output.stdout);
+        let deny = acl.find(" deny ").expect("deny entry");
+        let allow = acl.find(" allow ").expect("allow entry");
+        assert!(deny < allow, "{acl}");
+    }
+    assert_eq!(
+        store.refresh().map_err(|error| error.kind()),
+        Err(ErrorKind::PermissionDenied)
+    );
+    assert!(store.document().is_empty());
+    assert_eq!(
+        store.update(|_| {}).map_err(|error| error.kind()),
+        Err(ErrorKind::PermissionDenied)
+    );
+    assert!(!path.with_added_extension("lock").try_exists()?);
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn creates_a_folder_that_inherits_nothing() -> io::Result<()> {
+    let folder = store_path("creates_a_folder_that_inherits_nothing")?.with_file_name("inner");
+    let parent = folder.parent().unwrap();
+    #[cfg(windows)]
+    let grant = Command::new("icacls")
+        .arg(parent)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)(RX)"])
+        .status()?;
+    #[cfg(target_os = "macos")]
+    let grant = Command::new("chmod")
+        .args(["+a", "everyone allow list,file_inherit,directory_inherit"])
+        .arg(parent)
+        .status()?;
+    assert!(grant.success());
+
+    let path = folder.join("settings.toml");
+    Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
+    #[cfg(windows)]
+    {
+        let saved = parent.join("acl.txt");
+        let status = Command::new("icacls")
+            .arg(&folder)
+            .arg("/save")
+            .arg(&saved)
+            .status()?;
+        assert!(status.success());
+        let bytes = fs::read(saved)?;
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        assert!(rest.is_empty());
+        let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+        let acl = String::from_utf16(&words).unwrap();
+        assert!(acl.contains("D:P"), "{acl}");
+        assert!(!acl.contains(";;;WD)"), "{acl}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("ls").arg("-lde").arg(&folder).output()?;
+        assert!(output.status.success());
+        let acl = String::from_utf8_lossy(&output.stdout);
+        assert!(!acl.contains(" allow "), "{acl}");
+    }
+    assert!(Store::new(path).refresh()?);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn accepts_a_folder_with_a_deny_entry() -> io::Result<()> {
+    let path = store_path("accepts_a_folder_with_a_deny_entry")?;
+    let folder = path.parent().unwrap();
+    let deny = Command::new("icacls")
+        .arg(folder)
+        .args(["/deny", "*S-1-5-32-546:(RX)"])
+        .status()?;
+    assert!(
+        deny.success(),
+        "icacls deny failed for {}",
+        folder.display()
+    );
+    assert!(!Store::new(path).refresh()?);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn accepts_a_folder_you_made_in_your_profile() -> io::Result<()> {
+    let folder = std::env::temp_dir().join(format!("argone-profile-{}", std::process::id()));
+    fs::create_dir(&folder)?;
+    let result = Store::new(folder.join("settings.toml")).refresh();
+    fs::remove_dir(folder)?;
+    assert!(!result?);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn accepts_an_access_list_that_only_denies() -> io::Result<()> {
+    let path = store_path("accepts_an_access_list_that_only_denies")?;
+    let folder = path.parent().unwrap();
+    let deny = |action: &str| {
+        Command::new("chmod")
+            .args([action, "everyone deny delete"])
+            .arg(folder)
+            .status()
+    };
+    assert!(deny("+a")?.success());
+    let result = Store::new(path.clone()).refresh();
+    assert!(deny("-a")?.success());
+    assert!(!result?);
     Ok(())
 }
 
@@ -520,8 +676,7 @@ fn wakes_after_a_replacement() -> io::Result<()> {
     let first = store_path("wakes_after_a_replacement")?;
     let other = first.with_file_name("other");
     fs::create_dir(&other)?;
-    #[cfg(unix)]
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
+    private::make_private(&other)?;
     let second = other.join("trust.toml");
     let missing = first.with_file_name("missing").join("grants.toml");
     let paths = [first, missing, second];

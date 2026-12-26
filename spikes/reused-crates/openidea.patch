@@ -1,0 +1,139 @@
+Changes that let five OpenIDEA crates compile for wasm32-wasip2.
+Source: https://github.com/l0ng-ai/openidea, v0.1.59,
+commit d63a0b9f5c0ceb86777fb662656c304871606fb2.
+OpenIDEA, Copyright 2026 OpenIDEA contributors, Apache-2.0.
+The quoted lines are theirs; Argone changed the marked ones.
+
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -67,7 +67,7 @@ specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+ specta-typescript = "0.0.12"
+ 
+ # async & concurrency
+-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs"] }
++tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util"] }
+ tokio-util = { version = "0.7", features = ["rt"] }
+ parking_lot = "0.12"
+ rayon = "1"
+diff --git a/crates/ide-core/Cargo.toml b/crates/ide-core/Cargo.toml
+--- a/crates/ide-core/Cargo.toml
++++ b/crates/ide-core/Cargo.toml
+@@ -16,6 +16,8 @@ specta-typescript.workspace = true
+ thiserror.workspace = true
+ tokio-util.workspace = true
+ tracing.workspace = true
++
++[target.'cfg(any(unix, windows))'.dependencies]
+ portable-pty.workspace = true
+ 
+ [dev-dependencies]
+diff --git a/crates/ide-core/src/lib.rs b/crates/ide-core/src/lib.rs
+--- a/crates/ide-core/src/lib.rs
++++ b/crates/ide-core/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod project_dir;
+ pub mod project_env;
+ pub mod project_roots;
+ pub mod proxy_settings;
++#[cfg(any(unix, windows))]
+ pub mod pty;
+ pub mod real_path;
+ pub mod remote_settings;
+diff --git a/crates/ide-jsonrpc/src/lib.rs b/crates/ide-jsonrpc/src/lib.rs
+--- a/crates/ide-jsonrpc/src/lib.rs
++++ b/crates/ide-jsonrpc/src/lib.rs
+@@ -405,6 +405,7 @@ impl Peer {
+     /// decoded (see [`output::decode`]) and forwarded to `tracing` and to `on_stderr`.
+     ///
+     /// Must be called from within a Tokio runtime.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn spawn(
+         command: &str,
+         args: &[String],
+@@ -417,6 +418,7 @@ impl Peer {
+     }
+ 
+     /// [`spawn`](Self::spawn) with the given wire framing.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn spawn_framed(
+         command: &str,
+         args: &[String],
+@@ -464,6 +466,7 @@ impl Peer {
+     /// Kills `child` when the connection is torn down; closes the connection when it exits.
+     /// After an exit of its own, the connection is reported closed only once what the
+     /// process wrote last (stderr, stray stdout) has been read, so a crash report has it.
++    #[cfg(not(target_family = "wasm"))]
+     fn supervise(&self, mut child: tokio::process::Child, stderr_task: Option<tokio::task::JoinHandle<()>>) {
+         let inner = self.inner.clone();
+         tokio::spawn(async move {
+@@ -531,6 +534,7 @@ impl Peer {
+     /// it listens on): the child is killed with the connection, and its exit closes it.
+     ///
+     /// Must be called from within a Tokio runtime.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn connect_with_child<R, W>(
+         reader: R,
+         writer: W,
+diff --git a/crates/ide-vcs/Cargo.toml b/crates/ide-vcs/Cargo.toml
+--- a/crates/ide-vcs/Cargo.toml
++++ b/crates/ide-vcs/Cargo.toml
+@@ -19,11 +19,13 @@ tracing.workspace = true
+ redb.workspace = true
+ blake3.workspace = true
+ tempfile.workspace = true
+-which = "8"
+ regex-lite = "0.1"
+ 
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++which = "8"
++
+ [dev-dependencies]
+ tempfile.workspace = true
+diff --git a/crates/ide-vcs/src/cli.rs b/crates/ide-vcs/src/cli.rs
+--- a/crates/ide-vcs/src/cli.rs
++++ b/crates/ide-vcs/src/cli.rs
+@@ -119,6 +119,7 @@ fn detected_git() -> Option<&'static Path> {
+         if let Some(explicit) = std::env::var_os("OPENIDEA_GIT").map(PathBuf::from).filter(|p| p.is_file()) {
+             return Some(explicit);
+         }
++        #[cfg(not(target_family = "wasm"))]
+         if let Ok(found) = which::which("git") {
+             return Some(found);
+         }
+diff --git a/crates/ide-vfs/Cargo.toml b/crates/ide-vfs/Cargo.toml
+--- a/crates/ide-vfs/Cargo.toml
++++ b/crates/ide-vfs/Cargo.toml
+@@ -16,7 +16,6 @@ globset.workspace = true
+ notify.workspace = true
+ encoding_rs.workspace = true
+ chardetng.workspace = true
+-trash.workspace = true
+ tracing.workspace = true
+ parking_lot.workspace = true
+ zip.workspace = true
+@@ -24,6 +23,9 @@ flate2.workspace = true
+ tar.workspace = true
+ rayon.workspace = true
+ 
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
++trash.workspace = true
++
+ [dev-dependencies]
+ tempfile.workspace = true
+ serde_json.workspace = true
+diff --git a/crates/ide-vfs/src/ops.rs b/crates/ide-vfs/src/ops.rs
+--- a/crates/ide-vfs/src/ops.rs
++++ b/crates/ide-vfs/src/ops.rs
+@@ -160,6 +160,9 @@ pub(crate) fn delete(path: &Path, use_trash: bool) -> IdeResult<()> {
+     if !exists(path) {
+         return Err(not_found(path));
+     }
++    #[cfg(target_family = "wasm")]
++    let _ = use_trash;
++    #[cfg(not(target_family = "wasm"))]
+     if use_trash {
+         #[allow(unused_mut)]
+         let mut ctx = trash::TrashContext::default();

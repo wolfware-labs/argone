@@ -1,4 +1,4 @@
-//! Measure reads, refreshes and updates of a shared store.
+//! Measure settings folder lookup and shared store operations.
 
 use std::fs;
 use std::hint::black_box;
@@ -14,11 +14,12 @@ use toml_edit::value;
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../tests/support/private.rs"]
+mod private;
 
 fn prepare_store(folder: &Path, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    private::make_private(folder)?;
     let path = folder.join("settings.toml");
     fs::write(&path, text)?;
     #[cfg(unix)]
@@ -103,5 +104,27 @@ fn main() -> io::Result<()> {
         black_box(&mut reader)
             .refresh()
             .expect("check the large store")
+    })?;
+
+    let parent = folder.join("new-folder");
+    if parent.try_exists()? {
+        fs::remove_dir_all(&parent)?;
+    }
+    fs::create_dir(&parent)?;
+    let count = 100;
+    let path = |i| parent.join(format!("{i}/settings.toml"));
+    let mut fresh: Vec<_> = (0..count).map(|i| Store::new(path(i))).collect();
+    let mut stores = fresh.iter_mut();
+    bench::measure("store.update.new-folder", count, || {
+        let store = stores.next().expect("one store per update");
+        update(black_box(store)).expect("write the store in a new folder")
+    })?;
+    for i in 0..count {
+        assert!(path(i).is_file(), "missing store {i}");
+    }
+    fs::remove_dir_all(parent)?;
+
+    bench::measure("folder.settings", 10_000, || {
+        argone_policy::folder::settings().expect("locate the settings folder")
     })
 }

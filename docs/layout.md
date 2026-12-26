@@ -9,7 +9,7 @@ cargo build --locked --workspace
 cargo build --locked -p argone-minimal --target wasm32-wasip2
 ```
 
-The first command builds all seven crates for the host, including the desktop
+The first command builds all eight crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module as a WASI Preview 2 component.
 Look for `wasm32-wasip2/debug/argone_minimal.wasm` under Cargo's target directory.
@@ -21,6 +21,7 @@ the results of the WASM call spike (#18).
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
 | `crates/argone-policy` | `argone-policy` | Module registry, module identities and [manifests](manifest.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
+| `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
@@ -72,7 +73,8 @@ The table lists the other paths each crate can use.
 | Modules under `native/` | `crates/argone-abi` |
 | Modules under `features/` | `sdk/argone-plugin` |
 | `crates/argone-core` | `crates/argone-abi`, `crates/argone-policy` |
-| `crates/argone-policy` | None |
+| `crates/argone-policy` | `crates/argone-os` |
+| `crates/argone-os` | None |
 | `crates/argone-abi` | None |
 | `sdk/argone-plugin` | None |
 
