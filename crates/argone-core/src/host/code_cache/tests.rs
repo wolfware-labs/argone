@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
@@ -213,24 +213,48 @@ fn an_oversized_entry_is_reported_and_replaced() {
 #[test]
 fn a_new_process_finds_the_entry() {
     const EXPECTED: &str = "ARGONE_TEST_CACHE_ENTRY";
-    let name = Key::new(engine().unwrap().wasmtime(), &[2; 32]).name();
+    let mut sample = Sample::new();
     if let Some(expected) = env::var_os(EXPECTED) {
-        assert_eq!(expected, name.as_str());
+        let entry = PathBuf::from(expected);
+        assert_eq!(entry.file_name().unwrap(), sample.key.name().as_str());
+        sample.folder = entry.parent().unwrap().to_owned();
+        let hit = sample
+            .cache()
+            .read(sample.engine.wasmtime(), &sample.key, MAX_BYTES)
+            .unwrap();
+        assert!(hit.is_some(), "cache miss for {}", entry.display());
         return;
     }
-    let output = Command::new(env::current_exe().unwrap())
+
+    assert_eq!(sample.answer(), 42);
+    let log = sample.folder.with_extension("log");
+    let output = File::create_new(&log).unwrap();
+    let mut child = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
             "host::code_cache::tests::a_new_process_finds_the_entry",
         ])
-        .env(EXPECTED, name)
-        .output()
+        .env(EXPECTED, sample.path())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the cache reader did not finish in 30 seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let report = fs::read_to_string(log).unwrap();
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        status.success() && report.contains("1 passed"),
+        "{status}\n{report}"
     );
 }
 
