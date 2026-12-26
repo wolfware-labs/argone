@@ -196,8 +196,8 @@ computing for a long time, the core tells you and you choose to wait or restart 
 **System interfaces.** Rust's standard library expects some WASI interfaces even in a module that never touches a file.
 The core supplies a short list, the same on Linux, macOS and Windows: clocks, random numbers, an empty environment, an
 empty input, and output and error text that goes to a log with a size limit. The core also supplies what these
-interfaces need: streams, polling, errors and the exit call. Modules can ask for a terminal, and the answer is always
-that there is none. Exiting stops only that module. The core supplies no WASI files, sockets or processes, because
+interfaces need: streams, polling, errors, the exit call and the terminal queries, which always answer that there is
+no terminal. Exiting stops only that module. The core supplies no WASI files, sockets or processes, because
 those calls would carry no caller chain. A module uses the [host services](#host-services-and-manifests) for them.
 A module that imports any other WASI interface does not load, and the report names the import.
 
