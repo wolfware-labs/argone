@@ -1,0 +1,37 @@
+name: Mutants
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Each platform tests what the ones before it left. See docs/mutation-testing.md.
+jobs:
+  linux:
+    name: Mutants (Linux)
+    uses: ./.github/workflows/mutants-platform.yml
+    with:
+      runner: ubuntu-latest
+      base: origin/${{ github.base_ref }}
+  macos:
+    name: Mutants (macOS)
+    needs: linux
+    uses: ./.github/workflows/mutants-platform.yml
+    with:
+      runner: macos-latest
+      base: origin/${{ github.base_ref }}
+      after: Linux
+  windows:
+    name: Mutants (Windows)
+    needs: macos
+    uses: ./.github/workflows/mutants-platform.yml
+    with:
+      runner: windows-latest
+      base: origin/${{ github.base_ref }}
+      after: macOS
+      final: true
