@@ -40,6 +40,7 @@ impl std::error::Error for RequestError {}
 /// Guaranteed bytes per account and a pool for the workbench.
 pub(crate) struct Budget {
     part: usize,
+    shared_size: usize,
     shared: Arc<AtomicUsize>,
 }
 
@@ -48,12 +49,15 @@ impl Budget {
     pub fn new(total: usize, accounts: usize) -> Self {
         let accounts = accounts.max(1);
         let part = total / 2 / accounts;
+        let shared_size = total - part * accounts;
         Self {
             part,
-            shared: Arc::new(AtomicUsize::new(total - part * accounts)),
+            shared_size,
+            shared: Arc::new(AtomicUsize::new(shared_size)),
         }
     }
 
+    #[cfg(test)]
     pub fn remaining(&self) -> usize {
         self.shared.load(Ordering::Relaxed)
     }
@@ -77,9 +81,8 @@ struct Usage {
 }
 
 impl<K: Ord + Clone + Send + 'static> Permits<K> {
-    /// Open all accounts before taking the first permit.
     pub fn new(mut limits: Allowance, budget: &Budget) -> Self {
-        limits.bytes = limits.bytes.min(budget.part + budget.remaining());
+        limits.bytes = limits.bytes.min(budget.part + budget.shared_size);
         Self(Arc::new(Mutex::new(Account {
             limits,
             part: budget.part,

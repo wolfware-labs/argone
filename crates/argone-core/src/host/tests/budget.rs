@@ -65,6 +65,19 @@ fn every_caller_keeps_its_part() {
 }
 
 #[test]
+fn opening_an_account_while_the_pool_is_full_keeps_its_byte_cap() {
+    let budget = Budget::new(40, 4);
+    let limits = Limits::default().requests;
+    let first = Permits::new(limits, &budget);
+    let held = first.take(0, 25).unwrap();
+    let second = Permits::new(limits, &budget);
+    assert_eq!(second.take(0, 25).err(), Some(RequestError::Busy));
+    assert_eq!(second.take(0, 26).err(), Some(RequestError::TooLarge));
+    drop(held);
+    let _next = second.take(0, 25).unwrap();
+}
+
+#[test]
 fn a_full_budget_is_busy_and_an_answer_is_dropped() {
     let budget = Budget::new(40, 4);
     let callers = accounts(4, Limits::default().requests, &budget);
