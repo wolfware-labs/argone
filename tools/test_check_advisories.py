@@ -15,6 +15,7 @@ SMALLVEC = "RUSTSEC-2021-0003"
 PASTE = "RUSTSEC-2024-0436"
 RAND = "RUSTSEC-2026-0097"
 EXCEPTION = f'[[exception]]\nid = "{SMALLVEC}"\nreason = "Waiting for the next release"\n'
+AUDIT_CONFIG = f'[advisories]\nignore = ["{SMALLVEC}"]\n'
 
 
 class AdvisoryTests(unittest.TestCase):
@@ -32,20 +33,23 @@ class AdvisoryTests(unittest.TestCase):
             'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
         )
 
+    def advisory(self, name, advisory, kind, patched):
+        folder = self.root / "db/crates" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        info = f'informational = "{kind}"\n' if kind else ""
+        (folder / f"{advisory}.md").write_text(
+            f'```toml\n[advisory]\nid = "{advisory}"\npackage = "{name}"\n'
+            f'date = "2021-01-08"\n{info}\n[versions]\npatched = {patched}\n```\n\n'
+            '# Test advisory\n\nWritten for a test.\n'
+        )
+
     def database(self):
         for name, advisory, kind, patched in [
             ("smallvec", SMALLVEC, "", '[">= 1.6.1"]'),
             ("paste", PASTE, "unmaintained", "[]"),
             ("rand", RAND, "unsound", '[">= 0.8.6"]'),
         ]:
-            folder = self.root / "db/crates" / name
-            folder.mkdir(parents=True)
-            info = f'informational = "{kind}"\n' if kind else ""
-            (folder / f"{advisory}.md").write_text(
-                f'```toml\n[advisory]\nid = "{advisory}"\npackage = "{name}"\n'
-                f'date = "2021-01-08"\n{info}\n[versions]\npatched = {patched}\n```\n\n'
-                '# Test advisory\n\nWritten for a test.\n'
-            )
+            self.advisory(name, advisory, kind, patched)
 
     def check(self, *, live=False, env=None, exceptions=""):
         if exceptions is not None:
@@ -79,6 +83,27 @@ class AdvisoryTests(unittest.TestCase):
         self.assertIn(f"Exception {SMALLVEC} ended on {yesterday}", result.stdout)
         self.assertIn("Waiting for the next release", result.stdout)
         self.assertIn(">=1.6.1", result.stdout)
+
+    def test_several_exceptions(self):
+        self.package("smallvec", "1.6.0")
+        self.database()
+        second = "RUSTSEC-2021-9999"
+        self.advisory("smallvec", second, "", '[">= 1.6.1"]')
+        first = EXCEPTION + f"until = {self.today + timedelta(days=1)}\n"
+        result = self.check(exceptions=first + first.replace(SMALLVEC, second))
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+        result = self.check(exceptions=first)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(second, result.stdout)
+        self.assertNotIn(SMALLVEC, result.stdout)
+
+    def test_exception_ended_after_update(self):
+        self.package("smallvec", "1.6.1")
+        yesterday = self.today - timedelta(days=1)
+        result = self.check(exceptions=EXCEPTION + f"until = {yesterday}\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"Exception {SMALLVEC} ended on {yesterday}", result.stdout)
 
     def test_last_day(self):
         active = runpy.run_path(str(CHECKER))["active_exceptions"]
@@ -128,11 +153,21 @@ class AdvisoryTests(unittest.TestCase):
         for folder, cargo_home in [(home, home), (self.root / ".cargo", self.root)]:
             with self.subTest(folder=folder):
                 config = folder / "audit.toml"
-                config.write_text(f'[advisories]\nignore = ["{SMALLVEC}"]\n')
+                config.write_text(AUDIT_CONFIG)
                 result = self.check(env={"CARGO_HOME": str(cargo_home)})
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn(f"{folder.name}/audit.toml", result.stdout)
                 self.assertNotIn("Scanning Cargo.lock", result.stdout)
+
+    def test_default_cargo_home(self):
+        self.package("smallvec", "1.6.0")
+        home = self.root / "home"
+        (home / ".cargo").mkdir(parents=True)
+        (home / ".cargo/audit.toml").write_text(AUDIT_CONFIG)
+        result = self.check(env={"CARGO_HOME": "", "HOME": str(home)})
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("home/.cargo/audit.toml", result.stdout)
+        self.assertNotIn("Scanning Cargo.lock", result.stdout)
 
     def test_unmaintained(self):
         self.package("paste", "1.0.15")
