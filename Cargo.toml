@@ -19,6 +19,9 @@ rust-version = "1.100"
 license = "Apache-2.0"
 publish = false
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
