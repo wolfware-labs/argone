@@ -5,20 +5,15 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
 use argone_os::{Exposure, create_private, exposure};
 
-fn fresh_folder(test: &str) -> io::Result<PathBuf> {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
-    if root.try_exists()? {
-        fs::remove_dir_all(&root)?;
-    }
-    fs::create_dir_all(&root)?;
-    Ok(root)
-}
+mod support;
+use support::fresh_folder;
 
 #[test]
 fn creates_only_missing_folders_and_leaves_existing_ones_alone() -> io::Result<()> {

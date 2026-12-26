@@ -1,0 +1,14 @@
+# These mutants leave results unchanged, even when they leak memory.
+# See docs/mutation-testing.md.
+exclude_re = [
+    # Without acl_free, each access list we read or create leaks.
+    # Folder checks give the same results. No test here measures memory use.
+    'argone-os/src/folder/macos\.rs:\d+:\d+: replace <impl Drop for List>::drop with \(\)$',
+    # Without LocalFree, each folder check leaks a security descriptor and SID strings.
+    # The results stay the same. No test here measures memory use.
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace <impl Drop for Local>::drop with \(\)$',
+    # A larger buffer holds the same user ID.
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace \+ with \* in user_sid$',
+    # The two flags share no bit, so | and ^ give the same value.
+    'argone-os/src/folder/windows\.rs:\d+:\d+: replace \| with \^ in access$',
+]

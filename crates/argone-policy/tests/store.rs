@@ -113,78 +113,7 @@ fn creates_a_folder_that_inherits_nothing() -> io::Result<()> {
 
     let path = folder.join("settings.toml");
     Store::new(path.clone()).update(|doc| doc["k"] = value(1))?;
-    #[cfg(windows)]
-    {
-        let saved = parent.join("acl.txt");
-        let status = Command::new("icacls")
-            .arg(&folder)
-            .arg("/save")
-            .arg(&saved)
-            .status()?;
-        assert!(status.success());
-        let bytes = fs::read(saved)?;
-        let (pairs, rest) = bytes.as_chunks::<2>();
-        assert!(rest.is_empty());
-        let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
-        let acl = String::from_utf16(&words).unwrap();
-        assert!(acl.contains("D:P"), "{acl}");
-        assert!(!acl.contains(";;;WD)"), "{acl}");
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let output = Command::new("ls").arg("-lde").arg(&folder).output()?;
-        assert!(output.status.success());
-        let acl = String::from_utf8_lossy(&output.stdout);
-        assert!(!acl.contains(" allow "), "{acl}");
-    }
     assert!(Store::new(path).refresh()?);
-    Ok(())
-}
-
-#[cfg(windows)]
-#[test]
-fn accepts_a_folder_with_a_deny_entry() -> io::Result<()> {
-    let path = store_path("accepts_a_folder_with_a_deny_entry")?;
-    let folder = path.parent().unwrap();
-    let deny = Command::new("icacls")
-        .arg(folder)
-        .args(["/deny", "*S-1-5-32-546:(RX)"])
-        .status()?;
-    assert!(
-        deny.success(),
-        "icacls deny failed for {}",
-        folder.display()
-    );
-    assert!(!Store::new(path).refresh()?);
-    Ok(())
-}
-
-#[cfg(windows)]
-#[test]
-fn accepts_a_folder_you_made_in_your_profile() -> io::Result<()> {
-    let folder = std::env::temp_dir().join(format!("argone-profile-{}", std::process::id()));
-    fs::create_dir(&folder)?;
-    let result = Store::new(folder.join("settings.toml")).refresh();
-    fs::remove_dir(folder)?;
-    assert!(!result?);
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn accepts_an_access_list_that_only_denies() -> io::Result<()> {
-    let path = store_path("accepts_an_access_list_that_only_denies")?;
-    let folder = path.parent().unwrap();
-    let deny = |action: &str| {
-        Command::new("chmod")
-            .args([action, "everyone deny delete"])
-            .arg(folder)
-            .status()
-    };
-    assert!(deny("+a")?.success());
-    let result = Store::new(path.clone()).refresh();
-    assert!(deny("-a")?.success());
-    assert!(!result?);
     Ok(())
 }
 

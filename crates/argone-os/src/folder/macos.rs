@@ -95,3 +95,19 @@ pub(super) fn clear(folder: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_a_missing_folder_when_reading_its_access_list() -> io::Result<()> {
+        let folder = std::env::temp_dir().join(format!("argone-missing-{}", std::process::id()));
+        assert!(!folder.try_exists()?);
+        assert_eq!(
+            denies_only(&folder).unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+        Ok(())
+    }
+}
