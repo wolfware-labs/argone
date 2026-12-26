@@ -23,7 +23,7 @@ pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_ITEMS: usize = 256;
 
 /// What a module declares before it runs.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Manifest {
     /// The module ID claimed by this file. [`identify`] checks reserved IDs.
     pub id: ModuleId,
@@ -64,7 +64,7 @@ impl Manifest {
 }
 
 /// A command or tool window and the label the core displays for it.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub id: String,
     pub label: String,

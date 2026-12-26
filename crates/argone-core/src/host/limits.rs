@@ -1,11 +1,17 @@
 //! Set per-module resource limits and account for memory and table growth.
 
+use super::Host;
+use super::table::Origin;
+use argone_policy::module::Identity;
+use argone_policy::registry::LoadId;
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
 /// Limits for one module. Sizes are in bytes. The defaults have not yet
 /// been measured against a real module.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
+    /// Maximum size of one module file.
+    pub file: u64,
     /// Combined budget for linear memories and tables.
     pub memory: usize,
     /// Maximum observed ticks of continuous computation. One tick is 100 ms.
@@ -27,6 +33,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            file: 64 << 20,
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
@@ -42,12 +49,31 @@ impl Default for Limits {
 /// Per-module store data shared by host functions.
 pub struct State {
     budget: Budget,
+    origin: Origin,
+}
+
+impl State {
+    /// The verified identity of this module.
+    pub fn identity(&self) -> &Identity {
+        &self.origin.identity
+    }
+
+    /// Identifies this run, even after a restart.
+    pub fn load(&self) -> LoadId {
+        self.origin.load
+    }
+
+    /// Get a handle for the duration of a host operation, if the workbench is still open.
+    pub fn host(&self) -> Option<Host> {
+        self.origin.host()
+    }
 }
 
 impl Limits {
     /// Create a store that checks its deadline at the next epoch.
-    pub fn store(self, engine: &Engine) -> Store<State> {
+    pub(crate) fn store(self, engine: &Engine, origin: Origin) -> Store<State> {
         let state = State {
+            origin,
             budget: Budget {
                 remaining: self.memory,
             },

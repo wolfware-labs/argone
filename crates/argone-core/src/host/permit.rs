@@ -37,7 +37,7 @@ impl fmt::Display for RequestError {
 impl std::error::Error for RequestError {}
 
 /// One caller's allowance across all its receivers.
-pub struct Permits<K>(Arc<Mutex<Account<K>>>);
+pub(crate) struct Permits<K>(Arc<Mutex<Account<K>>>);
 
 struct Account<K> {
     limits: Limits,
@@ -96,7 +96,7 @@ impl<K> Account<K> {
 }
 
 /// Held until the receiver's work ends and the answer is read or dropped.
-pub struct Permit(Box<dyn Charge>);
+pub(crate) struct Permit(Box<dyn Charge>);
 
 impl Permit {
     /// Charge the answer to this request. Return [`RequestError::AnswerDropped`]

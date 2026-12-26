@@ -137,6 +137,9 @@ fn main() -> io::Result<()> {
     bench::measure("registry.provider.miss", 100_000, || {
         registry.has_provider(black_box("changes"))
     })?;
+    let list = || black_box(&registry).enabled().collect::<Vec<_>>();
+    assert_eq!(list(), [&editor, &git]);
+    bench::measure("registry.enabled", 100_000, list)?;
     bench::measure("registry.providers", 100_000, || {
         loading.providers(black_box("text")).collect::<Vec<_>>()
     })

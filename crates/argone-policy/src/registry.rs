@@ -166,6 +166,13 @@ impl Registry {
         stopped
     }
 
+    /// Enabled modules in ID order, including stopped and failed modules.
+    pub fn enabled(&self) -> impl Iterator<Item = &ModuleId> {
+        self.modules
+            .iter()
+            .filter_map(|(id, module)| (module.state != State::Disabled).then_some(id))
+    }
+
     /// Returns whether the module is active.
     pub fn is_active(&self, id: &ModuleId) -> bool {
         self.modules

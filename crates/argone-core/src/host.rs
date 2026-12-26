@@ -9,11 +9,15 @@ mod limits;
 mod module;
 mod permit;
 mod request;
+mod table;
 #[cfg(test)]
 mod tests;
 
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
 pub use limits::{Limits, State};
-pub use module::{Answer, Call, Module, start};
-pub use permit::{Permit, Permits, RequestError};
+pub use module::{Answer, Call};
+pub(crate) use module::{Module, start};
+pub use permit::RequestError;
+pub(crate) use permit::{Permit, Permits};
+pub use table::Host;

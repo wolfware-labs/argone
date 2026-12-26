@@ -8,3 +8,4 @@ mod limits;
 pub(super) mod loop_wait;
 mod module;
 mod support;
+mod table;

@@ -3,6 +3,7 @@
 use super::end::Guarded;
 use super::engine::Watch;
 use super::request::Requests;
+use super::table::Origin;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use futures_channel::mpsc;
 use futures_executor::{block_on, block_on_stream};
@@ -32,7 +33,7 @@ pub type Call<T> = Box<
 type Delivery = Box<dyn FnOnce(&Accessor<State>, Instance) -> Result<()> + Send>;
 
 /// Handle to a module on its own thread. Dropping the handle stops it.
-pub struct Module {
+pub(crate) struct Module {
     queue: mpsc::UnboundedSender<Delivery>,
     requests: Requests,
     watch: Arc<Watch>,
@@ -78,6 +79,7 @@ impl Module {
     }
 
     /// Stop this module even during a computation. Dropping it does the same.
+    #[cfg(test)]
     pub fn stop(self) {}
 }
 
@@ -88,17 +90,18 @@ impl Drop for Module {
     }
 }
 
-/// Start a module without checking its signature or ID. This entry point is
-/// public only until the host takes over loading and checking module files.
+/// Start a module and call `ready` after instantiation.
 ///
 /// The module thread calls `ended` once after dropping the store. Forward
 /// the report to the window with artic's `Dispatcher::post`. If the thread
 /// cannot start, this returns the I/O error without calling `ended`.
-pub fn start(
+pub(crate) fn start(
     engine: &TimedEngine,
     limits: Limits,
+    origin: Origin,
     load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
+    ready: impl FnOnce() + Send + 'static,
     ended: impl FnOnce(Ended) + Send + 'static,
 ) -> std::io::Result<Module> {
     let watch = Arc::new(Watch::new(engine, limits.ticks));
@@ -119,12 +122,13 @@ pub fn start(
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));
             link.take().unwrap()(linker)?;
-            let store = store.insert(limits.store(engine));
+            let store = store.insert(limits.store(engine, origin));
             store.task_group_hook(requests.clone());
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
             let run = async {
                 let instance = linker.instantiate_async(&mut *store, &component).await?;
+                ready();
                 store
                     .run_concurrent(async |cx| serve(cx, instance, &mut calls).await)
                     .await?
@@ -214,11 +218,13 @@ mod tests {
         let module = start(
             &engine,
             limits,
+            Origin::isolated(),
             move |engine| {
                 loading.recv_timeout(wait).unwrap();
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),
+            || {},
             move |end| {
                 let _ = send.send(end);
             },
@@ -259,11 +265,13 @@ mod tests {
         let module = start(
             &engine,
             limits,
+            Origin::isolated(),
             move |engine| {
                 loading.recv_timeout(Duration::from_secs(60)).unwrap();
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),
+            || {},
             |_| {},
         )
         .unwrap();

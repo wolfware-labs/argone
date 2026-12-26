@@ -7,7 +7,7 @@ use wasmtime::component::{Component, Linker};
 fn instantiate(text: &str, limits: Limits) -> Result<()> {
     let engine = engine()?;
     let component = Component::from_binary(engine.wasmtime(), &wat::parse_str(text).unwrap())?;
-    let mut store = limits.store(engine.wasmtime());
+    let mut store = limits.store(engine.wasmtime(), crate::host::table::Origin::isolated());
     Linker::new(engine.wasmtime()).instantiate(&mut store, &component)?;
     Ok(())
 }
@@ -41,6 +41,7 @@ fn default_limits_are_the_documented_ones() {
     assert_eq!(
         Limits::default(),
         Limits {
+            file: 64 << 20,
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,

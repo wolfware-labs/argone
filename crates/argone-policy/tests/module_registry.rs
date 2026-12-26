@@ -58,6 +58,20 @@ fn loads_only_enabled_modules() {
 }
 
 #[test]
+fn enabled_modules_include_stopped_and_failed_ones_in_id_order() {
+    let mut registry = registry(&["shell", "git", "editor", "off"]);
+    registry.set_enabled(&BTreeSet::from(["shell", "git", "editor"].map(id)));
+    begin(&mut registry, &id("git"), User);
+    assert!(registry.stop(&id("git")));
+    let load = begin(&mut registry, &id("shell"), User);
+    assert!(registry.ended(&id("shell"), load));
+    assert_eq!(
+        registry.enabled().cloned().collect::<Vec<_>>(),
+        ["editor", "git", "shell"].map(id)
+    );
+}
+
+#[test]
 fn ignores_a_finish_without_a_begin() {
     let mut registry = registry(&["editor", "git", "shell"]);
     let editor = id("editor");
