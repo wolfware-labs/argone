@@ -88,6 +88,7 @@ impl Files {
             self.paths.clone(),
             &self.paths.keys().cloned().collect(),
             limits,
+            None,
             link,
             move |id, end| {
                 let _ = send.send((id.clone(), end));

@@ -198,6 +198,7 @@ fn disabled_modules_keep_their_part() {
         files.paths.clone(),
         &BTreeSet::from([id.clone()]),
         limits,
+        None,
         |_| Ok(()),
         |_, _| {},
     );

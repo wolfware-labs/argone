@@ -7,9 +7,9 @@ loads the component or answers a request.
 ## Loading and first use
 
 Call `Host::new` off the UI thread. Give it the module IDs and paths
-from the core, the enabled set, the limits and callbacks for imports
-and exit reports. Only use paths to module files the core manages.
-A path to a pipe, for example, could block the read.
+from the core, the enabled set, the limits, an optional cache and
+callbacks for imports and exit reports. Only use paths to module files
+the core manages. A path to a pipe, for example, could block the read.
 
 The host [checks the files](manifest.md#loading-order) and returns
 each refused ID with its error. Other modules remain available.
@@ -21,16 +21,50 @@ pick up added or replaced files.
 `Host::providers` includes an enabled module before it starts. Opening
 a view, running a command, calling a service or delivering a subscribed
 event starts the module on first use. The thread rereads the file and
-checks its digest before compiling the returned bytes. Only the imports
-supplied through the linker are available. A changed file or missing
-import fails the load. Calls that arrive during loading share the same
-queue. If loading fails, they all get `Unavailable`.
+checks its digest. A [saved entry](#compiled-code) lets the thread
+skip only the compilation step. The linker supplies all imports.
+A changed file or missing import fails the load. Calls that arrive
+during loading share the same queue. If loading fails, they all get
+`Unavailable`.
 
 A stopped or failed module provides no services. Only a user action
 can start it again. Background calls and events skip it. Turning a
 module off stops it and prevents all starts. Turning it back on makes
 it available for first use again. Each load has a new `LoadId`, so a
 late report from the previous run cannot stop the replacement.
+
+## Compiled code
+
+Pass a [`CodeCache`](../crates/argone-core/src/host/code_cache.rs) to
+`Host::new` to keep compiled modules between starts. Pass `None` to
+compile on every start. You can delete the cache at any time.
+
+Choose an absolute path outside every project. Only the core may use
+this folder. No file grant reaches it. Choose parent folders and link
+targets you trust. Argone checks the [folder permissions](settings.md#choosing-a-folder-and-file)
+before reading or writing an entry.
+
+**Delete a cache folder that other users could once open.** Never
+repair its permissions or copy entries back. Code someone put there
+can run as you once the permissions are repaired. A digest detects
+damage, but anyone who can write an entry can compute its digest.
+The check cannot protect against programs running as you.
+
+An entry belongs to one exact module file, Argone version and
+Wasmtime engine. The engine check covers the full Wasmtime version,
+target, processor features and settings. A change to Cranelift alone
+leaves the entry valid. **A release that takes a Cranelift fix must
+raise Argone's version.** For a development build, delete the cache.
+
+A missing, damaged or incompatible entry makes Argone compile the
+checked module again. The core writes a draft and renames it over
+the old entry. Each cache reports its first failure on a module thread.
+The module can still start.
+
+A hit updates the entry's modification time. After a write, Argone
+removes entries and drafts unused for more than 30 days, then the
+least recently used until the folder holds at most 512 MiB of them.
+It skips entries larger than that limit.
 
 ## Calls between modules
 

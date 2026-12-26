@@ -120,6 +120,7 @@ fn load_failure(engine: &TimedEngine) -> io::Result<()> {
                 file: 1,
                 ..Limits::default()
             },
+            None,
             |_| Ok(()),
             |_, _| {},
         )
