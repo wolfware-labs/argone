@@ -1,7 +1,7 @@
 //! Check saved components through module starts and the cache on disk.
 
 use super::{CodeCache, Key, MAX_BYTES, replace};
-use crate::host::tests::support::{Files, PING, command, wait};
+use crate::host::tests::support::{Files, PING, command, wait, within};
 use crate::host::{Host, Limits, TimedEngine, engine};
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
@@ -341,6 +341,27 @@ fn a_failed_save_is_reported_but_the_module_starts() {
 }
 
 #[test]
+fn save_reports_a_refused_draft() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let cache = sample.cache();
+    let original = fs::metadata(&sample.folder).unwrap().permissions();
+    let mut permissions = original.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&sample.folder, permissions).unwrap();
+    let refused = File::create_new(sample.folder.join("probe")).is_err();
+    let result = within(move || {
+        cache.save(&sample.key, b"code", MAX_BYTES, |path| {
+            fs::remove_file(path)
+        })
+    });
+    fs::set_permissions(&sample.folder, original).unwrap();
+    if refused {
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
+}
+
+#[test]
 fn a_failed_rename_removes_the_draft() {
     let sample = Sample::new();
     folder::create(&sample.folder, Contents::Rebuilt).unwrap();
@@ -381,17 +402,29 @@ fn a_leftover_draft_does_not_block_a_write() {
 
 #[test]
 fn a_folder_deleted_during_cleanup_stays_gone() {
+    within(move || {
+        let sample = Sample::new();
+        let cache = sample.cache();
+        cache
+            .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path))
+            .unwrap();
+        cache
+            .save(&sample.key, b"code", MAX_BYTES, |path| {
+                fs::remove_file(path)
+            })
+            .unwrap();
+        assert!(!sample.folder.try_exists().unwrap());
+    });
+}
+
+#[test]
+fn trim_reports_a_file_in_place_of_the_folder() {
     let sample = Sample::new();
-    let cache = sample.cache();
-    cache
-        .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path))
-        .unwrap();
-    cache
-        .save(&sample.key, b"code", MAX_BYTES, |path| {
-            fs::remove_file(path)
-        })
-        .unwrap();
-    assert!(!sample.folder.try_exists().unwrap());
+    fs::write(&sample.folder, b"file").unwrap();
+    let result = sample
+        .cache()
+        .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path));
+    assert!(result.is_err());
 }
 
 #[test]
@@ -522,27 +555,29 @@ fn old_entries_go_first_and_other_files_stay() {
 
 #[test]
 fn windows_can_write_and_read_at_once() {
-    let sample = Sample::new();
-    let engine = sample.engine.wasmtime();
-    let code = other_code(engine);
-    thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| {
-                let cache = sample.cache();
-                for _ in 0..20 {
-                    cache.write(&sample.key, &code, MAX_BYTES).unwrap();
-                    assert!(
-                        cache
-                            .read(engine, &sample.key, MAX_BYTES)
-                            .unwrap()
-                            .is_some()
-                    );
-                }
-            });
-        }
+    within(move || {
+        let sample = Sample::new();
+        let engine = sample.engine.wasmtime();
+        let code = other_code(engine);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let cache = sample.cache();
+                    for _ in 0..20 {
+                        cache.write(&sample.key, &code, MAX_BYTES).unwrap();
+                        assert!(
+                            cache
+                                .read(engine, &sample.key, MAX_BYTES)
+                                .unwrap()
+                                .is_some()
+                        );
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
+        assert_eq!(fs::read(sample.path()).unwrap(), entry(&sample.key, &code));
     });
-    assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
-    assert_eq!(fs::read(sample.path()).unwrap(), entry(&sample.key, &code));
 }
 
 #[test]
