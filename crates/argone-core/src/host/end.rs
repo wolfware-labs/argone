@@ -1,5 +1,6 @@
 //! Record why a module ended and contain failures during cleanup.
 
+use argone_policy::text::is_drawable;
 use futures_util::task::AtomicWaker;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -126,16 +127,7 @@ fn plain(error: &wasmtime::Error) -> String {
     };
     let mut text = String::new();
     for c in message.chars() {
-        let c = if c.is_control()
-            || matches!(
-                c,
-                '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
-                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            ) {
-            ' '
-        } else {
-            c
-        };
+        let c = if is_drawable(c) { c } else { ' ' };
         if text.len() + c.len_utf8() > 1024 {
             break;
         }
