@@ -10,7 +10,6 @@ use argone_policy::module_file::FileError;
 use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::io;
@@ -206,7 +205,7 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
         let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
         let (load, chain) = source(&host, &publisher);
         let (started, running) = mpsc::channel();
-        host.publish("changed", &publisher, load, &chain, 1, |missed| {
+        host.publish("changed", &publisher, load, &chain, 1, move |missed| {
             assert!(!missed);
             let started = started.clone();
             without_caller(Box::new(move |_, _| {
@@ -250,26 +249,18 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
     .unwrap();
     let refuse = || {
         let (send, dropped) = mpsc::channel();
-        let flag = Cell::new(None);
         black_box(&host)
-            .publish("changed", &publisher, load, &chain, 1, |missed| {
-                flag.set(Some(missed));
-                let send = send.clone();
-                Box::new(move |_, _, _| {
-                    send.send(()).unwrap();
-                    Box::pin(async { Ok(((), 0)) })
-                })
+            .publish("changed", &publisher, load, &chain, 1, move |_| {
+                let _ = send.send(());
+                without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) })))
             })
             .unwrap();
-        drop(send);
         assert_eq!(
             dropped.recv_timeout(WAIT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
-        flag.get().expect("reserved a delivery")
     };
-    assert!(!refuse());
-    assert!(refuse());
+    refuse();
     bench::measure("host.publish.caller", 1000, refuse)?;
 
     let skip = |size| {
@@ -477,8 +468,9 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     let (load, chain) = source(&host, &publisher);
     let (send, received) = mpsc::channel();
     let deliver = || {
+        let send = send.clone();
         black_box(&host)
-            .publish("changed", &publisher, load, &chain, 64, |missed| {
+            .publish("changed", &publisher, load, &chain, 64, move |missed| {
                 assert!(!missed);
                 let send = send.clone();
                 without_caller(Box::new(move |cx, _| {

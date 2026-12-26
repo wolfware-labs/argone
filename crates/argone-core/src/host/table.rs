@@ -295,8 +295,13 @@ impl Host {
     /// Publish an event without waiting for the subscribers. Take the publisher
     /// and load from the store. This makes no permission check.
     ///
-    /// A full subscriber misses the event. The next delivery to that subscriber
-    /// gets a true flag so it can read the current state.
+    /// The flag tells the subscriber that it missed events before this delivery
+    /// ran. It can include a later publication because the subscriber reads the
+    /// current state.
+    ///
+    /// `call` runs once per delivery on the subscriber's thread. A panic in
+    /// `call` ends that subscriber. A `call` that always panics ends every
+    /// subscriber it reaches.
     pub fn publish(
         &self,
         event: &str,
@@ -304,7 +309,7 @@ impl Host {
         load: LoadId,
         chain: &Chain,
         bytes: usize,
-        call: impl Fn(bool) -> Call<()>,
+        call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
     ) -> Result<(), RequestError> {
         let mut table = self.0.table.lock().unwrap();
         table.current(publisher, load)?;
@@ -322,10 +327,7 @@ impl Host {
                 continue;
             };
             match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
-                Ok(delivery) => {
-                    let missed = mark.swap(false, Ordering::Relaxed);
-                    deliveries.push((delivery, missed, mark));
-                }
+                Ok(delivery) => deliveries.push((delivery, mark)),
                 Err(Refusal::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
                 Err(Refusal::Request(_)) => {}
                 Err(Refusal::Launch(error)) => failed.push((id, error)),
@@ -335,11 +337,16 @@ impl Host {
         for (id, error) in failed {
             self.launch_failed(&id, error);
         }
-        for (delivery, missed, mark) in deliveries {
+        let call = Arc::new(call);
+        for (delivery, mark) in deliveries {
+            let call = call.clone();
+            let missed = mark.clone();
             drop(delivery.mailbox.deliver(
                 delivery.request,
                 delivery.chain,
-                call(missed),
+                Box::new(move |cx, instance, caller| {
+                    call(missed.swap(false, Ordering::Relaxed))(cx, instance, caller)
+                }),
                 Caller::Event(mark),
             ));
         }

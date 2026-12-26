@@ -1,12 +1,13 @@
 //! Check manifest subscriptions, delivery and the separate event budget.
 
 use super::loop_wait::LOOP_WAIT;
-use super::support::{Caller, Files, PING, WAIT, command, ping_call, wait};
+use super::support::{Caller, Files, PING, WAIT, command, ping_call, wait, without_caller};
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use futures_channel::oneshot;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ pub(super) fn send(host: &Host, publisher: &Caller, event: &str, bytes: usize) -
         publisher.load,
         &publisher.chain,
         bytes,
-        |missed| {
+        move |missed| {
             let arrived = arrived.clone();
             Box::new(move |cx, _, caller| {
                 Box::pin(async move {
@@ -311,6 +312,64 @@ fn an_event_skips_a_receiver_at_its_limit() {
     drop(held);
     wait_until_idle(&host, &b);
     assert_marked_once(&host, &last, &b);
+}
+
+#[test]
+fn a_queued_event_reports_a_later_event_that_was_skipped() {
+    let (_files, host, caller, b) = start(per_publisher(1));
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let answer = host.request(
+        &b,
+        Source::User,
+        0,
+        without_caller(Box::new(move |_, _| {
+            started.send(()).unwrap();
+            held.recv_timeout(WAIT).unwrap();
+            Box::pin(async { Ok(((), 0)) })
+        })),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    let queued = send(&host, &caller, "changed", 1);
+    skipped(&send(&host, &caller, "changed", 1));
+    release.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(()));
+    assert!(receive(&queued).missed);
+    wait_until_idle(&host, &b);
+    assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn a_faulty_event_call_ends_only_its_subscriber() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["changed"]);
+    let c = files.add_with_subscriptions("c", PING, &["changed"]);
+    let (host, reports) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
+    let caller = Caller::get(&host, &a);
+    let first = AtomicBool::new(true);
+    let (send, received) = mpsc::channel();
+    let result = host.publish("changed", &a, caller.load, &caller.chain, 1, move |_| {
+        if first.swap(false, Ordering::Relaxed) {
+            panic!("failed to build the call");
+        }
+        let send = send.clone();
+        without_caller(Box::new(move |cx, _| {
+            let id = cx.with(|mut cx| cx.data_mut().identity().id().clone());
+            send.send(id).unwrap();
+            Box::pin(async { Ok(((), 0)) })
+        }))
+    });
+    assert_eq!(result, Ok(()));
+    let delivered = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        received.recv_timeout(WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    let (failed, end) = reports.recv_timeout(WAIT).unwrap();
+    assert_eq!(end, Ended::Failed("A host function panicked.".into()));
+    assert_eq!(BTreeSet::from([delivered, failed]), BTreeSet::from([b, c]));
+    assert_eq!(reports.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 #[test]

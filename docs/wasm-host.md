@@ -161,12 +161,16 @@ the event budget has no room or the receiver has no free places.
 The others can still receive it. Publication succeeds, so sending it
 again could deliver duplicates.
 
-The next delivery to a skipped subscriber carries a flag saying that
-it missed events. The subscriber can then read the current state.
-If its caller table is full when the event reaches it, the host sets
-the flag again. A subscriber learns about a missed last event only
-when another arrives. A stopped or failed module gets no flag for the
-time it was down.
+The flag on a delivery tells the subscriber it missed events before
+that delivery ran. A queued event can report a later publication that
+the host skipped. This works because the subscriber reads the current
+state. If the caller table is full when an event arrives, the host sets
+the flag. The next delivery that runs carries it. A stopped or failed
+module gets no flag for the time it was down.
+
+`call` runs once per delivery on the subscriber's thread. A panic in
+`call` ends that subscriber. A `call` that always panics ends every
+subscriber it reaches.
 
 One publisher can exhaust the shared half of the event budget. For
 example, send a 4 MiB event to 20 subscribers in a workbench with
