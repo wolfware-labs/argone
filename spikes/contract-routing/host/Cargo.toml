@@ -1,0 +1,18 @@
+[package]
+name = "contract-routing-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "component-model-async"] }
+futures-executor = "=0.3.34"
+futures-channel = "=0.3.34"

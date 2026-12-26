@@ -1,0 +1,49 @@
+package argone:routing@0.1.0;
+
+/// Defined by the core, so the host compiles these types in.
+interface core {
+    resource caller {
+        copy: func() -> caller;
+    }
+    begin: func() -> caller;
+    resource document;
+    /// Only for the tests: a document the host made up.
+    test-document: func() -> document;
+    /// One stream item that names its content's owner.
+    record piece {
+        document: u64,
+        bytes: list<u8>,
+    }
+}
+
+/// A contract the host does not know.
+interface notes {
+    use core.{caller, document, piece};
+    record note {
+        id: u32,
+        title: string,
+        tags: list<string>,
+    }
+    find: async func(caller: caller, prefix: string) -> list<note>;
+    read: async func(caller: caller, size: u64) -> stream<u8>;
+    write: async func(caller: caller, data: stream<u8>) -> u64;
+    pieces: async func(caller: caller, document: u64) -> stream<piece>;
+    watch: async func(caller: caller) -> stream<note>;
+    attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> u32;
+}
+
+/// Contracts the host must refuse.
+interface broken {
+    use core.{caller};
+    no-caller: async func(prefix: string);
+    caller-last: async func(prefix: string, caller: caller);
+    not-async: func(caller: caller);
+}
+
+world module {
+    import core;
+    import notes;
+    export notes;
+    /// Run one test scenario by name and return what it saw.
+    export scenario: async func(name: string) -> string;
+}

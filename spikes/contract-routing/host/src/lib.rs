@@ -1,0 +1,136 @@
+//! Run two components on separate threads, each with its own store.
+
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use futures_executor::block_on;
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
+use wasmtime::{Config, Engine, Error, Result, Store};
+
+mod route;
+
+const CORE: &str = "argone:routing/core@0.1.0";
+const DEADLINE: Duration = Duration::from_secs(30);
+
+struct Caller(Vec<&'static str>);
+struct Document;
+
+struct State {
+    id: &'static str,
+    handles: ResourceTable,
+}
+
+enum Request {
+    Scenario(String, mpsc::Sender<Result<String>>),
+    Call(route::Call),
+}
+
+struct Module {
+    send: mpsc::Sender<Request>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Module {
+    fn start(
+        engine: &Engine,
+        component: &Component,
+        id: &'static str,
+        provider: Option<mpsc::Sender<Request>>,
+    ) -> Result<Self> {
+        let mut linker = Linker::<State>::new(engine);
+        let mut core = linker.instance(CORE)?;
+        core.resource("caller", ResourceType::host::<Caller>(), |mut cx, rep| {
+            cx.data_mut()
+                .handles
+                .delete(Resource::<Caller>::new_own(rep))?;
+            Ok(())
+        })?;
+        core.resource(
+            "document",
+            ResourceType::host::<Document>(),
+            |mut cx, rep| {
+                cx.data_mut()
+                    .handles
+                    .delete(Resource::<Document>::new_own(rep))?;
+                Ok(())
+            },
+        )?;
+        core.func_wrap("begin", |mut cx, ()| {
+            let state = cx.data_mut();
+            Ok((state.handles.push(Caller(vec![state.id]))?,))
+        })?;
+        route::link(&mut linker, engine, component, provider)?;
+        linker.define_unknown_imports_as_traps(component)?;
+        let state = State {
+            id,
+            handles: ResourceTable::new(),
+        };
+        let mut store = Store::new(engine, state);
+        let instance = block_on(linker.instantiate_async(&mut store, component))?;
+        let scenario = instance.get_typed_func::<(String,), (String,)>(&mut store, "scenario")?;
+        let (send, receive) = mpsc::channel();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        thread::spawn(move || {
+            for request in receive {
+                match request {
+                    Request::Scenario(name, reply) => {
+                        let result = block_on(store.run_concurrent(async |cx| {
+                            let (text,) = scenario.call_concurrent(cx, (name,)).await?;
+                            Ok(text)
+                        }))
+                        .and_then(|r| r);
+                        let _ = reply.send(result);
+                    }
+                    Request::Call(call) => call.deliver(&mut store, instance, &count),
+                }
+            }
+        });
+        Ok(Self { send, calls })
+    }
+
+    fn scenario(&self, name: &str) -> Result<String> {
+        let (send, receive) = mpsc::channel();
+        self.send
+            .send(Request::Scenario(name.to_owned(), send))
+            .map_err(|_| Error::msg("module stopped"))?;
+        receive.recv_timeout(DEADLINE)?
+    }
+}
+
+/// The experiment uses one sender and one provider.
+pub struct Core {
+    sender: Module,
+    provider: Module,
+}
+
+impl Core {
+    pub fn load(sender: &str, provider: &str) -> Result<Self> {
+        let mut config = Config::new();
+        config
+            .wasm_component_model(true)
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = Engine::new(&config)?;
+        let source = Component::from_binary(&engine, &fs::read(sender)?)?;
+        let target = if sender == provider {
+            source.clone()
+        } else {
+            Component::from_binary(&engine, &fs::read(provider)?)?
+        };
+        let provider = Module::start(&engine, &target, "provider", None)?;
+        let sender = Module::start(&engine, &source, "sender", Some(provider.send.clone()))?;
+        Ok(Self { sender, provider })
+    }
+
+    pub fn scenario(&self, name: &str) -> Result<String> {
+        self.sender.scenario(name)
+    }
+
+    pub fn calls(&self) -> usize {
+        self.provider.calls.load(Ordering::Relaxed)
+    }
+}
