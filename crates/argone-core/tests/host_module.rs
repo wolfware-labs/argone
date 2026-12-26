@@ -985,7 +985,11 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
     for ((report, answer, stopped), expected) in
         results.iter().zip([interrupted, interrupted, Ok(42)])
     {
-        assert!(matches!(report, Ok(Ended::Failed(_))), "{results:?}");
+        assert_eq!(
+            *report,
+            Ok(Ended::Failed("A host function panicked.".into())),
+            "{results:?}"
+        );
         assert_eq!(*answer, Some(expected), "{results:?}");
         assert!(stopped, "{results:?}");
     }
