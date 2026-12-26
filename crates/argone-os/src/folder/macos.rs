@@ -1,10 +1,13 @@
-//! Read and clear the extended access list on a macOS folder.
+//! Check volume ownership settings and manage extended access lists on macOS.
 
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::io::{self, Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null_mut;
+
+use nix::mount::MntFlags;
+use nix::sys::statfs::statfs;
 
 const ACL_TYPE_EXTENDED: c_uint = 0x100;
 const ACL_FIRST_ENTRY: c_int = 0;
@@ -27,6 +30,11 @@ impl Drop for List {
         // SAFETY: Each List owns one allocation from acl_get_file or acl_init.
         unsafe { acl_free(self.0) };
     }
+}
+
+pub(super) fn ignores_ownership(folder: &Path) -> io::Result<bool> {
+    let flags = statfs(folder)?.flags();
+    Ok(flags.contains(MntFlags::MNT_IGNORE_OWNERSHIP))
 }
 
 pub(super) fn denies_only(folder: &Path) -> io::Result<bool> {

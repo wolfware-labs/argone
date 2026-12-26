@@ -36,8 +36,9 @@ pub struct Store {
 impl Store {
     /// Start empty. Supply an absolute file path in a private folder.
     /// On Unix you must own the folder and grant no group or other access.
-    /// On macOS an access list may contain only deny entries. On Windows
-    /// only you, SYSTEM and Administrators may own or open the folder.
+    /// On macOS the disk must honor file ownership and an access list
+    /// may contain only deny entries. On Windows only you, SYSTEM and
+    /// Administrators may own or open the folder.
     /// Choose trusted parents and link targets.
     /// Call [`Self::refresh`] for the first read.
     pub fn new(path: PathBuf) -> Self {

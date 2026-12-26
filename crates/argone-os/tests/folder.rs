@@ -162,6 +162,6 @@ fn refuses_a_folder_on_a_volume_that_ignores_owners() -> io::Result<()> {
         .unwrap_or_else(|| panic!("no{at}in the mount list:\n{mounts}"));
     assert!(line.contains("noowners"), "{line}");
     created.expect("create_private on a volume that ignores owners");
-    assert!(matches!(checked, Ok(Some(_))), "{checked:?}");
+    assert_eq!(checked?, Some(Exposure::Volume));
     Ok(())
 }

@@ -16,6 +16,8 @@ mod windows;
 /// Why a folder is not private.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exposure {
+    /// The volume ignores file ownership.
+    Volume,
     /// The owner is missing or untrusted.
     Owner,
     /// The permissions do not rule out access by other users.
@@ -25,7 +27,7 @@ pub enum Exposure {
 /// Check the folder itself, following links. A private folder returns `None`.
 ///
 /// # Errors
-/// Returns the system error if the folder or its permissions cannot be read.
+/// Returns the system error if the folder, mount flags or permissions cannot be read.
 pub fn exposure(folder: &Path) -> io::Result<Option<Exposure>> {
     #[cfg(windows)]
     {
@@ -34,6 +36,10 @@ pub fn exposure(folder: &Path) -> io::Result<Option<Exposure>> {
     #[cfg(unix)]
     {
         let metadata = fs::metadata(folder)?;
+        #[cfg(target_os = "macos")]
+        if macos::ignores_ownership(folder)? {
+            return Ok(Some(Exposure::Volume));
+        }
         if metadata.uid() != nix::unistd::geteuid().as_raw() {
             return Ok(Some(Exposure::Owner));
         }

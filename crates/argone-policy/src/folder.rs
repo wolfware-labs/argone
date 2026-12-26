@@ -41,20 +41,26 @@ fn settings_in(
 }
 
 pub(crate) fn check(folder: &Path) -> io::Result<()> {
-    let reason = match exposure(folder)? {
-        None => return Ok(()),
-        Some(Exposure::Owner) => {
-            "you must own the folder; if you started Argone with sudo, start it without sudo, otherwise"
-        }
-        Some(Exposure::Access) => "only you may open this folder;",
-    };
-    Err(Error::new(
-        ErrorKind::PermissionDenied,
-        format!(
-            "{}: {reason} move it away, let Argone create a new one and copy back only files you have checked",
-            folder.display()
+    match exposure(folder)? {
+        None => Ok(()),
+        Some(reason) => Err(refusal(folder, reason)),
+    }
+}
+
+fn refusal(folder: &Path, reason: Exposure) -> Error {
+    let folder = folder.display();
+    let recreate =
+        "move it away, let Argone create a new one and copy back only files you have checked";
+    let message = match reason {
+        Exposure::Volume => format!(
+            "{folder}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one"
         ),
-    ))
+        Exposure::Owner => format!(
+            "{folder}: you must own the folder; if you started Argone with sudo, start it without sudo, otherwise {recreate}"
+        ),
+        Exposure::Access => format!("{folder}: only you may open this folder; {recreate}"),
+    };
+    Error::new(ErrorKind::PermissionDenied, message)
 }
 
 #[cfg(test)]
@@ -62,6 +68,20 @@ mod tests {
     use super::*;
 
     const ROOT: &str = if cfg!(windows) { "C:/" } else { "/" };
+
+    #[test]
+    fn explains_how_to_use_a_disk_that_ignores_ownership() {
+        let folder = Path::new(ROOT).join("settings");
+        let error = refusal(&folder, Exposure::Volume);
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one",
+                folder.display()
+            )
+        );
+    }
 
     #[test]
     fn an_absolute_variable_wins_even_without_a_home_folder() {
