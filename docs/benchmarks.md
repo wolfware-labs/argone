@@ -53,6 +53,35 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 The wake benchmark prepares a separate watch for each sample so a late
 event from one update cannot satisfy the next wait.
 
+## WASM host
+
+Run the [host benchmark](../crates/argone-core/benches/host.rs) from
+the workspace root. It uses small components written as WebAssembly
+text and checks each operation before timing it.
+
+```sh
+cargo bench --locked -p argone-core --bench host --profile release
+```
+
+| Row | Operation |
+|---|---|
+| `host.start.small` | Start a thread, compile a component from bytes, instantiate it and get its first answer |
+| `host.call` | Queue a request, deliver it and read the answer |
+| `host.call.panic` | Send one request to a prepared module and wait for its failure report when the panic payload also panics on drop |
+| `host.call.between` | Call through the host to a second module and back |
+| `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
+| `host.stop.idle` | Stop an idle module and wait for its report |
+| `host.stop.computing` | Interrupt a WebAssembly loop and wait for its report |
+| `host.memory.grow` | Grow linear memory by one page under the shared memory budget |
+| `host.permit` | Take a permit for a request and give it back |
+| `host.tick` | Advance the tick number and engine epoch while a module computes |
+
+Each stop row measures one prepared module. The tick row measures
+the work of the ticker. A module can miss ticks between deadline
+checks. See [how the host counts time](wasm-host.md#computing-time).
+Use the [call spike](spikes/C0.6.md) for existing measurements until
+the host runs on a quiet machine.
+
 ## Adding a benchmark
 
 Use a Cargo bench target with `harness = false`. From a file in

@@ -30,6 +30,9 @@ argone-plugin = { path = "sdk/argone-plugin" }
 argone-policy = { path = "crates/argone-policy" }
 artic = { git = "https://github.com/wolfware-labs/artic", rev = "67dd0c4704b97e87f657e6fe81bab5b6c6530883" }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast"] }
+futures-channel = "0.3.34"
+futures-executor = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 nix = { version = "0.32.0", default-features = false, features = ["user"] }
 notify = "9.0.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
@@ -37,4 +40,6 @@ ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = { version = "0.11.3", default-features = false }
 toml_edit = { version = "0.25.22", features = ["serde"] }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["component-model-async", "cranelift", "task-group-hook"] }
+wat = "1.263.0"
 windows-sys = { version = "0.61.2", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
