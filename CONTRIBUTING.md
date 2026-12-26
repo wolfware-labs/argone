@@ -8,6 +8,10 @@ Report security problems privately as described in [SECURITY.md](SECURITY.md).
 Link the issue in your pull request. We squash merge pull requests, so write the title as a
 [Conventional Commit](https://www.conventionalcommits.org), for example `docs: clarify the roadmap`.
 
+If your change touches a package with platform-specific Rust code, see
+[Mutation testing on Linux, macOS and Windows](docs/mutation-testing.md)
+to run the check locally and read a failure.
+
 ## Contributor License Agreement
 
 Every contributor signs the [Contributor License Agreement](CLA.md) once. You keep the copyright to your contribution.
