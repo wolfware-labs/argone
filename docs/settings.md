@@ -112,10 +112,10 @@ System administrators can still read the folder on all three systems.
 - On Windows, Argone blocks inheritance and grants full access to
   you, SYSTEM and Administrators.
 
-> If Argone refuses an existing folder and you started Argone with
-> `sudo`, start it without `sudo`. Otherwise, move the refused folder
-> away, let Argone create a new one and copy back only files you have
-> checked.
+> If Argone says you must own the folder and you started Argone with
+> `sudo`, restart it without `sudo`. For any other refusal about the
+> folder's owner or permissions, move the folder aside. Let Argone
+> create a new one and copy back only files you have checked.
 
 Restricting access to the folder is not enough. Changing permissions
 leaves any files others put there in place. Anyone who already opened
