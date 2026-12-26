@@ -45,6 +45,9 @@ or in how an accent is encoded.
 > **Do not join a parsed path directly to a folder.** A link can lead
 > outside the project. On Windows, `C:/a` or `D:x` can name another
 > drive, `a:b` a stream and `aux.c` a device. Even `a.` can open `a`.
+> A portable path can also reach a file under another spelling, such
+> as other letter case or a short Windows name. Check access against
+> the stored name of the opened file, never against the text of the path.
 
 ## Planned file access
 
