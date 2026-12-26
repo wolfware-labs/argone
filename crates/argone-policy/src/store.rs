@@ -50,12 +50,15 @@ impl Store {
     }
 
     fn folder(&self) -> io::Result<&Path> {
-        self.path.parent().ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                format!("{}: expected an absolute file path", self.path.display()),
-            )
-        })
+        self.path
+            .parent()
+            .filter(|_| self.path.is_absolute())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("{}: expected an absolute file path", self.path.display()),
+                )
+            })
     }
 
     /// The last successful read or write, empty after a read error.

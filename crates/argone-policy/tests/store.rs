@@ -275,11 +275,18 @@ fn refuses_a_folder_of_another_user() {
 fn refuses_a_relative_path() {
     for path in ["settings.toml", "folder/settings.toml"] {
         let mut store = Store::new(PathBuf::from(path));
-        assert_eq!(store.refresh().unwrap_err().kind(), ErrorKind::InvalidInput);
-        assert_eq!(
-            store.update(|_| {}).unwrap_err().kind(),
-            ErrorKind::InvalidInput
-        );
+        for (action, result) in [
+            ("refresh", store.refresh()),
+            ("update", store.update(|_| {})),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidInput, "{action} {path}");
+            assert_eq!(
+                error.to_string(),
+                format!("{path}: expected an absolute file path"),
+                "{action}"
+            );
+        }
     }
     assert!(!Path::new("folder").try_exists().unwrap());
 }
