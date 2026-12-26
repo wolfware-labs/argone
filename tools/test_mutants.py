@@ -49,7 +49,8 @@ class MutantTests(unittest.TestCase):
             '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2024"\n'
         )
         (self.root / ".cargo").mkdir()
-        (self.root / ".cargo/mutants.toml").write_text("minimum_test_timeout = 1\n")
+        # Allow for busy runners because a survivor that times out counts as caught.
+        (self.root / ".cargo/mutants.toml").write_text("minimum_test_timeout = 10\n")
         self.lib = self.src / "lib.rs"
         self.lib.write_text("pub fn unchanged() -> bool { true }\n")
         self.command("git", "init", "-q")
@@ -95,6 +96,17 @@ class MutantTests(unittest.TestCase):
         self.tool()
         self.assertEqual(self.outcomes("missed.txt"), [MUTANT])
         self.assertEqual(self.verdicts(), {MUTANT: "survived"})
+
+    def test_a_later_platform_can_catch_an_earlier_survivor(self):
+        self.change("#[cfg(any(unix, windows))]\n" + READY + """
+#[test]
+fn is_ready() {
+    assert!(ready());
+}
+""")
+        self.tool("--final", verdicts={MUTANT: "survived"})
+        self.assertEqual(self.outcomes("caught.txt"), [MUTANT])
+        self.assertEqual(self.verdicts(), {MUTANT: "caught"})
 
     def test_skips_a_caught_mutant_and_keeps_its_verdict(self):
         self.change(GATED)
