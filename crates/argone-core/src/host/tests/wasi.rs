@@ -435,7 +435,7 @@ fn a_program_can_sleep() {
         "{:?}",
         reports.recv_timeout(WAIT)
     );
-    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert!(start.elapsed() >= Duration::from_secs(1));
 }
 
 fn start_sleep(host: &Host, id: &ModuleId, reports: &Reports) -> Answer<()> {

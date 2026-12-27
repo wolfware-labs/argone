@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 fn main() {
-    let delay = Duration::from_millis(300);
+    let delay = Duration::from_secs(1);
     let start = Instant::now();
     std::thread::sleep(delay);
     assert!(start.elapsed() >= delay);
