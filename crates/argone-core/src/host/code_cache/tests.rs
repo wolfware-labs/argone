@@ -143,8 +143,12 @@ fn code_over_the_limit_is_not_saved() {
     cache.limit = 35;
     cache.write(&sample.key, b"code").unwrap();
     assert!(!sample.folder.try_exists().unwrap());
+
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let sibling = sample.add_file(&"a".repeat(64), SystemTime::now());
     cache.limit = 36;
     cache.write(&sample.key, b"code").unwrap();
+    assert!(!sibling.try_exists().unwrap());
     assert_eq!(
         fs::read(sample.path()).unwrap(),
         entry(&sample.key, b"code")
