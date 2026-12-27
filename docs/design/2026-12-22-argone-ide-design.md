@@ -205,6 +205,7 @@ Each contract function takes an owned caller handle first and returns a `result`
 refusal from the core. The [routing prototype](../spikes/C1.7.md) checked grants and passed plain values
 and an opaque caller handle to a native provider, which decoded its own contract and streamed bytes back.
 Streams between modules carry bytes or items the core defines, so a contract returns its own records in batches.
+Each stream comes with a final result so a reader can tell a cut stream from a complete one.
 
 ### Host services and manifests
 
