@@ -21,7 +21,7 @@ pub enum Capability {
 }
 
 impl FromStr for Capability {
-    type Err = &'static str;
+    type Err = CapabilityError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
@@ -39,7 +39,7 @@ impl FromStr for Capability {
                 .strip_prefix("network:")
                 .filter(|host| is_host(host))
                 .map(|host| Self::Network(host.to_owned()))
-                .ok_or("invalid capability"),
+                .ok_or(CapabilityError),
         }
     }
 }
@@ -61,6 +61,18 @@ impl fmt::Display for Capability {
         })
     }
 }
+
+/// The capability name is unknown or its network host is invalid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CapabilityError;
+
+impl fmt::Display for CapabilityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid capability")
+    }
+}
+
+impl std::error::Error for CapabilityError {}
 
 fn is_host(host: &str) -> bool {
     if host.len() > 253 {

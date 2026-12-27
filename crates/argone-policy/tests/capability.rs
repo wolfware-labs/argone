@@ -1,6 +1,12 @@
 //! Check the closed set of capability names and network hosts.
 
-use argone_policy::capability::Capability;
+use argone_policy::capability::{Capability, CapabilityError};
+
+#[test]
+fn a_capability_error_describes_the_problem() {
+    let error: &dyn std::error::Error = &CapabilityError;
+    assert_eq!(error.to_string(), "invalid capability");
+}
 
 #[test]
 fn names_have_one_spelling() {
@@ -34,7 +40,7 @@ fn names_have_one_spelling() {
         "network:",
         "Network:a",
     ] {
-        assert!(name.parse::<Capability>().is_err(), "{name:?}");
+        assert_eq!(name.parse::<Capability>(), Err(CapabilityError), "{name:?}");
     }
 }
 
@@ -86,8 +92,9 @@ fn network_takes_a_lowercase_dns_name() {
         &format!("{label}a.example"),
         &format!("{longest}c"),
     ] {
-        assert!(
-            format!("network:{host}").parse::<Capability>().is_err(),
+        assert_eq!(
+            format!("network:{host}").parse::<Capability>(),
+            Err(CapabilityError),
             "{host:?}"
         );
     }
