@@ -5,7 +5,8 @@ use super::module::Mailbox;
 use super::permit::Budget;
 use super::request::{Caller, Request};
 use super::{
-    Answer, Call, Ended, Limits, Module, Permit, Permits, RequestError, State, TimedEngine, start,
+    Answer, Call, CodeCache, Ended, Limits, Module, Permit, Permits, RequestError, State,
+    TimedEngine, start,
 };
 use argone_policy::chain::Chain;
 use argone_policy::manifest::Manifest;
@@ -64,6 +65,7 @@ type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
 struct Workbench {
     engine: TimedEngine,
     limits: Limits,
+    code: Option<Arc<CodeCache>>,
     link: Arc<Link>,
     report: Arc<Report>,
     core: Permits<ModuleId>,
@@ -206,6 +208,7 @@ impl Origin {
 impl Host {
     /// Read and check files off the UI thread. Refused files are returned in
     /// ID order. The others can start on their first request.
+    /// Pass `None` for `code` to compile each module at every start.
     ///
     /// The module thread calls `link` before instantiation. Each run reports
     /// once after cleanup, even after replacement. If a thread cannot start,
@@ -216,6 +219,7 @@ impl Host {
         files: BTreeMap<ModuleId, PathBuf>,
         enabled: &BTreeSet<ModuleId>,
         limits: Limits,
+        code: Option<CodeCache>,
         link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
         report: impl Fn(&ModuleId, Ended) + Send + Sync + 'static,
     ) -> (Self, Vec<(ModuleId, FileError)>) {
@@ -253,6 +257,7 @@ impl Host {
         let host = Self(Arc::new(Workbench {
             engine,
             limits,
+            code: code.map(Arc::new),
             link: Arc::new(link),
             report: Arc::new(report),
             core: Permits::new(limits.requests, &budget),
@@ -563,6 +568,7 @@ impl Host {
 
     fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {
         let limits = self.0.limits;
+        let code = self.0.code.clone();
         let link = self.0.link.clone();
         let report = self.0.report.clone();
         let host = Arc::downgrade(&self.0);
@@ -578,7 +584,13 @@ impl Host {
             &self.0.engine,
             limits,
             origin,
-            move |engine| Component::from_binary(engine, &file.read_again(limits.file)?),
+            move |engine| {
+                let bytes = file.read_again(limits.file)?;
+                match code {
+                    Some(cache) => cache.component(engine, file.digest(), &bytes),
+                    None => Component::from_binary(engine, &bytes),
+                }
+            },
             move |linker| link(linker),
             move || {
                 if let Some(host) = ready.upgrade() {

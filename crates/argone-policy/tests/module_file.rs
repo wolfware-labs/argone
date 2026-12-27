@@ -9,6 +9,7 @@ use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::signature::{PublicKey, SignatureError, attach, signed_message};
 use argone_policy::signer::TrustedKeys;
 use ed25519_dalek::{Signer, SigningKey};
+use sha2::{Digest, Sha256};
 
 mod support;
 
@@ -52,6 +53,8 @@ fn accepts_a_signed_and_an_unsigned_module() {
         let (identity, manifest) = manifest::identify(&bytes, signer).unwrap();
         assert_eq!(file.identity(), &identity);
         assert_eq!(file.manifest(), &manifest);
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        assert_eq!(file.digest(), &digest);
         assert_eq!(file.read_again(LIMIT).unwrap(), bytes);
     }
 }

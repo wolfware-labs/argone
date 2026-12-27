@@ -40,21 +40,72 @@ fn settings_in(
     Some(folder)
 }
 
-pub(crate) fn check(folder: &Path) -> io::Result<()> {
+/// Which files to keep if the folder is open to other users.
+#[derive(Clone, Copy)]
+pub enum Contents {
+    /// Your files. Move the folder away and copy back only files you have checked.
+    Yours,
+    /// Files Argone can make again. Delete the folder.
+    Rebuilt,
+}
+
+fn absolute(folder: &Path) -> io::Result<()> {
+    if !folder.is_absolute() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{}: expected an absolute folder path", folder.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Create missing folders with private permissions and check the result.
+///
+/// # Errors
+/// Returns a creation error or any error from [`check`].
+pub fn create(folder: &Path, contents: Contents) -> io::Result<()> {
+    absolute(folder)?;
+    argone_os::create_private(folder)?;
+    check(folder, contents)
+}
+
+/// Check the current permissions of the folder itself, following links.
+/// Choose trusted parents and link targets.
+///
+/// # Errors
+/// Returns [`ErrorKind::InvalidInput`] for a relative path and
+/// [`ErrorKind::PermissionDenied`] for an exposed folder. Propagates
+/// errors reading the folder or its permissions.
+pub fn check(folder: &Path, contents: Contents) -> io::Result<()> {
+    absolute(folder)?;
     match exposure(folder)? {
         None => Ok(()),
-        Some(reason) => Err(refusal(folder, reason)),
+        Some(reason) => Err(refusal(folder, reason, contents)),
     }
 }
 
-fn refusal(folder: &Path, reason: Exposure) -> Error {
+fn refusal(folder: &Path, reason: Exposure, contents: Contents) -> Error {
     let folder = folder.display();
-    let recreate =
-        "move it away, let Argone create a new one and copy back only files you have checked";
+    let recreate = match contents {
+        Contents::Yours => {
+            "move it away, let Argone create a new one and copy back only files you have checked"
+        }
+        Contents::Rebuilt => "delete it; Argone makes its files again",
+    };
     let message = match reason {
-        Exposure::Volume => format!(
-            "{folder}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one"
-        ),
+        Exposure::Volume => {
+            let advice = match contents {
+                Contents::Yours => {
+                    "move the folder away, turn ownership on for the disk or choose another one, \
+                     let Argone create a new folder and copy back only files you have checked"
+                }
+                Contents::Rebuilt => {
+                    "delete the folder first, then turn ownership on for the disk \
+                     or keep the folder on another one"
+                }
+            };
+            format!("{folder}: this disk ignores file ownership; {advice}")
+        }
         Exposure::Owner => format!(
             "{folder}: you must own the folder; if you started Argone with sudo, start it without sudo, otherwise {recreate}"
         ),
@@ -70,17 +121,58 @@ mod tests {
     const ROOT: &str = if cfg!(windows) { "C:/" } else { "/" };
 
     #[test]
+    fn a_rebuilt_folder_is_deleted_not_copied_back() {
+        let folder = Path::new(ROOT).join("code");
+        let name = folder.display();
+        for (contents, advice) in [
+            (Contents::Rebuilt, "delete it; Argone makes its files again"),
+            (
+                Contents::Yours,
+                "move it away, let Argone create a new one and copy back only files you have checked",
+            ),
+        ] {
+            let error = refusal(&folder, Exposure::Owner, contents);
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{name}: you must own the folder; if you started Argone with sudo, start it without sudo, otherwise {advice}"
+                )
+            );
+            let error = refusal(&folder, Exposure::Access, contents);
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(
+                error.to_string(),
+                format!("{name}: only you may open this folder; {advice}")
+            );
+        }
+    }
+
+    #[test]
     fn explains_how_to_use_a_disk_that_ignores_ownership() {
         let folder = Path::new(ROOT).join("settings");
-        let error = refusal(&folder, Exposure::Volume);
-        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "{}: this disk ignores file ownership; turn ownership on for the disk or keep the folder on another one",
-                folder.display()
-            )
-        );
+        for (contents, advice) in [
+            (
+                Contents::Yours,
+                "move the folder away, turn ownership on for the disk or choose another one, \
+                 let Argone create a new folder and copy back only files you have checked",
+            ),
+            (
+                Contents::Rebuilt,
+                "delete the folder first, then turn ownership on for the disk \
+                 or keep the folder on another one",
+            ),
+        ] {
+            let error = refusal(&folder, Exposure::Volume, contents);
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{}: this disk ignores file ownership; {advice}",
+                    folder.display()
+                )
+            );
+        }
     }
 
     #[test]

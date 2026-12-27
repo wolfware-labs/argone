@@ -141,8 +141,10 @@ does not establish the ID. The default file limit is 64 MiB.
 
 The host keeps the checked manifest, identity, path and SHA-256 digest.
 On first use, `ModuleFile::read_again` reads the file under the same size
-limit and compares its digest. A change fails that load. Wasmtime
-validates and compiles the bytes returned by this second read.
+limit and compares its digest. A change fails that load. If the host
+has a usable [saved entry](wasm-host.md#compiled-code) for those exact
+bytes, it loads the entry. Otherwise, Wasmtime validates and compiles
+the bytes from the second read.
 
 For inspection alone, `manifest::read(file)` reads the declarations without
 checking the signer or the right to use the ID.

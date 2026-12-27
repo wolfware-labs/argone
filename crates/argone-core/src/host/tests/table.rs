@@ -69,6 +69,7 @@ fn a_refused_file_is_returned_and_the_others_run() {
         files.paths.clone(),
         &BTreeSet::from([good.clone(), bad.clone()]),
         Limits::default(),
+        None,
         |_| Ok(()),
         move |id, _| send.send(id.clone()).unwrap(),
     );
@@ -137,6 +138,7 @@ fn the_file_limit_applies_at_open_and_again_at_launch() {
         files.paths.clone(),
         &BTreeSet::from([id.clone()]),
         limits,
+        None,
         |_| Ok(()),
         |_, _| {},
     );
@@ -190,6 +192,7 @@ fn a_disabled_module_never_loads() {
         files.paths.clone(),
         &BTreeSet::new(),
         Limits::default(),
+        None,
         move |_| {
             loads.fetch_add(1, Ordering::Relaxed);
             Ok(())
@@ -407,6 +410,7 @@ fn a_report_can_call_the_host() {
         files.paths.clone(),
         &BTreeSet::from([id.clone()]),
         Limits::default(),
+        None,
         |_| Ok(()),
         move |id, end| {
             let host = receive.lock().unwrap().recv_timeout(WAIT).unwrap();

@@ -1,11 +1,45 @@
-//! Check the settings path in a separate process for each environment.
+//! Check private folders and the settings path in each environment.
 
 use std::env;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use argone_policy::folder;
+use argone_policy::folder::{self, Contents};
+
+mod support;
+
+#[test]
+fn create_makes_a_private_folder_and_refuses_others() -> io::Result<()> {
+    let root = support::directory(Path::new(env!("CARGO_TARGET_TMPDIR")), "private-folder");
+    let private = root.join("code");
+    for contents in [Contents::Rebuilt, Contents::Yours] {
+        folder::create(&private, contents)?;
+        folder::check(&private, contents)?;
+    }
+
+    let relative = Path::new("relative-cache");
+    for operation in [folder::check, folder::create] {
+        let error = operation(relative, Contents::Rebuilt).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("expected an absolute"));
+    }
+    assert!(!relative.try_exists()?);
+
+    #[cfg(unix)]
+    {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(&private, Permissions::from_mode(0o755))?;
+        for operation in [folder::check, folder::create] {
+            let error = operation(&private, Contents::Rebuilt).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("delete it"));
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn selects_the_settings_folder() -> io::Result<()> {

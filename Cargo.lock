@@ -59,6 +59,7 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
+ "sha2 0.11.3",
  "wasmtime",
  "wat",
 ]

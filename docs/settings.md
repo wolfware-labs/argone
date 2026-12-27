@@ -89,7 +89,9 @@ and keeps its own copy. Read and update stores off the UI thread.
 
 Use [`argone_policy::folder::settings()`](../crates/argone-policy/src/folder.rs)
 to get the folder for your settings. Trust, grants and other shared
-stores have no assigned locations yet.
+stores have no assigned locations yet. The caller chooses a separate
+folder for [compiled modules](wasm-host.md#compiled-code). It passes
+the same checks as the settings folder.
 
 | System | Settings folder | What Argone checks for every store |
 |---|---|---|
@@ -115,7 +117,11 @@ System administrators can still read the folder on all three systems.
 > If Argone says you must own the folder and you started Argone with
 > `sudo`, restart it without `sudo`. For any other refusal about the
 > folder's owner or permissions, move the folder aside. Let Argone
-> create a new one and copy back only files you have checked.
+> create a new one and copy back only files you have checked. If the
+> disk ignores file ownership, move the folder before turning ownership
+> on or choosing another disk.
+> For compiled modules, delete the exposed folder instead of moving it.
+> Never copy back compiled code.
 
 Restricting access to the folder is not enough. Changing permissions
 leaves any files others put there in place. Anyone who already opened
