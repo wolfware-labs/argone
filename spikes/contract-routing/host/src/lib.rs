@@ -2,16 +2,17 @@
 
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc as queue, oneshot};
 use futures_executor::block_on;
-use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType, Val};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{Config, Engine, Error, Result, Store};
 
 mod route;
+mod stream;
 
 const CORE: &str = "argone:routing/core@0.1.0";
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -23,15 +24,31 @@ struct Document;
 struct State {
     id: &'static str,
     handles: ResourceTable,
+    stats: Arc<Stats>,
+    stream_event: mpsc::SyncSender<StreamEvent>,
+}
+
+#[derive(Default)]
+struct Stats {
+    documents: Mutex<Vec<u64>>,
+    peak: AtomicUsize,
+}
+
+enum StreamEvent {
+    Full,
+    Closed,
 }
 
 enum Request {
     Scenario(String, mpsc::Sender<Result<String>>),
-    Call(route::Call, oneshot::Sender<Val>),
+    Call(route::Call, oneshot::Sender<route::Transfer>),
+    Stop(mpsc::Sender<()>),
 }
 
 struct Module {
-    send: mpsc::Sender<Request>,
+    send: queue::UnboundedSender<Request>,
+    stats: Arc<Stats>,
+    events: mpsc::Receiver<StreamEvent>,
     calls: Arc<AtomicUsize>,
     exports: route::Exports,
 }
@@ -76,19 +93,25 @@ impl Module {
         )?;
         route::link(&mut linker, engine, component, provider)?;
         linker.define_unknown_imports_as_traps(component)?;
+        let stats = Arc::new(Stats::default());
+        let (stream_event, events) = mpsc::sync_channel(2);
         let state = State {
             id,
             handles: ResourceTable::new(),
+            stats: Arc::clone(&stats),
+            stream_event,
         };
         let mut store = Store::new(engine, state);
         let instance = block_on(linker.instantiate_async(&mut store, component))?;
         let exports = route::exports(&mut store, instance, component, engine)?;
         let scenario = instance.get_typed_func::<(String,), (String,)>(&mut store, "scenario")?;
-        let (send, receive) = mpsc::channel();
+        let (send, mut receive) = queue::unbounded();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&calls);
         thread::spawn(move || {
-            while let Ok(request) = receive.recv() {
+            while let Ok(Ok(request)) =
+                block_on(store.run_concurrent(async |_| receive.recv().await))
+            {
                 match request {
                     Request::Scenario(name, reply) => {
                         let result = block_on(store.run_concurrent(async |cx| {
@@ -110,11 +133,19 @@ impl Module {
                         };
                         let _ = reply.send(answer);
                     }
+                    Request::Stop(reply) => {
+                        drop(receive);
+                        drop(store);
+                        let _ = reply.send(());
+                        return;
+                    }
                 }
             }
         });
         Ok(Self {
             send,
+            stats,
+            events,
             calls,
             exports,
         })
@@ -123,9 +154,17 @@ impl Module {
     fn scenario(&self, name: &str) -> Result<String> {
         let (send, receive) = mpsc::channel();
         self.send
-            .send(Request::Scenario(name.to_owned(), send))
+            .unbounded_send(Request::Scenario(name.to_owned(), send))
             .map_err(|_| Error::msg("module stopped"))?;
         receive.recv_timeout(DEADLINE)?
+    }
+
+    fn stop(&self) -> Result<()> {
+        let (send, receive) = mpsc::channel();
+        self.send
+            .unbounded_send(Request::Stop(send))
+            .map_err(|_| Error::msg("module already stopped"))?;
+        Ok(receive.recv_timeout(DEADLINE)?)
     }
 }
 
@@ -160,6 +199,36 @@ impl Core {
 
     pub fn calls(&self) -> usize {
         self.provider.calls.load(Ordering::Relaxed)
+    }
+
+    pub fn documents(&self) -> Vec<u64> {
+        self.provider.stats.documents.lock().unwrap().clone()
+    }
+
+    pub fn peak_bytes(&self) -> usize {
+        self.provider.stats.peak.load(Ordering::Relaxed)
+    }
+
+    pub fn wait_for_full_buffer(&self) -> Result<usize> {
+        match self.provider.events.recv_timeout(DEADLINE)? {
+            StreamEvent::Full => Ok(self.peak_bytes()),
+            StreamEvent::Closed => Err(Error::msg("reader stopped before the buffer filled")),
+        }
+    }
+
+    pub fn wait_for_reader_drop(&self) -> Result<()> {
+        match self.provider.events.recv_timeout(DEADLINE)? {
+            StreamEvent::Closed => Ok(()),
+            StreamEvent::Full => Err(Error::msg("expected the reader to stop")),
+        }
+    }
+
+    pub fn stop_sender(&self) -> Result<()> {
+        self.sender.stop()
+    }
+
+    pub fn stop_provider(&self) -> Result<()> {
+        self.provider.stop()
     }
 
     pub fn provider_scenario(&self, name: &str) -> Result<String> {

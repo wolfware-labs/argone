@@ -78,6 +78,51 @@ fn a_deferred_call_keeps_its_caller() {
     assert_eq!(core.calls(), 1);
 }
 
+#[test]
+fn carries_a_stream_of_bytes() {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert_eq!(core.scenario("read").unwrap(), "131089 bytes");
+    assert_eq!(core.scenario("write").unwrap(), "131089 bytes");
+    assert_eq!(core.calls(), 2);
+}
+
+#[test]
+fn carries_a_stream_of_core_items() {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert_eq!(core.scenario("pieces").unwrap(), "17:one,21:two");
+    assert_eq!(core.documents(), [17, 21]);
+    assert_eq!(core.calls(), 1);
+}
+
+fn paused_stream() -> Core {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert_eq!(core.scenario("hold").unwrap(), "holding");
+    assert_eq!(core.wait_for_full_buffer().unwrap(), 65536);
+    core
+}
+
+#[test]
+fn a_slow_reader_holds_the_writer_back() {
+    let core = paused_stream();
+    assert_eq!(core.provider_scenario("status").unwrap(), "writing");
+    assert_eq!(core.scenario("resume").unwrap(), "131089 bytes");
+    assert_eq!(core.peak_bytes(), 65536);
+    assert_eq!(core.provider_scenario("ping").unwrap(), "alive");
+}
+
+#[test]
+fn a_stream_ends_when_a_side_stops() {
+    let reader_stops = paused_stream();
+    reader_stops.stop_sender().unwrap();
+    reader_stops.wait_for_reader_drop().unwrap();
+    assert_eq!(reader_stops.provider_scenario("ping").unwrap(), "alive");
+
+    let writer_stops = paused_stream();
+    writer_stops.stop_provider().unwrap();
+    assert_eq!(writer_stops.scenario("resume").unwrap(), "65536 bytes");
+    assert_eq!(writer_stops.scenario("ping").unwrap(), "alive");
+}
+
 fn component(name: &str, wat: String) -> String {
     let file = Path::new(GUEST).with_file_name(format!("{name}.wasm"));
     let (send, receive) = mpsc::channel();

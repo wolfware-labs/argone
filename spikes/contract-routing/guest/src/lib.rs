@@ -9,9 +9,29 @@ use wit_bindgen::rt::async_support::StreamReader;
 
 thread_local! {
     static KEPT: Cell<Option<Caller>> = const { Cell::new(None) };
+    static HELD: Cell<Option<StreamReader<u8>>> = const { Cell::new(None) };
+    static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 struct Module;
+
+const SIZE: usize = 2 * 65536 + 17;
+
+fn bytes(size: usize) -> StreamReader<u8> {
+    let (mut writer, reader) = wit_stream::new();
+    LEFT.set(None);
+    drop(wit_bindgen::spawn_local(async move {
+        let left = writer.write_all((0..size).map(|n| n as u8).collect()).await;
+        LEFT.set(Some(left.len()));
+    }));
+    reader
+}
+
+async fn count(data: StreamReader<u8>) -> u64 {
+    let payload = data.collect().await;
+    assert!(payload.iter().enumerate().all(|(i, &b)| b == i as u8));
+    payload.len() as u64
+}
 
 impl Guest for Module {
     async fn scenario(name: String) -> String {
@@ -31,8 +51,31 @@ impl Guest for Module {
                 };
                 format!("{}:{}:{}", note.id, note.title, note.tags.join(","))
             }
-            "read" => match notes::read(host::begin(), 1).await {
-                Ok(mut stream) => format!("{:?}", stream.next().await),
+            "hold" | "read" => match notes::read(host::begin(), SIZE as u64).await {
+                Ok(stream) if name == "hold" => {
+                    HELD.set(Some(stream));
+                    "holding".into()
+                }
+                Ok(stream) => format!("{} bytes", count(stream).await),
+                Err(error) => format!("{error:?}"),
+            },
+            "resume" => format!("{} bytes", count(HELD.take().unwrap()).await),
+            "status" => match LEFT.get() {
+                Some(left) => format!("{left} left"),
+                None => "writing".into(),
+            },
+            "write" => match notes::write(host::begin(), bytes(SIZE)).await {
+                Ok(size) => format!("{size} bytes"),
+                Err(error) => format!("{error:?}"),
+            },
+            "pieces" => match notes::pieces(host::begin(), 17).await {
+                Ok(stream) => stream
+                    .collect()
+                    .await
+                    .into_iter()
+                    .map(|p| format!("{}:{}", p.document, String::from_utf8(p.bytes).unwrap()))
+                    .collect::<Vec<_>>()
+                    .join(","),
                 Err(error) => format!("{error:?}"),
             },
             "watch" => match notes::watch(host::begin()).await {
@@ -70,20 +113,31 @@ impl exports::argone::routing::notes::Guest for Module {
         }])
     }
 
-    async fn read(_caller: Caller, _size: u64) -> Result<StreamReader<u8>, Refusal> {
-        Ok(wit_stream::new().1)
+    async fn read(_caller: Caller, size: u64) -> Result<StreamReader<u8>, Refusal> {
+        Ok(bytes(size.try_into().unwrap()))
     }
 
-    async fn write(_caller: Caller, mut data: StreamReader<u8>) -> Result<u64, Refusal> {
-        let mut size = 0;
-        while data.next().await.is_some() {
-            size += 1;
-        }
-        Ok(size)
+    async fn write(_caller: Caller, data: StreamReader<u8>) -> Result<u64, Refusal> {
+        Ok(count(data).await)
     }
 
-    async fn pieces(_caller: Caller, _document: u64) -> Result<StreamReader<Piece>, Refusal> {
-        Ok(wit_stream::new().1)
+    async fn pieces(_caller: Caller, document: u64) -> Result<StreamReader<Piece>, Refusal> {
+        let (mut writer, reader) = wit_stream::new();
+        drop(wit_bindgen::spawn_local(async move {
+            let _ = writer
+                .write_all(vec![
+                    Piece {
+                        document,
+                        bytes: b"one".to_vec(),
+                    },
+                    Piece {
+                        document: document + 4,
+                        bytes: b"two".to_vec(),
+                    },
+                ])
+                .await;
+        }));
+        Ok(reader)
     }
 
     async fn watch(_caller: Caller) -> Result<StreamReader<Note>, Refusal> {

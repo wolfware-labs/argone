@@ -1,13 +1,13 @@
-//! Link contract imports by interface and function name. Only plain data crosses stores.
+//! Link contract imports by interface and function name.
 
-use super::{CORE, Caller, Module, Request, State};
+use super::{CORE, Caller, Module, Request, State, stream};
 use futures_channel::oneshot;
 use futures_executor::block_on;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{Component, Func, Instance, Linker, Val};
-use wasmtime::{Engine, Error, Result, Store};
+use wasmtime::{AsContextMut, Engine, Error, Result, Store, StoreContextMut};
 
 pub(super) type Exports = HashMap<(String, String), (Func, ComponentFunc)>;
 
@@ -126,18 +126,55 @@ fn compatible(import: &ComponentFunc, export: &ComponentFunc) -> bool {
 pub(super) struct Call {
     func: Func,
     caller: Caller,
-    arguments: Vec<Val>,
+    arguments: Vec<Transfer>,
+}
+
+pub(super) enum Transfer {
+    Plain(Val),
+    Stream(stream::Pipe),
+    Success(stream::Pipe),
+}
+
+impl Transfer {
+    fn take(store: StoreContextMut<'_, State>, value: Val) -> Result<Self> {
+        match value {
+            Val::Stream(reader) => Ok(Self::Stream(stream::Pipe::take(store, reader)?)),
+            Val::Result(Ok(Some(value))) => match *value {
+                Val::Stream(reader) => Ok(Self::Success(stream::Pipe::take(store, reader)?)),
+                other => Ok(Self::Plain(Val::Result(Ok(Some(Box::new(other)))))),
+            },
+            other => Ok(Self::Plain(other)),
+        }
+    }
+
+    fn open(self, store: StoreContextMut<'_, State>) -> Result<Val> {
+        match self {
+            Self::Plain(value) => Ok(value),
+            Self::Stream(pipe) => Ok(Val::Stream(pipe.open(store)?)),
+            Self::Success(pipe) => Ok(Val::Result(Ok(Some(Box::new(Val::Stream(
+                pipe.open(store)?,
+            )))))),
+        }
+    }
 }
 
 fn plain(ty: Type) -> bool {
     match ty {
-        Type::String | Type::U32 | Type::Enum(_) => true,
+        Type::String | Type::U32 | Type::U64 | Type::Enum(_) => true,
         Type::List(list) => plain(list.ty()),
         Type::Record(record) => record.fields().all(|field| plain(field.ty)),
         Type::Result(result) => result.ok().is_none_or(plain) && result.err().is_none_or(plain),
         Type::Variant(variant) => variant.cases().all(|case| case.ty.is_none_or(plain)),
         _ => false,
     }
+}
+
+fn supported(ty: Type) -> bool {
+    stream::supported(&ty) || plain(ty)
+}
+
+fn answer_supported(ty: Type) -> bool {
+    matches!(ty, Type::Result(result) if result.ok().is_none_or(supported) && result.err().is_none_or(plain))
 }
 
 pub(super) fn link(
@@ -187,7 +224,9 @@ pub(super) fn link(
                     if !compatible(&ty, &export) {
                         return refuse("different-type");
                     }
-                    if !ty.params().skip(1).all(|(_, ty)| plain(ty)) || !ty.results().all(plain) {
+                    if !ty.params().skip(1).all(|(_, ty)| supported(ty))
+                        || !ty.results().all(answer_supported)
+                    {
                         return refuse("unsupported-type");
                     }
                     caller.0.push("provider");
@@ -195,15 +234,20 @@ pub(super) fn link(
                     let call = Call {
                         func,
                         caller,
-                        arguments: rest.to_vec(),
+                        arguments: cx.with(|mut store| {
+                            rest.iter()
+                                .cloned()
+                                .map(|arg| Transfer::take(store.as_context_mut(), arg))
+                                .collect::<Result<_>>()
+                        })?,
                     };
-                    if target.send(Request::Call(call, reply)).is_err() {
+                    if target.unbounded_send(Request::Call(call, reply)).is_err() {
                         return refuse("unavailable");
                     }
                     let Ok(answer) = receive.await else {
                         return refuse("interrupted");
                     };
-                    results[0] = answer;
+                    results[0] = cx.with(|mut store| answer.open(store.as_context_mut()))?;
                     Ok(())
                 })
             })?;
@@ -213,7 +257,7 @@ pub(super) fn link(
 }
 
 impl Call {
-    pub(super) fn deliver(self, store: &mut Store<State>, count: &AtomicUsize) -> Result<Val> {
+    pub(super) fn deliver(self, store: &mut Store<State>, count: &AtomicUsize) -> Result<Transfer> {
         let Self {
             func,
             caller,
@@ -223,14 +267,16 @@ impl Call {
             let args = cx.with(|mut store| -> Result<_> {
                 let key = store.data_mut().handles.push(caller)?;
                 let mut args = vec![Val::Resource(key.try_into_resource_any(&mut store)?)];
-                args.extend(arguments);
+                for argument in arguments {
+                    args.push(argument.open(store.as_context_mut())?);
+                }
                 Ok(args)
             })?;
             count.fetch_add(1, Ordering::Relaxed);
             let mut answer = Val::Bool(false);
             func.call_concurrent(cx, &args, std::slice::from_mut(&mut answer))
                 .await?;
-            Ok(answer)
+            cx.with(|mut store| Transfer::take(store.as_context_mut(), answer))
         }))?
     }
 }

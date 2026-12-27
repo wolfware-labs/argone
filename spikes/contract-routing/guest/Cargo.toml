@@ -15,4 +15,4 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc", "async", "std"] }
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc", "async-spawn", "std"] }
