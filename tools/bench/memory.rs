@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, Error, ErrorKind, Read, Write};
+use std::path::Path;
 
 #[allow(
     clippy::duplicate_mod,
@@ -85,12 +86,17 @@ pub(crate) fn parse_rollup(bytes: &[u8]) -> io::Result<Memory> {
 /// Sample only the calling process. Return no sample outside Linux and
 /// an error if the Linux probe cannot read or parse the sample.
 pub(crate) fn snapshot() -> io::Result<Option<Memory>> {
+    snapshot_from(Path::new("/proc/self/smaps_rollup"))
+}
+
+/// Take the sample from the rollup at `path`, under the rules of `snapshot`.
+pub(crate) fn snapshot_from(path: &Path) -> io::Result<Option<Memory>> {
     if !cfg!(target_os = "linux") {
         return Ok(None);
     }
 
     let mut bytes = Vec::new();
-    File::open("/proc/self/smaps_rollup")?
+    File::open(path)?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     parse_rollup(&bytes).map(Some)

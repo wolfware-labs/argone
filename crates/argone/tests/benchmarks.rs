@@ -17,7 +17,7 @@ mod results;
 #[path = "../../../tools/bench/throughput.rs"]
 mod throughput;
 
-use memory::{Memory, parse_rollup, snapshot};
+use memory::{Memory, parse_rollup, snapshot, snapshot_from};
 use results::render;
 
 #[test]
@@ -450,6 +450,22 @@ fn rejects_invalid_rollups() {
             parse_rollup(bytes).unwrap_err().kind(),
             ErrorKind::InvalidData
         );
+    }
+}
+
+#[test]
+fn reports_failed_probes() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (name, kind) in [
+        ("missing-rollup", ErrorKind::NotFound),
+        ("Cargo.toml", ErrorKind::InvalidData),
+    ] {
+        let result = snapshot_from(&folder.join(name));
+        if cfg!(target_os = "linux") {
+            assert_eq!(result.unwrap_err().kind(), kind, "{name}");
+        } else {
+            assert_eq!(result.unwrap(), None, "{name}");
+        }
     }
 }
 
