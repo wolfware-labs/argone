@@ -193,6 +193,11 @@ stopped and reported, and the IDE carries on. When a module leaves a request una
 computing for a long time, the core tells you and you choose to wait or restart it. The interface is version
 0.x in the MVP and may change.
 
+Each contract function takes an owned caller handle first and returns a `result` whose error can carry a
+refusal from the core. The [routing prototype](../spikes/C1.7.md) checked grants and passed plain values
+and an opaque caller handle to a native provider, which decoded its own contract and streamed bytes back.
+Streams between modules carry bytes or items the core defines, so a contract returns its own records in batches.
+
 ### Host services and manifests
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
