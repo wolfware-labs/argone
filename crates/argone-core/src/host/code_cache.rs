@@ -1,62 +1,26 @@
 //! Keep compiled components in a private folder between starts.
 
+mod entry;
+
 use argone_policy::folder::{self, Contents};
 use argone_policy::store::read_bytes;
-use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
+use entry::{Key, Stored, clean, is_name, unless_missing};
 use std::fs::{self, File, TryLockError};
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
+use wasmtime::Engine;
 use wasmtime::component::Component;
-use wasmtime::{Engine, Precompiled};
 
 const MAX_BYTES: u64 = 512 << 20;
-const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-struct Key([u8; 32]);
-
-impl Key {
-    fn new(engine: &Engine, file: &[u8; 32]) -> Self {
-        Self::for_version(engine, file, env!("CARGO_PKG_VERSION"))
-    }
-
-    fn for_version(engine: &Engine, file: &[u8; 32], version: &str) -> Self {
-        // Deserialization checks only Wasmtime's major version. This hash
-        // includes the full version but misses Cranelift updates. A release
-        // that takes a Cranelift fix must raise Argone's version.
-        let mut settings = DefaultHasher::new();
-        engine.precompile_compatibility_hash().hash(&mut settings);
-        let hash = Sha256::new_with_prefix(file)
-            .chain_update(settings.finish().to_le_bytes())
-            .chain_update(version)
-            .finalize();
-        Self(hash.into())
-    }
-
-    fn name(&self) -> String {
-        let mut name = String::with_capacity(64);
-        for byte in self.0 {
-            write!(name, "{byte:02x}").unwrap();
-        }
-        name
-    }
-
-    fn digest(&self, code: &[u8]) -> [u8; 32] {
-        Sha256::new_with_prefix(self.0)
-            .chain_update(code)
-            .finalize()
-            .into()
-    }
-}
 
 type ReportFailure = Box<dyn FnOnce(io::Error) + Send>;
 
 /// Compiled WebAssembly components shared by project windows.
 pub struct CodeCache {
     folder: PathBuf,
+    limit: u64,
     saving: Mutex<()>,
     report: Mutex<Option<ReportFailure>>,
 }
@@ -75,6 +39,7 @@ impl CodeCache {
     pub fn new(folder: PathBuf, report: impl FnOnce(io::Error) + Send + 'static) -> Self {
         Self {
             folder,
+            limit: MAX_BYTES,
             saving: Mutex::new(()),
             report: Mutex::new(Some(Box::new(report))),
         }
@@ -93,18 +58,8 @@ impl CodeCache {
         file: &[u8; 32],
         bytes: &[u8],
     ) -> wasmtime::Result<Component> {
-        self.load(engine, file, bytes, MAX_BYTES)
-    }
-
-    fn load(
-        &self,
-        engine: &Engine,
-        file: &[u8; 32],
-        bytes: &[u8],
-        limit: u64,
-    ) -> wasmtime::Result<Component> {
         let key = Key::new(engine, file);
-        match self.read(engine, &key, limit) {
+        match self.read(engine, &key) {
             Ok(Some(component)) => return Ok(component),
             Ok(None) => {}
             Err(error) => self.report(error),
@@ -113,28 +68,23 @@ impl CodeCache {
         let saved = component
             .serialize()
             .map_err(|error| io::Error::other(error.to_string()))
-            .and_then(|code| self.write(&key, &code, limit));
+            .and_then(|code| self.write(&key, &code));
         if let Err(error) = saved {
             self.report(error);
         }
         Ok(component)
     }
 
-    fn read(&self, engine: &Engine, key: &Key, limit: u64) -> io::Result<Option<Component>> {
+    fn read(&self, engine: &Engine, key: &Key) -> io::Result<Option<Component>> {
         let path = self.folder.join(key.name());
         let opened = folder::check(&self.folder, Contents::Rebuilt).and_then(|_| File::open(&path));
         let Some(file) = unless_missing(opened.map(Some))? else {
             return Ok(None);
         };
-        let bytes = read_bytes(file, limit)?;
-        let Some((digest, code)) = bytes.split_at_checked(32) else {
+        let bytes = read_bytes(file, self.limit)?;
+        let Some(code) = key.open(&bytes) else {
             return Ok(None);
         };
-        if digest != key.digest(code)
-            || Engine::detect_precompiled(code) != Some(Precompiled::Component)
-        {
-            return Ok(None);
-        }
 
         #[expect(unsafe_code, reason = "load a component serialized by this host")]
         // SAFETY: The folder chosen under CodeCache::new's conditions and
@@ -153,33 +103,21 @@ impl CodeCache {
         Ok(Some(component))
     }
 
-    fn write(&self, key: &Key, code: &[u8], limit: u64) -> io::Result<()> {
-        let size = 32 + code.len() as u64;
-        if size > limit {
+    fn write(&self, key: &Key, code: &[u8]) -> io::Result<()> {
+        let size = Key::DIGEST + code.len() as u64;
+        if size > self.limit {
             return Ok(());
         }
         // Report NotFound here too. A missing drive can prevent every save.
         folder::create(&self.folder, Contents::Rebuilt)?;
-        self.save(key, code, limit - size, |path| fs::remove_file(path))
+        self.save(key, code, self.limit - size)
     }
 
-    fn save(
-        &self,
-        key: &Key,
-        code: &[u8],
-        space: u64,
-        remove: impl FnMut(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        unless_missing(self.save_alone(key, code, space, remove))
+    fn save(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
+        unless_missing(self.save_alone(key, code, space))
     }
 
-    fn save_alone(
-        &self,
-        key: &Key,
-        code: &[u8],
-        space: u64,
-        remove: impl FnMut(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
+    fn save_alone(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
         let _turn = self.saving.lock().unwrap();
         let lock = File::options()
             .write(true)
@@ -189,68 +127,24 @@ impl CodeCache {
         if !acquired(lock.try_lock())? {
             return Ok(());
         }
-        let saved = self.replace(key, code, space, remove);
+        let saved = self.replace(key, code, space);
         // Windows can release a lock late on close. Unlock before the next module takes its turn.
         saved.and(lock.unlock())
     }
 
-    fn replace(
-        &self,
-        key: &Key,
-        code: &[u8],
-        space: u64,
-        remove: impl FnMut(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let path = self.folder.join(key.name());
+    fn replace(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
+        let name = key.name();
+        let path = self.folder.join(&name);
         let draft = self.folder.join("draft");
         if let Err(error) = write_draft(&draft, key, code).and_then(|_| fs::rename(&draft, &path)) {
             let _ = fs::remove_file(draft);
             return Err(error);
         }
-        self.trim(&path, space, remove)
-    }
-
-    fn trim(
-        &self,
-        keep: &Path,
-        space: u64,
-        mut remove: impl FnMut(&Path) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let folder = match fs::read_dir(&self.folder) {
-            Ok(folder) => folder,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let now = SystemTime::now();
-        let mut first_error = None;
-        let mut entries = Vec::new();
-        let mut total = 0u128;
-        for entry in folder {
-            match entry.and_then(|entry| candidate(entry, keep)) {
-                Ok(Some(entry)) => {
-                    total += entry.size;
-                    entries.push(entry);
-                }
-                Ok(None) => continue,
-                Err(error) => record_scan_error(&mut first_error, error),
-            }
-        }
-        entries.sort_unstable_by_key(|entry| entry.modified);
-        for entry in entries {
-            if now.duration_since(entry.modified).unwrap_or_default() <= MAX_AGE
-                && total <= u128::from(space)
-            {
-                break;
-            }
-            if let Err(error) = remove(&entry.path)
-                && error.kind() != ErrorKind::NotFound
-            {
-                first_error.get_or_insert(error);
-                continue;
-            }
-            total -= entry.size;
-        }
-        first_error.map_or(Ok(()), Err)
+        let folder = fs::read_dir(&self.folder)?;
+        let listing = folder.filter_map(|file| stored(file, &name).transpose());
+        clean(listing, SystemTime::now(), space, |name| {
+            fs::remove_file(self.folder.join(name))
+        })
     }
 }
 
@@ -259,13 +153,6 @@ fn acquired(tried: Result<(), TryLockError>) -> io::Result<bool> {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
         Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
-fn unless_missing<T: Default>(result: io::Result<T>) -> io::Result<T> {
-    match result {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(T::default()),
-        other => other,
     }
 }
 
@@ -278,35 +165,22 @@ fn renew(path: &Path) -> io::Result<()> {
     )
 }
 
-fn record_scan_error(first_error: &mut Option<io::Error>, error: io::Error) {
-    if error.kind() == ErrorKind::NotFound {
-        return;
-    }
-    first_error.get_or_insert(error);
-}
-
-struct CacheEntry {
-    modified: SystemTime,
-    path: PathBuf,
-    size: u128,
-}
-
-fn candidate(entry: fs::DirEntry, keep: &Path) -> io::Result<Option<CacheEntry>> {
-    if !entry.file_name().to_str().is_some_and(cache_name) {
+fn stored(file: io::Result<fs::DirEntry>, keep: &str) -> io::Result<Option<Stored>> {
+    let file = file?;
+    let Ok(name) = file.file_name().into_string() else {
+        return Ok(None);
+    };
+    if name == keep || !is_name(&name) {
         return Ok(None);
     }
-    let path = entry.path();
-    if path == keep {
-        return Ok(None);
-    }
-    let metadata = entry.metadata()?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Ok(None);
     }
-    Ok(Some(CacheEntry {
+    Ok(Some(Stored {
+        name,
         modified: metadata.modified()?,
-        path,
-        size: u128::from(metadata.len()),
+        size: metadata.len(),
     }))
 }
 
@@ -315,10 +189,6 @@ fn write_draft(draft: &Path, key: &Key, code: &[u8]) -> io::Result<()> {
     let mut file = File::create_new(draft)?;
     file.write_all(&key.digest(code))?;
     file.write_all(code)
-}
-
-fn cache_name(name: &str) -> bool {
-    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
