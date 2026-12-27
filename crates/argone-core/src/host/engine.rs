@@ -170,6 +170,8 @@ impl Watch {
         };
     }
 
+    /// Wasmtime sets the next deadline from the epoch after this returns.
+    /// A stop that lands in between takes effect at the next tick.
     pub fn deadline(&self) -> UpdateDeadline {
         let seen = self.counter.lock().unwrap().observe(self.engine.now());
         if seen >= self.limit {
