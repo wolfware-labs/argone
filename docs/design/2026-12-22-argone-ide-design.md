@@ -212,8 +212,8 @@ new publisher, and can be deleted at uninstall. The core provides them so that h
 work stays native.
 
 A project path has [one form](../paths.md) on all three systems: relative to the project root, with `/` between its parts and
-the exact stored name of each. Modules can create or rename files and folders only to paths whose names Linux, macOS and Windows
-can all store.
+the exact stored name of each. Modules can create or rename files and folders only to paths whose names follow the
+[portable name rules](../paths.md#portable-names) for Linux, macOS and Windows.
 
 A plugin is one WASM file that carries its manifest in a custom section, so the file alone is enough to
 install it. The manifest holds the id, name, version, interface version and the capabilities the plugin
