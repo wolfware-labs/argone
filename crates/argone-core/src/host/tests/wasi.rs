@@ -65,6 +65,36 @@ fn a_program_that_prints_too_much_keeps_running() {
 }
 
 #[test]
+fn a_program_that_prints_without_end_is_stopped() {
+    let mut files = Files::new();
+    let id = files.add_guest("flood");
+    let (engine, tick) = engine_with_manual_ticks().unwrap();
+    let limits = Limits {
+        ticks: 2,
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine, limits, |_| Ok(()));
+    let answer = run_guest(&host, &id);
+    let start = Instant::now();
+    while host.output(&id).unwrap().text.is_empty() {
+        assert!(start.elapsed() < WAIT, "the guest did not print");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let start = Instant::now();
+    let report = loop {
+        assert!(start.elapsed() < WAIT, "the guest kept printing");
+        tick();
+        match reports.recv_timeout(Duration::from_millis(1)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            report => break report,
+        }
+    };
+    assert_eq!(report, Ok((id, Ended::Overran)));
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+}
+
+#[test]
 fn the_log_survives_a_restart() {
     let mut files = Files::new();
     let id = files.add_guest("crash");
