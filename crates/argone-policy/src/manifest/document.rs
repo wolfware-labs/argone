@@ -97,8 +97,8 @@ impl<'de> Deserialize<'de> for SettingDefault {
                     .map_err(|_| E::invalid_value(Unexpected::Signed(value), &self))
             }
 
-            fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
-                Ok(SettingDefault::Text(value))
+            fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(SettingDefault::Text(value.to_owned()))
             }
 
             fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
