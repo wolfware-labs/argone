@@ -1,6 +1,8 @@
 //! Test individual modules without a workbench.
 
+mod guest;
 mod host;
+pub use guest::*;
 pub use host::*;
 
 use crate::host::table::Origin;
@@ -14,6 +16,10 @@ use argone_policy::registry::LoadId;
 use std::sync::mpsc::{self, Receiver};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
+
+pub fn open(files: &Files) -> (Host, Reports) {
+    files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
+}
 
 pub fn module(
     text: &str,

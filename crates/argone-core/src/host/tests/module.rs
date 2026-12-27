@@ -1517,3 +1517,16 @@ fn stop_interrupts_a_loop() {
     assert_eq!(reports.recv_timeout(LOOP_WAIT).unwrap(), Ended::Stopped);
     assert!(wait(answer).is_err());
 }
+
+#[test]
+fn a_call_that_blocks_inside_a_poll_is_reported() {
+    let (module, reports) = module(IMPORT, |linker| {
+        linker.root().func_wrap("record", |_, ()| {
+            futures_executor::block_on(std::future::pending::<()>());
+            Ok(())
+        })
+    });
+    let answer = ping(&module);
+    assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+}

@@ -1,6 +1,7 @@
 //! Keep one checked file and at most one current run per module.
 
 use super::activity::{self, Activity, Running};
+use super::log::{Log, Output};
 use super::module::Mailbox;
 use super::permit::Budget;
 use super::request::{Caller, Request};
@@ -26,7 +27,7 @@ use wasmtime::component::{Component, Linker};
 /// What prompted a request, which account pays and whether a restart is allowed.
 #[derive(Clone, Copy)]
 pub enum Source<'a> {
-    /// A user action may start a stopped or failed module.
+    /// A user action may restart a module that has ended.
     User,
     /// Background work from the core may start a module for the first time.
     Core,
@@ -110,6 +111,7 @@ struct Entry {
     account: Permits<ModuleId>,
     inbox: Permits<ModuleId>,
     missed: Arc<AtomicBool>,
+    log: Arc<Log>,
     run: Option<Run>,
 }
 
@@ -179,6 +181,7 @@ impl<T> Drop for Awaited<T> {
 pub(crate) struct Origin {
     pub identity: Identity,
     pub load: LoadId,
+    pub(super) log: Arc<Log>,
     host: Weak<Workbench>,
 }
 
@@ -200,6 +203,7 @@ impl Origin {
         Self {
             identity: Identity::new(id, argone_policy::module::Owner::Argone).unwrap(),
             load,
+            log: Arc::new(Log::new(Limits::default().log)),
             host: Weak::new(),
         }
     }
@@ -243,6 +247,7 @@ impl Host {
                             account: Permits::new(limits.requests, &budget),
                             inbox: Permits::new(limits.events, &events),
                             missed: Arc::default(),
+                            log: Arc::new(Log::new(limits.log)),
                             run: None,
                         },
                     );
@@ -358,6 +363,14 @@ impl Host {
         Ok(())
     }
 
+    /// Read a known module's output, even if the module has stopped.
+    pub fn output(&self, module: &ModuleId) -> Option<Output> {
+        let table = self.0.table.lock().unwrap();
+        let log = table.entries.get(module)?.log.clone();
+        drop(table);
+        Some(log.read())
+    }
+
     /// One reading for each loading or running module, in ID order.
     pub fn activity(&self) -> Vec<Activity> {
         let table = self.0.table.lock().unwrap();
@@ -416,7 +429,7 @@ impl Host {
     }
 
     /// Queue work even while the receiver loads. Only user actions can restart
-    /// a stopped or failed module. This makes no permission check.
+    /// a module that has ended. This makes no permission check.
     pub fn request<T: Send + 'static>(
         &self,
         receiver: &ModuleId,
@@ -544,7 +557,7 @@ impl Host {
             Start::Active | Start::Loading => Ok(()),
             Start::Load(load) => {
                 let entry = table.entries.get_mut(id).unwrap();
-                match self.launch(entry.file.clone(), load) {
+                match self.launch(entry, load) {
                     Ok(module) => {
                         entry.run = Some(Run {
                             load,
@@ -566,7 +579,8 @@ impl Host {
         (self.0.report)(id, Ended::failed(&error.into()));
     }
 
-    fn launch(&self, file: Arc<ModuleFile>, load: LoadId) -> std::io::Result<Module> {
+    fn launch(&self, entry: &Entry, load: LoadId) -> std::io::Result<Module> {
+        let file = entry.file.clone();
         let limits = self.0.limits;
         let code = self.0.code.clone();
         let link = self.0.link.clone();
@@ -576,6 +590,7 @@ impl Host {
         let origin = Origin {
             identity: file.identity().clone(),
             load,
+            log: entry.log.clone(),
             host: host.clone(),
         };
         let ready = host.clone();

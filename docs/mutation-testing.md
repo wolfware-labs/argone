@@ -72,10 +72,14 @@ artifact holds the final verdicts. Check each platform's
   This limit applies to the whole job. A single mutant timing out
   counts as caught.
 
-Exclude a mutant only if it has no effect or affects only memory use
-that the package's tests do not measure. For example, two flag
-operations can always give the same value. Skipping cleanup can leak
-memory on repeated folder checks without changing their results.
+Exclude a mutant only if one of these conditions holds.
+
+- It has no effect. Two flag operations can always give the same value.
+- It affects only memory use that the package's tests do not measure.
+  Skipping cleanup can leak memory on repeated folder checks without
+  changing their results.
+- It empties the `main` of a test program that another package's tests
+  run. For example, the host tests run the Rust guests.
 
 Add a narrow pattern and a reason in [mutants.toml](../.cargo/mutants.toml).
 Compare `cargo mutants --list` with `cargo mutants --list --no-config`

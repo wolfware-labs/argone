@@ -1,5 +1,6 @@
 //! Record why a module ended and contain failures during cleanup.
 
+use super::wasi::Exited;
 use argone_policy::text::is_drawable;
 use futures_util::task::AtomicWaker;
 use std::fmt;
@@ -13,6 +14,8 @@ use wasmtime::{Error, Result};
 pub enum Ended {
     /// The module was stopped explicitly or its handle was dropped.
     Stopped,
+    /// The module called WASI exit with this status code.
+    Exited(u8),
     /// Continuous computation reached the tick limit.
     Overran,
     /// Loading, execution or a host function failed. The text describes the error.
@@ -62,7 +65,11 @@ impl End {
     }
 
     fn fail(&self, error: &Error) {
-        self.record(Ended::failed(error));
+        if let Some(Exited(code)) = error.downcast_ref::<Exited>() {
+            self.record(Ended::Exited(*code));
+        } else {
+            self.record(Ended::failed(error));
+        }
     }
 
     pub fn attempt<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T, Recorded> {
@@ -145,6 +152,7 @@ mod tests {
         #[derive(Clone, Copy, Debug)]
         enum Cause {
             Stop,
+            Exit(u8),
             Limit,
             Error,
             Panic,
@@ -153,6 +161,9 @@ mod tests {
         fn finish(end: &End, cause: Cause) {
             match cause {
                 Cause::Stop => end.record(Ended::Stopped),
+                Cause::Exit(code) => {
+                    let _ = end.attempt::<()>(|| Err(Exited(code).into()));
+                }
                 Cause::Limit => end.record(Ended::Overran),
                 Cause::Error => {
                     let _ = end.attempt::<()>(|| wasmtime::bail!("call failed"));
@@ -163,10 +174,18 @@ mod tests {
             }
         }
 
-        let causes = [Cause::Stop, Cause::Limit, Cause::Error, Cause::Panic];
+        let causes = [
+            Cause::Stop,
+            Cause::Exit(0),
+            Cause::Exit(3),
+            Cause::Limit,
+            Cause::Error,
+            Cause::Panic,
+        ];
         for first in causes {
             let expected = match first {
                 Cause::Stop => Ended::Stopped,
+                Cause::Exit(code) => Ended::Exited(code),
                 Cause::Limit => Ended::Overran,
                 Cause::Error => Ended::Failed("call failed".into()),
                 Cause::Panic => Ended::Failed("A host function panicked.".into()),

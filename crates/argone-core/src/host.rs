@@ -9,6 +9,7 @@ mod code_cache;
 mod end;
 mod engine;
 mod limits;
+mod log;
 mod module;
 mod permit;
 mod request;
@@ -16,6 +17,8 @@ mod state;
 mod table;
 #[cfg(test)]
 mod tests;
+mod timers;
+mod wasi;
 
 pub use activity::Activity;
 pub use caller::link_callers;
@@ -23,6 +26,7 @@ pub use code_cache::CodeCache;
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
 pub use limits::{Allowance, Limits};
+pub use log::Output;
 pub use module::{Answer, Call};
 pub(crate) use module::{Module, start};
 pub use permit::RequestError;

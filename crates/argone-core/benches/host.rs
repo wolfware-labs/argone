@@ -26,6 +26,8 @@ use support::{
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../src/host/tests/support/guest.rs"]
+mod guest;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -73,6 +75,8 @@ fn main() -> io::Result<()> {
     })?;
 
     cached_starts(&engine)?;
+    system_interfaces(&engine)?;
+    output(&engine)?;
     open(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
@@ -723,4 +727,175 @@ fn computation() -> io::Result<()> {
         Ok((id, Ended::Stopped))
     );
     measure_stop("host.stop.computing", computing(&engine, u64::MAX))
+}
+
+fn system_interfaces(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ordinary = files.add_guest("ordinary");
+    let start = || {
+        let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        block_on(guest::run_guest(&host, &ordinary)).unwrap();
+    };
+    start();
+    bench::measure("host.start.rust", 20, start)?;
+
+    let mut files = Files::new();
+    let random = files.add("random", &guest::random_component(65_536));
+    let sleep = files.add("sleep", SLEEP);
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let bytes = || block_on(command(black_box(&host), &random)).unwrap();
+    assert_eq!(bytes(), 65_536);
+    bench::measure("host.wasi.random", 100, bytes)?;
+    let wait = || block_on(command(black_box(&host), &sleep)).unwrap();
+    assert_eq!(wait(), 42);
+    bench::measure("host.wasi.sleep", 1000, wait)?;
+
+    let (sleeping, pending) = sleeping_module(engine);
+    stop(sleeping);
+    assert_eq!(pending.now_or_never(), Some(Err(RequestError::Interrupted)));
+    let (sleeping, pending) = sleeping_module(engine);
+    measure_stop("host.stop.sleeping", sleeping)?;
+    assert_eq!(pending.now_or_never(), Some(Err(RequestError::Interrupted)));
+
+    let mut files = Files::new();
+    let id = files.add_guest("exit");
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let exit = || {
+        assert_eq!(
+            block_on(guest::run_guest(black_box(&host), &id)),
+            Err(RequestError::Interrupted)
+        );
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Ok((id.clone(), Ended::Exited(3)))
+        );
+    };
+    source(&host, &id);
+    exit();
+    source(&host, &id);
+    bench::measure("host.exit", 1, exit)
+}
+
+fn output(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("print", PRINT);
+    let limits = Limits::default();
+    let (host, reports) = files.open(engine.clone(), limits, |_| Ok(()));
+    let print = || block_on(command(black_box(&host), &id)).unwrap();
+    let read = || black_box(&host).output(&id).unwrap();
+    let line = "hello! \n";
+    let lines = limits.log / line.len();
+    assert_eq!(
+        block_on(command(&host, &id)),
+        Ok((line.len() as u32) << 4),
+        "{:?}",
+        reports.recv_timeout(WAIT)
+    );
+    assert_eq!(read().text, line);
+    bench::measure("host.wasi.print", (lines - 1) as u64, print)?;
+    assert_eq!(read().dropped, 0);
+    print();
+    assert_eq!(read().dropped, line.len() as u64);
+    bench::measure("host.wasi.print.full", 1000, print)?;
+    let full = read();
+    assert_eq!(full.dropped, 1001 * line.len() as u64);
+    assert_eq!(full.text, line.repeat(lines));
+    bench::measure("host.output.full", 1000, read)
+}
+
+const PRINT: &str = r#"(component
+    (import "wasi:cli/types@0.3.0" (instance $types
+        (type $code (enum "io" "illegal-byte-sequence" "pipe"))
+        (export "error-code" (type (eq $code)))))
+    (alias export $types "error-code" (type $code))
+    (type $stream (stream u8))
+    (type $done (future (result (error $code))))
+    (import "wasi:cli/stdout@0.3.0" (instance $out
+        (export "write-via-stream" (func (param "data" $stream) (result $done)))))
+    (alias export $out "write-via-stream" (func $out))
+    (core module $data
+        (memory (export "memory") 1)
+        (data (i32.const 0) "hello!\0d\0a"))
+    (core instance $data (instantiate $data))
+    (alias core export $data "memory" (core memory $memory))
+    (core func $output (canon lower (func $out)))
+    (core func $new (canon stream.new $stream))
+    (core func $write (canon stream.write $stream async (memory $memory)))
+    (core func $close (canon stream.drop-writable $stream))
+    (core func $drop (canon future.drop-readable $done))
+    (core module $m
+        (import "" "output" (func $output (param i32) (result i32)))
+        (import "" "new" (func $new (result i64)))
+        (import "" "write" (func $write (param i32 i32 i32) (result i32)))
+        (import "" "close" (func $close (param i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (func (export "ping") (result i32) (local $ends i64) (local $writer i32) (local $done i32)
+            (local.set $ends (call $new))
+            (local.set $writer (i32.wrap_i64 (i64.shr_u (local.get $ends) (i64.const 32))))
+            (local.set $done (call $output (i32.wrap_i64 (local.get $ends))))
+            (call $write (local.get $writer) (i32.const 0) (i32.const 8))
+            (call $close (local.get $writer))
+            (call $drop (local.get $done))))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "output" (func $output))
+        (export "new" (func $new))
+        (export "write" (func $write))
+        (export "close" (func $close))
+        (export "drop" (func $drop))))))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+const SLEEP: &str = r#"(component
+    (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
+        (export "wait-for" (func async (param "how-long" u64)))))
+    (alias export $clock "wait-for" (func $wait))
+    (core func $wait (canon lower (func $wait)))
+    (core func $return (canon task.return (result u32)))
+    (core module $m
+        (import "" "return" (func $return (param i32)))
+        (import "" "wait" (func $wait (param i64)))
+        (func (export "ping") (result i32)
+            (call $wait (i64.const 1))
+            i32.const 42 call $return i32.const 0)
+        (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "return" (func $return)) (export "wait" (func $wait))))))
+    (func (export "ping") async (result u32)
+        (canon lift (core func $i "ping") async (callback (core func $i "callback")))))"#;
+
+fn sleeping_module(engine: &TimedEngine) -> (Running, host::Answer<u32>) {
+    let sleeper = ASYNC
+        .replace(
+            r#"(import "record" (func $record async))"#,
+            r#"
+            (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
+                (export "wait-for" (func async (param "how-long" u64)))))
+            (alias export $clock "wait-for" (func $record))
+            (import "started" (func $started))
+            (core func $started (canon lower (func $started)))"#,
+        )
+        .replace(
+            r#"(import "" "record" (func $record"#,
+            r#"(import "" "started" (func $started))
+            (import "" "record" (func $record (param i64)"#,
+        )
+        .replace("(call $record)", "(call $record (i64.const 3600000000000))")
+        .replace("(global.set $set", "call $started (global.set $set")
+        .replace(
+            r#"(export "record" (func $record))"#,
+            r#"(export "record" (func $record))
+            (export "started" (func $started))"#,
+        );
+    let mut files = Files::new();
+    let id = files.add("sleep", &sleeper);
+    let (send, started) = mpsc::channel();
+    let (host, reports) = files.open(engine.clone(), Limits::default(), move |linker| {
+        let send = send.clone();
+        linker.root().func_wrap("started", move |_, ()| {
+            send.send(()).unwrap();
+            Ok(())
+        })
+    });
+    let answer = command(&host, &id);
+    started.recv_timeout(WAIT).unwrap();
+    ((host, id, reports), answer)
 }

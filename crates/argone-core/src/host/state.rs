@@ -1,9 +1,12 @@
 //! Keep one module's store data and account for memory and table growth.
 
+use super::log::Log;
 use super::table::Origin;
+use super::timers::Timers;
 use super::{Host, Limits};
 use argone_policy::module::Identity;
 use argone_policy::registry::LoadId;
+use std::sync::Arc;
 use wasmtime::component::ResourceTable;
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
@@ -12,6 +15,7 @@ pub struct State {
     budget: MemoryBudget,
     origin: Origin,
     pub(super) callers: ResourceTable,
+    pub(super) timers: Arc<Timers>,
 }
 
 impl State {
@@ -23,6 +27,10 @@ impl State {
     /// Identifies this run, even after a restart.
     pub fn load(&self) -> LoadId {
         self.origin.load
+    }
+
+    pub(super) fn log(&self) -> Arc<Log> {
+        self.origin.log.clone()
     }
 
     /// Get a handle for the duration of a host operation, if the workbench is still open.
@@ -39,6 +47,7 @@ impl Limits {
         let state = State {
             callers,
             origin,
+            timers: Arc::default(),
             budget: MemoryBudget {
                 remaining: self.memory,
             },
@@ -46,6 +55,11 @@ impl Limits {
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.budget);
         store.set_max_component_handles(self.handles);
+        // Some entries in this table have no handle in the module.
+        store
+            .concurrent_resource_table()
+            .expect("the host engine enables concurrency")
+            .set_max_capacity(self.async_entries);
         // Allow the host to refuse data above one peer's share before Wasmtime traps.
         store.set_hostcall_fuel(self.requests.bytes_per_peer.saturating_mul(2));
         store.set_epoch_deadline(1);
