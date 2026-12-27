@@ -1,9 +1,11 @@
 //! Keep one module's store data and account for memory and table growth.
 
 use super::table::Origin;
+use super::timers::Timers;
 use super::{Host, Limits};
 use argone_policy::module::Identity;
 use argone_policy::registry::LoadId;
+use std::sync::Arc;
 use wasmtime::component::ResourceTable;
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
@@ -12,6 +14,7 @@ pub struct State {
     budget: MemoryBudget,
     origin: Origin,
     pub(super) callers: ResourceTable,
+    pub(super) timers: Arc<Timers>,
 }
 
 impl State {
@@ -39,6 +42,7 @@ impl Limits {
         let state = State {
             callers,
             origin,
+            timers: Arc::default(),
             budget: MemoryBudget {
                 remaining: self.memory,
             },

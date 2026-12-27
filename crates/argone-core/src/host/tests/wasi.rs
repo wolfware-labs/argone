@@ -2,9 +2,14 @@
 
 use super::support::{
     Files, Reports, WAIT, command, module, random_bytes, run_guest, simple_request, test_permits,
-    wait,
+    wait, without_caller,
 };
-use crate::host::{Ended, Host, Limits, RequestError, engine};
+use crate::host::{
+    Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
+};
+use argone_policy::module::ModuleId;
+use futures_util::FutureExt;
+use std::time::{Duration, Instant};
 
 fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
@@ -148,4 +153,113 @@ fn other_system_interfaces_are_refused() {
     let component =
         format!(r#"(component (import "wasi:cli/environment@0.3.1" (instance {environment})))"#);
     assert_eq!(load(&component), Ended::Stopped);
+}
+
+#[test]
+fn a_program_can_sleep() {
+    let mut files = Files::new();
+    let id = files.add_guest("nap");
+    let (host, reports) = open(&files);
+    let start = Instant::now();
+    assert_eq!(
+        wait(run_guest(&host, &id)),
+        Ok(()),
+        "{:?}",
+        reports.recv_timeout(WAIT)
+    );
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+fn start_sleep(host: &Host, id: &ModuleId, reports: &Reports) -> Answer<()> {
+    let read = without_caller(Box::new(|cx, _| {
+        Box::pin(async move { Ok((cx.with(|mut ctx| ctx.data_mut().timers.clone()), 0)) })
+    }));
+    let timers = wait(host.request(id, Source::User, 0, read)).unwrap();
+    let mut answer = run_guest(host, id);
+    let start = Instant::now();
+    while !timers.sleeping() {
+        assert!(
+            answer.as_mut().now_or_never().is_none(),
+            "{:?}",
+            reports.recv_timeout(WAIT)
+        );
+        assert!(start.elapsed() < WAIT, "the guest did not start sleeping");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    answer
+}
+
+#[test]
+fn a_sleeping_program_can_be_stopped() {
+    let mut files = Files::new();
+    let id = files.add_guest("sleep");
+    let (host, reports) = open(&files);
+    let answer = start_sleep(&host, &id, &reports);
+    host.stop(&id);
+    assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+}
+
+#[test]
+fn sleeping_does_not_count_as_computing() {
+    let mut files = Files::new();
+    let id = files.add_guest("nap");
+    let (engine, tick) = engine_with_manual_ticks().unwrap();
+    let limits = Limits {
+        ticks: 2,
+        ..Limits::default()
+    };
+    let (host, reports) = files.open(engine, limits, |_| Ok(()));
+    let answer = start_sleep(&host, &id, &reports);
+    for _ in 0..20 {
+        tick();
+    }
+    assert_eq!(wait(answer), Ok(()), "{:?}", reports.recv_timeout(WAIT));
+}
+
+#[test]
+fn zero_and_past_waits_return_and_a_future_mark_is_reached() {
+    let mut files = Files::new();
+    let id = files.add(
+        "marks",
+        r#"(component
+    (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
+        (export "now" (func (result u64)))
+        (export "wait-for" (func async (param "how-long" u64)))
+        (export "wait-until" (func async (param "when" u64)))))
+    (alias export $clock "wait-for" (func $wait))
+    (alias export $clock "wait-until" (func $until))
+    (alias export $clock "now" (func $now))
+    (core func $wait (canon lower (func $wait)))
+    (core func $until (canon lower (func $until)))
+    (core func $now (canon lower (func $now)))
+    (core func $return (canon task.return (result u32)))
+    (core module $m
+        (import "" "return" (func $return (param i32)))
+        (import "" "wait" (func $wait (param i64)))
+        (import "" "until" (func $until (param i64)))
+        (import "" "now" (func $now (result i64)))
+        (func (export "ping") (result i32) (local $mark i64)
+            (call $wait (i64.const 0))
+            (call $until (i64.const 0))
+            (local.set $mark (i64.add (call $now) (i64.const 20000000)))
+            (call $until (local.get $mark))
+            (i64.ge_u (call $now) (local.get $mark))
+            call $return i32.const 0)
+        (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "return" (func $return))
+        (export "wait" (func $wait))
+        (export "until" (func $until))
+        (export "now" (func $now))))))
+    (func (export "ping") async (result u32)
+        (canon lift (core func $i "ping") async (callback (core func $i "callback")))))"#,
+    );
+    let (host, reports) = open(&files);
+    assert_eq!(
+        wait(command(&host, &id)),
+        Ok(1),
+        "{:?}",
+        reports.recv_timeout(WAIT)
+    );
 }

@@ -4,12 +4,12 @@ use super::State;
 use futures_channel::oneshot;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use wasmtime::component::{
     ComponentType, FutureReader, Lift, Linker, Lower, Resource, ResourceType, Source,
     StreamConsumer, StreamReader, StreamResult,
 };
-use wasmtime::{Error, Result, StoreContextMut};
+use wasmtime::{Result, StoreContextMut};
 
 struct TerminalInput;
 struct TerminalOutput;
@@ -149,11 +149,27 @@ pub(super) fn link_wasi(linker: &mut Linker<State>) -> Result<()> {
         Ok((origin.elapsed().as_nanos() as u64,))
     })?;
     clock.func_wrap("get-resolution", |_, ()| Ok((1_u64,)))?;
-    for name in ["wait-until", "wait-for"] {
-        clock.func_wrap_concurrent(name, |_, (_,): (u64,)| {
-            Box::pin(async { Err::<(), _>(Error::msg("sleeping is unavailable")) })
-        })?;
-    }
+    clock.func_wrap_concurrent("wait-for", |cx, (delay,)| {
+        Box::pin(async move {
+            if delay != 0 {
+                let timers = cx.with(|mut ctx| ctx.data_mut().timers.clone());
+                timers
+                    .wait(Instant::now().checked_add(Duration::from_nanos(delay)))
+                    .await;
+            }
+            Ok(())
+        })
+    })?;
+    clock.func_wrap_concurrent("wait-until", move |cx, (mark,)| {
+        Box::pin(async move {
+            let deadline = origin.checked_add(Duration::from_nanos(mark));
+            if deadline.is_none_or(|time| time > Instant::now()) {
+                let timers = cx.with(|mut ctx| ctx.data_mut().timers.clone());
+                timers.wait(deadline).await;
+            }
+            Ok(())
+        })
+    })?;
     let mut system = linker.instance("wasi:clocks/system-clock@0.3.0")?;
     system.func_wrap("now", |_, ()| Ok((system_time(SystemTime::now()),)))?;
     system.func_wrap("get-resolution", |_, ()| Ok((1_u64,)))?;
