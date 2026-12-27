@@ -11,6 +11,7 @@ on:
       - .cargo/advisory-exceptions.toml
       - .cargo/audit.toml
       - .github/workflows/advisories.yml
+      - Cargo.lock
       - tools/check_advisories.py
       - tools/test_check_advisories.py
 
@@ -32,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
@@ -42,4 +44,12 @@ jobs:
       - name: Test the check
         # The tests rely on live data from crates.io and RustSec.
         if: ${{ !cancelled() && github.event_name != 'schedule' }}
-        run: python3 -I -B tools/test_check_advisories.py
+        run: |
+          # Keep these three paths in the pull_request trigger list above.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] &&
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/advisories.yml \
+              tools/check_advisories.py tools/test_check_advisories.py; then
+            echo "Skipping tests because the workflow, check and tests are unchanged."
+            exit 0
+          fi
+          python3 -I -B tools/test_check_advisories.py
