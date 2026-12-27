@@ -142,11 +142,16 @@ enum Kind {
         /// Used if no layer supplies a usable value.
         default: String,
     },
+    /// An on or off switch.
     Switch {
+        /// Used if no layer supplies a usable value.
         default: bool,
     },
+    /// One of the declared strings.
     Choice {
+        /// Used if no layer supplies a usable value.
         default: String,
+        /// Distinct ID parts, including the default.
         choices: BTreeSet<String>,
     },
 }

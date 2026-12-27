@@ -79,6 +79,7 @@ impl Manifest {
 /// A service or event and its declared permissions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Contract {
+    /// Short contract name with the compatible version, at most 128 bytes.
     pub name: ContractName,
     /// Capabilities needed to handle a call or publish an event.
     pub requires: BTreeSet<Capability>,
@@ -89,7 +90,9 @@ pub struct Contract {
 /// A command, its display label and its declared permissions.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Command {
+    /// One ID part of at most 64 bytes, unique among the module's commands.
     pub id: String,
+    /// One line of at most 60 characters with at least one letter or digit.
     pub label: String,
     /// Capabilities needed to run the command.
     pub requires: BTreeSet<Capability>,
@@ -107,7 +110,9 @@ pub struct SettingEntry {
 /// A view and the files it can open.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct View {
+    /// One ID part of at most 64 bytes, unique among the module's views.
     pub id: String,
+    /// One line of at most 60 characters with at least one letter or digit.
     pub label: String,
     /// A leading dot matches a file name ending. Other entries match
     /// the whole file name. Both comparisons ignore ASCII case.

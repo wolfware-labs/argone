@@ -6,15 +6,25 @@ use std::str::FromStr;
 /// A request for permission. A declaration alone grants nothing.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Capability {
+    /// Read files under the project root.
     ReadFiles,
+    /// Write project files outside `.git` and `.argone`.
     WriteFiles,
+    /// Write files in the project's `.git` directory.
     WriteGit,
+    /// Write files in the project's `.argone` directory.
     WriteArgone,
+    /// Watch project files for changes.
     WatchFiles,
+    /// Search the project.
     Search,
+    /// Read toolchain and dependency sources under roots the core selects.
     ReadSources,
+    /// Start programs without a shell.
     RunPrograms,
+    /// Open a shell in a pseudoterminal.
     Terminal,
+    /// Use the declaring module's private storage.
     Storage,
     /// A single lowercase ASCII DNS name.
     Network(String),
