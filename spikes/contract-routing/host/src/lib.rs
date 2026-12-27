@@ -19,7 +19,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct Caller(Vec<&'static str>);
-struct Document;
+#[derive(Clone, Copy)]
+struct Document(u64);
 
 struct State {
     id: &'static str,
@@ -43,6 +44,7 @@ enum Request {
     Scenario(String, mpsc::Sender<Result<String>>),
     Call(route::Call, oneshot::Sender<route::Transfer>),
     Stop(mpsc::Sender<()>),
+    Handles(mpsc::Sender<usize>),
 }
 
 struct Module {
@@ -82,6 +84,9 @@ impl Module {
         core.func_wrap("begin", |mut cx, ()| {
             let state = cx.data_mut();
             Ok((state.handles.push(Caller(vec![state.id]))?,))
+        })?;
+        core.func_wrap("test-document", |mut cx, ()| {
+            Ok((cx.data_mut().handles.push(Document(73))?,))
         })?;
         core.func_wrap(
             "[method]caller.copy",
@@ -133,6 +138,9 @@ impl Module {
                         };
                         let _ = reply.send(answer);
                     }
+                    Request::Handles(reply) => {
+                        let _ = reply.send(store.data().handles.len());
+                    }
                     Request::Stop(reply) => {
                         drop(receive);
                         drop(store);
@@ -157,6 +165,14 @@ impl Module {
             .unbounded_send(Request::Scenario(name.to_owned(), send))
             .map_err(|_| Error::msg("module stopped"))?;
         receive.recv_timeout(DEADLINE)?
+    }
+
+    fn handles(&self) -> Result<usize> {
+        let (send, receive) = mpsc::channel();
+        self.send
+            .unbounded_send(Request::Handles(send))
+            .map_err(|_| Error::msg("module stopped"))?;
+        Ok(receive.recv_timeout(DEADLINE)?)
     }
 
     fn stop(&self) -> Result<()> {
@@ -199,6 +215,10 @@ impl Core {
 
     pub fn calls(&self) -> usize {
         self.provider.calls.load(Ordering::Relaxed)
+    }
+
+    pub fn handle_counts(&self) -> Result<(usize, usize)> {
+        Ok((self.sender.handles()?, self.provider.handles()?))
     }
 
     pub fn documents(&self) -> Vec<u64> {

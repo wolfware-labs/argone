@@ -123,6 +123,96 @@ fn a_stream_ends_when_a_side_stops() {
     assert_eq!(writer_stops.scenario("ping").unwrap(), "alive");
 }
 
+#[test]
+fn finds_a_document_inside_an_argument() {
+    let guest = component("document", DOCUMENT.into());
+    let missing = Core::load(&guest, GUEST).unwrap();
+    assert_eq!(missing.scenario("attach").unwrap(), "no");
+    assert_eq!(missing.calls(), 0);
+    assert_eq!(missing.handle_counts().unwrap(), (0, 0));
+    let core = Core::load(&guest, &guest).unwrap();
+    assert_eq!(core.scenario("attach").unwrap(), "ok");
+    assert_eq!(core.calls(), 1);
+    assert_eq!(core.documents(), [73]);
+    assert_eq!(core.handle_counts().unwrap(), (0, 0));
+}
+
+const DOCUMENT: &str = r#"(component
+    (import "argone:routing/core@0.1.0" (instance $core
+        (export "caller" (type $c (sub resource)))
+        (export "document" (type $d (sub resource)))
+        (type $r (enum "unavailable" "different-type" "unsupported-type" "interrupted"))
+        (export "refusal" (type (eq $r)))
+        (export "begin" (func (result (own $c))))
+        (export "test-document" (func (result (own $d))))))
+    (alias export $core "caller" (type $caller))
+    (alias export $core "document" (type $document))
+    (alias export $core "refusal" (type $refusal))
+    (alias export $core "begin" (func $begin))
+    (alias export $core "test-document" (func $new))
+    (type $attach (func async (param "caller" (own $caller))
+        (param "items" (list (tuple string (borrow $document))))
+        (result (result u32 (error $refusal)))))
+    (import "argone:routing/notes@0.1.0" (instance $in
+        (export "attach" (func (type $attach)))))
+    (alias export $in "attach" (func $send))
+    (core module $mem (memory (export "memory") 1))
+    (core instance $memory (instantiate $mem))
+    (alias core export $memory "memory" (core memory $m))
+    (core func $begin (canon lower (func $begin)))
+    (core func $new (canon lower (func $new)))
+    (core func $drop-caller (canon resource.drop $caller))
+    (core func $drop-document (canon resource.drop $document))
+    (core func $send (canon lower (func $send) (memory $m)))
+    (core module $module
+        (import "" "memory" (memory 1))
+        (import "" "begin" (func $begin (result i32)))
+        (import "" "new" (func $new (result i32)))
+        (import "" "drop-caller" (func $drop-caller (param i32)))
+        (import "" "drop-document" (func $drop-document (param i32)))
+        (import "" "send" (func $send (param i32 i32 i32 i32)))
+        (data (i32.const 64) "okno")
+        (global $top (mut i32) (i32.const 128))
+        (func (export "alloc") (param i32 i32 i32 i32) (result i32)
+            global.get $top
+            (global.set $top (i32.add (global.get $top) (i32.const 64))))
+        (func (export "scenario") (param i32 i32) (result i32)
+            (local $doc i32)
+            (local.set $doc (call $new))
+            (i32.store (i32.const 0) (i32.const 64))
+            (i32.store (i32.const 4) (i32.const 2))
+            (i32.store (i32.const 8) (local.get $doc))
+            (call $send (call $begin) (i32.const 0) (i32.const 1) (i32.const 16))
+            (call $drop-document (local.get $doc))
+            (i32.store (i32.const 32) (select (i32.const 64) (i32.const 66)
+                (i32.and (i32.eqz (i32.load8_u (i32.const 16)))
+                    (i32.eq (i32.load (i32.const 20)) (i32.const 1)))))
+            (i32.store (i32.const 36) (i32.const 2))
+            i32.const 32)
+        (func (export "attach") (param i32 i32 i32) (result i32)
+            (call $drop-caller (local.get 0))
+            (call $drop-document (i32.load offset=8 (local.get 1)))
+            (i32.store (i32.const 20) (local.get 2))
+            i32.const 16))
+    (core instance $i (instantiate $module (with "" (instance
+        (export "memory" (memory $m))
+        (export "begin" (func $begin))
+        (export "new" (func $new))
+        (export "drop-caller" (func $drop-caller))
+        (export "drop-document" (func $drop-document))
+        (export "send" (func $send))))))
+    (alias core export $i "alloc" (core func $alloc))
+    (func (export "scenario") async (param "name" string) (result string)
+        (canon lift (core func $i "scenario") (memory $m) (realloc $alloc)))
+    (func $receive (type $attach)
+        (canon lift (core func $i "attach") (memory $m) (realloc $alloc)))
+    (instance $out
+        (export "caller" (type $caller))
+        (export "document" (type $document))
+        (export "refusal" (type $refusal))
+        (export "attach" (func $receive)))
+    (export "argone:routing/notes@0.1.0" (instance $out)))"#;
+
 fn component(name: &str, wat: String) -> String {
     let file = Path::new(GUEST).with_file_name(format!("{name}.wasm"));
     let (send, receive) = mpsc::channel();

@@ -1,12 +1,14 @@
 //! Link contract imports by interface and function name.
 
-use super::{CORE, Caller, Module, Request, State, stream};
+use super::{CORE, Caller, Document, Module, Request, State, stream};
 use futures_channel::oneshot;
 use futures_executor::block_on;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
-use wasmtime::component::{Component, Func, Instance, Linker, Val};
+use wasmtime::component::{
+    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, Val,
+};
 use wasmtime::{AsContextMut, Engine, Error, Result, Store, StoreContextMut};
 
 pub(super) type Exports = HashMap<(String, String), (Func, ComponentFunc)>;
@@ -126,7 +128,89 @@ fn compatible(import: &ComponentFunc, export: &ComponentFunc) -> bool {
 pub(super) struct Call {
     func: Func,
     caller: Caller,
-    arguments: Vec<Transfer>,
+    arguments: Vec<Argument>,
+}
+
+enum Argument {
+    Document(Document),
+    List(Vec<Argument>),
+    Tuple(Vec<Argument>),
+    Value(Transfer),
+}
+
+impl Argument {
+    fn take(mut store: StoreContextMut<'_, State>, value: Val) -> Result<Self> {
+        let mut children = |items: Vec<Val>| {
+            items
+                .into_iter()
+                .map(|item| Self::take(store.as_context_mut(), item))
+                .collect::<Result<_>>()
+        };
+        match value {
+            Val::Resource(handle) if !handle.owned() => {
+                let key = handle.try_into_resource::<Document>(&mut store)?;
+                Ok(Self::Document(*store.data().handles.get(&key)?))
+            }
+            Val::List(items) => Ok(Self::List(children(items)?)),
+            Val::Tuple(items) => Ok(Self::Tuple(children(items)?)),
+            other => Ok(Self::Value(Transfer::take(store, other)?)),
+        }
+    }
+
+    fn open(
+        self,
+        mut store: StoreContextMut<'_, State>,
+        loans: &mut Vec<Resource<Document>>,
+    ) -> Result<Val> {
+        let mut children = |items: Vec<Self>| {
+            items
+                .into_iter()
+                .map(|item| item.open(store.as_context_mut(), loans))
+                .collect::<Result<_>>()
+        };
+        match self {
+            Self::Document(document) => {
+                let key = store.data_mut().handles.push(document)?;
+                store
+                    .data()
+                    .stats
+                    .documents
+                    .lock()
+                    .unwrap()
+                    .push(document.0);
+                let borrow = Resource::<Document>::new_borrow(key.rep());
+                loans.push(key);
+                Ok(Val::Resource(borrow.try_into_resource_any(store)?))
+            }
+            Self::List(items) => Ok(Val::List(children(items)?)),
+            Self::Tuple(items) => Ok(Val::Tuple(children(items)?)),
+            Self::Value(value) => value.open(store),
+        }
+    }
+}
+
+async fn release(cx: &Accessor<State>, args: &[Val]) -> Result<()> {
+    let mut stack: Vec<_> = args.iter().collect();
+    while let Some(value) = stack.pop() {
+        match value {
+            Val::List(items) | Val::Tuple(items) | Val::FixedLengthList(items) => {
+                stack.extend(items)
+            }
+            Val::Record(fields) => stack.extend(fields.iter().map(|(_, value)| value)),
+            Val::Map(items) => stack.extend(items.iter().flat_map(|(key, value)| [key, value])),
+            Val::Variant(_, Some(value))
+            | Val::Option(Some(value))
+            | Val::Result(Ok(Some(value)) | Err(Some(value))) => stack.push(value),
+            Val::Resource(handle) if !handle.owned() => {
+                cx.with(|store| handle.drop_borrow(store))?
+            }
+            Val::Resource(handle) => handle.resource_drop_concurrent(cx).await?,
+            Val::Stream(reader) => cx.with(|store| reader.clone().close(store))?,
+            Val::Future(reader) => cx.with(|store| reader.clone().close(store))?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub(super) enum Transfer {
@@ -171,6 +255,15 @@ fn plain(ty: Type) -> bool {
 
 fn supported(ty: Type) -> bool {
     stream::supported(&ty) || plain(ty)
+}
+
+fn argument_supported(ty: Type) -> bool {
+    match ty {
+        Type::Borrow(resource) => resource == ResourceType::host::<Document>(),
+        Type::List(list) => argument_supported(list.ty()),
+        Type::Tuple(tuple) => tuple.types().all(argument_supported),
+        other => supported(other),
+    }
 }
 
 fn answer_supported(ty: Type) -> bool {
@@ -219,14 +312,17 @@ pub(super) fn link(
                         Ok(())
                     };
                     let Some((target, func, export)) = target else {
+                        release(cx, rest).await?;
                         return refuse("unavailable");
                     };
                     if !compatible(&ty, &export) {
+                        release(cx, rest).await?;
                         return refuse("different-type");
                     }
-                    if !ty.params().skip(1).all(|(_, ty)| supported(ty))
+                    if !ty.params().skip(1).all(|(_, ty)| argument_supported(ty))
                         || !ty.results().all(answer_supported)
                     {
+                        release(cx, rest).await?;
                         return refuse("unsupported-type");
                     }
                     caller.0.push("provider");
@@ -237,7 +333,7 @@ pub(super) fn link(
                         arguments: cx.with(|mut store| {
                             rest.iter()
                                 .cloned()
-                                .map(|arg| Transfer::take(store.as_context_mut(), arg))
+                                .map(|arg| Argument::take(store.as_context_mut(), arg))
                                 .collect::<Result<_>>()
                         })?,
                     };
@@ -264,11 +360,12 @@ impl Call {
             arguments,
         } = self;
         block_on(store.run_concurrent(async |cx| {
+            let mut loans = Vec::new();
             let args = cx.with(|mut store| -> Result<_> {
                 let key = store.data_mut().handles.push(caller)?;
                 let mut args = vec![Val::Resource(key.try_into_resource_any(&mut store)?)];
                 for argument in arguments {
-                    args.push(argument.open(store.as_context_mut())?);
+                    args.push(argument.open(store.as_context_mut(), &mut loans)?);
                 }
                 Ok(args)
             })?;
@@ -276,7 +373,12 @@ impl Call {
             let mut answer = Val::Bool(false);
             func.call_concurrent(cx, &args, std::slice::from_mut(&mut answer))
                 .await?;
-            cx.with(|mut store| Transfer::take(store.as_context_mut(), answer))
+            cx.with(|mut store| {
+                for loan in loans {
+                    store.data_mut().handles.delete(loan)?;
+                }
+                Transfer::take(store.as_context_mut(), answer)
+            })
         }))?
     }
 }
