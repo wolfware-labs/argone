@@ -14,6 +14,7 @@ use crate::component::{Malformed, custom_sections, write_length};
 use crate::module::{Identity, ModuleError, ModuleId, Owner, is_part};
 use crate::signature;
 use crate::signer::Signer;
+use crate::text::is_drawable;
 
 const SECTION_NAME: &[u8] = b"argone:manifest";
 
@@ -316,15 +317,7 @@ fn is_label(text: &str) -> bool {
 }
 
 fn is_line(text: &str, limit: usize) -> bool {
-    text.chars().count() <= limit
-        && text.chars().all(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
-                        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-                )
-        })
+    text.chars().count() <= limit && text.chars().all(is_drawable)
 }
 
 fn is_contract_name(text: &str) -> bool {
