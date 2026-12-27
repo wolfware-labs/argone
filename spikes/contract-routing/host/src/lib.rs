@@ -70,7 +70,8 @@ impl Module {
         id: &'static str,
         provider: route::Provider<'_>,
     ) -> Result<Self> {
-        route::check(engine, component)?;
+        let shapes = Arc::new(stream::Shapes::new(engine)?);
+        route::check(engine, component, &shapes)?;
         let mut linker = Linker::<State>::new(engine);
         let mut core = linker.instance(CORE)?;
         core.resource("caller", ResourceType::host::<Caller>(), |mut cx, rep| {
@@ -107,7 +108,7 @@ impl Module {
                 Ok((copy,))
             },
         )?;
-        route::link(&mut linker, engine, component, provider)?;
+        route::link(&mut linker, engine, component, provider, shapes)?;
         linker.define_unknown_imports_as_traps(component)?;
         let stats = Arc::new(Stats::default());
         let grants = Arc::new(Mutex::new(vec!["sender", "provider"]));

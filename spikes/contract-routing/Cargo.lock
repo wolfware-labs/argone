@@ -108,7 +108,10 @@ dependencies = [
  "contract-routing-abi",
  "futures-channel",
  "futures-executor",
+ "wasm-encoder 0.263.0",
  "wasmtime",
+ "wit-component 0.263.0",
+ "wit-parser 0.263.0",
 ]
 
 [[package]]

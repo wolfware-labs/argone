@@ -6,12 +6,12 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
-use wasmtime::component::types::Type;
+use wasmtime::component::types::{ComponentItem, Type};
 use wasmtime::component::{
-    ComponentType, Destination, FutureConsumer, FutureReader, Lift, Lower, Source, StreamAny,
-    StreamConsumer, StreamProducer, StreamReader, StreamResult, Val, VecBuffer,
+    Component, ComponentType, Destination, FutureConsumer, FutureReader, Lift, Linker, Lower,
+    Source, StreamAny, StreamConsumer, StreamProducer, StreamReader, StreamResult, Val, VecBuffer,
 };
-use wasmtime::{Result, StoreContextMut};
+use wasmtime::{Engine, Error, Result, StoreContextMut};
 
 #[derive(ComponentType, Lift, Lower)]
 #[component(record)]
@@ -36,40 +36,55 @@ enum Refusal {
 }
 
 type Completion = Result<(), Refusal>;
+type Pair<T, R> = (StreamReader<T>, FutureReader<Result<(), R>>);
 
-pub(super) fn item(ty: &Type) -> Option<Type> {
-    let Type::Tuple(tuple) = ty else {
-        return None;
-    };
-    let mut fields = tuple.types();
-    let (Some(Type::Stream(stream)), Some(Type::Future(done)), None) =
-        (fields.next(), fields.next(), fields.next())
-    else {
-        return None;
-    };
-    let Type::Result(result) = done.ty()? else {
-        return None;
-    };
-    if result.ok().is_some() || !super::route::is_refusal(&result.err()?) {
-        return None;
-    }
-    stream.ty()
+pub(super) struct Shapes {
+    pub(super) bytes: Type,
+    pieces: Type,
+    pub(super) refusal: Type,
 }
 
-pub(super) fn supported(ty: &Type) -> bool {
-    match item(ty) {
-        Some(Type::U8) => true,
-        Some(Type::Record(record)) => {
-            let mut fields = record.fields();
-            fields
-                .next()
-                .is_some_and(|f| f.name == "document" && f.ty == Type::U64)
-                && fields.next().is_some_and(|f| {
-                    f.name == "bytes" && matches!(f.ty, Type::List(list) if list.ty() == Type::U8)
-                })
-                && fields.next().is_none()
-        }
-        _ => false,
+impl Shapes {
+    pub(super) fn new(engine: &Engine) -> Result<Self> {
+        Self::load::<Piece, Refusal>(engine)
+    }
+
+    fn load<P: ComponentType + 'static, R: Lift + 'static>(engine: &Engine) -> Result<Self> {
+        const STREAMS: &str = "argone:routing/streams@0.1.0";
+        let reference = include_bytes!(concat!(env!("OUT_DIR"), "/reference.wasm"));
+        let component = Component::from_binary(engine, reference)?;
+        let mut linker = Linker::<()>::new(engine);
+        linker
+            .instance(STREAMS)?
+            .func_wrap("shapes", |_, _: (Pair<u8, R>, Pair<P, R>, R)| Ok(()))?;
+        linker.instantiate_pre(&component)?;
+
+        let ty = component.component_type();
+        let Some(ComponentItem::ComponentInstance(streams)) =
+            ty.get_import(engine, STREAMS).map(|item| item.ty)
+        else {
+            return Err(Error::msg("missing streams interface"));
+        };
+        let Some(ComponentItem::ComponentFunc(shapes)) =
+            streams.get_export(engine, "shapes").map(|item| item.ty)
+        else {
+            return Err(Error::msg("missing shapes function"));
+        };
+        let mut params = shapes.params().map(|(_, ty)| ty);
+        let (Some(bytes), Some(pieces), Some(refusal)) =
+            (params.next(), params.next(), params.next())
+        else {
+            return Err(Error::msg("missing shapes parameter"));
+        };
+        Ok(Self {
+            bytes,
+            pieces,
+            refusal,
+        })
+    }
+
+    pub(super) fn stream(&self, ty: &Type) -> bool {
+        ty == &self.bytes || ty == &self.pieces
     }
 }
 
@@ -341,5 +356,41 @@ impl<T: Send + Sync + 'static> StreamProducer<State> for Read<T> {
             Poll::Ready(Err(_)) => Poll::Ready(Ok(StreamResult::Dropped)),
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Core;
+
+    #[derive(Clone, Copy, ComponentType, Lift, Lower)]
+    #[component(enum)]
+    #[repr(u8)]
+    #[expect(dead_code, reason = "the test compares types without creating values")]
+    enum OtherRefusal {
+        #[component(name = "unavailable")]
+        Unavailable,
+        #[component(name = "different-type")]
+        DifferentType,
+        #[component(name = "unsupported-type")]
+        UnsupportedType,
+        #[component(name = "stopped")]
+        Stopped,
+    }
+
+    #[derive(ComponentType, Lift, Lower)]
+    #[component(record)]
+    struct OtherPiece {
+        document: u32,
+        bytes: Vec<u8>,
+    }
+
+    #[test]
+    fn refuses_rust_types_that_differ_from_the_contract() {
+        let engine = Core::engine().unwrap();
+        Shapes::load::<Piece, Refusal>(&engine).unwrap();
+        assert!(Shapes::load::<Piece, OtherRefusal>(&engine).is_err());
+        assert!(Shapes::load::<OtherPiece, Refusal>(&engine).is_err());
     }
 }

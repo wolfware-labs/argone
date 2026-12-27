@@ -22,3 +22,8 @@ abi = { package = "contract-routing-abi", path = "../abi" }
 wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "component-model-async"] }
 futures-executor = "=0.3.34"
 futures-channel = "=0.3.34"
+
+[build-dependencies]
+wasm-encoder = "=0.263.0"
+wit-component = "=0.263.0"
+wit-parser = "=0.263.0"

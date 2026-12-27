@@ -1,10 +1,12 @@
 //! Link contract imports by interface and function name.
 
+use super::stream::Shapes;
 use super::{CORE, Caller, Document, Module, Request, State, stream};
 use abi::Value;
 use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{
@@ -14,32 +16,22 @@ use wasmtime::{AsContextMut, Engine, Error, Result, Store, StoreContextMut};
 
 pub(super) type Exports = HashMap<(String, String), (Func, ComponentFunc)>;
 
-const REFUSALS: [&str; 4] = [
-    "unavailable",
-    "different-type",
-    "unsupported-type",
-    "interrupted",
-];
-
-pub(super) fn is_refusal(ty: &Type) -> bool {
-    matches!(ty, Type::Enum(e) if e.names().eq(REFUSALS))
-}
-
-fn refusal(ty: &ComponentFunc, reason: &str) -> Option<Val> {
+fn refusal(shapes: &Shapes, ty: &ComponentFunc, reason: &str) -> Option<Val> {
     let mut results = ty.results();
     let Type::Result(result) = results.next()? else {
         return None;
     };
-    if results.next().is_some() || !REFUSALS.contains(&reason) {
+    if results.next().is_some() {
         return None;
     }
+    let matches_refusal = |ty: &Type| ty == &shapes.refusal;
     let value = Val::Enum(reason.into());
     let error = match result.err()? {
-        ty if is_refusal(&ty) => value,
+        ty if matches_refusal(&ty) => value,
         Type::Variant(variant) => {
             let case = variant
                 .cases()
-                .find(|case| case.ty.as_ref().is_some_and(is_refusal))?;
+                .find(|case| case.ty.as_ref().is_some_and(matches_refusal))?;
             Val::Variant(case.name.into(), Some(Box::new(value)))
         }
         _ => return None,
@@ -47,7 +39,7 @@ fn refusal(ty: &ComponentFunc, reason: &str) -> Option<Val> {
     Some(Val::Result(Err(Some(Box::new(error)))))
 }
 
-pub(super) fn check(engine: &Engine, component: &Component) -> Result<()> {
+pub(super) fn check(engine: &Engine, component: &Component, shapes: &Shapes) -> Result<()> {
     let ty = component.component_type();
     let caller = ty.get_import(engine, CORE).and_then(|core| {
         let ComponentItem::ComponentInstance(core) = core.ty else {
@@ -77,7 +69,7 @@ pub(super) fn check(engine: &Engine, component: &Component) -> Result<()> {
             if !func.async_() {
                 return Err(Error::msg(format!("{interface}.{name} must be async")));
             }
-            if refusal(&func, "unavailable").is_none() {
+            if refusal(shapes, &func, "unavailable").is_none() {
                 return Err(Error::msg(format!(
                     "{interface}.{name} cannot carry a refusal"
                 )));
@@ -257,20 +249,19 @@ fn plain(ty: Type) -> bool {
     }
 }
 
-fn supported(ty: Type) -> bool {
-    stream::supported(&ty) || plain(ty)
-}
-
-fn argument_supported(ty: Type) -> bool {
+fn argument_supported(shapes: &Shapes, ty: Type) -> bool {
     match ty {
         Type::Borrow(resource) => resource == ResourceType::host::<Document>(),
-        Type::List(list) => argument_supported(list.ty()),
-        Type::Tuple(ref tuple) => stream::supported(&ty) || tuple.types().all(argument_supported),
+        Type::List(list) => argument_supported(shapes, list.ty()),
+        Type::Tuple(ref tuple) => {
+            shapes.stream(&ty) || tuple.types().all(|ty| argument_supported(shapes, ty))
+        }
         other => plain(other),
     }
 }
 
-fn answer_supported(ty: Type) -> bool {
+fn answer_supported(shapes: &Shapes, ty: Type) -> bool {
+    let supported = |ty| shapes.stream(&ty) || plain(ty);
     matches!(ty, Type::Result(result) if result.ok().is_none_or(supported) && result.err().is_none_or(plain))
 }
 
@@ -338,7 +329,12 @@ fn checked(value: Value, ty: Type) -> Option<Val> {
     }
 }
 
-fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Result<Option<Val>> {
+fn native_answer(
+    cx: &Accessor<State>,
+    shapes: &Shapes,
+    ty: &ComponentFunc,
+    answer: Value,
+) -> Result<Option<Val>> {
     let Some(Type::Result(result)) = ty.results().next() else {
         return Ok(None);
     };
@@ -346,7 +342,7 @@ fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Res
         return Ok(None);
     };
     let value = match (answer, expected) {
-        (Value::Stream(bytes), expected) if stream::item(&expected) == Some(Type::U8) => {
+        (Value::Stream(bytes), expected) if expected == shapes.bytes => {
             cx.with(|mut store| stream::native(store.as_context_mut(), bytes))?
         }
         (answer, expected) => {
@@ -361,6 +357,7 @@ fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Res
 
 fn check_call(
     cx: &Accessor<State>,
+    shapes: &Shapes,
     caller: &Caller,
     ty: &ComponentFunc,
     target: Option<Target>,
@@ -378,8 +375,11 @@ fn check_call(
     {
         return Err("different-type");
     }
-    if !ty.params().skip(1).all(|(_, ty)| argument_supported(ty))
-        || !ty.results().all(answer_supported)
+    if !ty
+        .params()
+        .skip(1)
+        .all(|(_, ty)| argument_supported(shapes, ty))
+        || !ty.results().all(|ty| answer_supported(shapes, ty))
     {
         return Err("unsupported-type");
     }
@@ -395,6 +395,7 @@ pub(super) fn link(
     engine: &Engine,
     component: &Component,
     provider: Provider<'_>,
+    shapes: Arc<Shapes>,
 ) -> Result<()> {
     for (interface, item) in component.component_type().imports(engine) {
         if interface == CORE || interface.starts_with("wasi:") {
@@ -409,8 +410,10 @@ pub(super) fn link(
                 continue;
             }
             let target = provider.resolve(interface, name);
+            let shapes = Arc::clone(&shapes);
             imports.func_new_concurrent(name, move |cx, ty, args, results| {
                 let target = target.clone();
+                let shapes = Arc::clone(&shapes);
                 Box::pin(async move {
                     let Some((Val::Resource(handle), rest)) = args.split_first() else {
                         return Err(Error::msg("expected caller"));
@@ -423,12 +426,12 @@ pub(super) fn link(
                         Ok(store.data_mut().handles.delete(key)?)
                     })?;
                     let mut refuse = |reason| {
-                        results[0] = refusal(&ty, reason)
+                        results[0] = refusal(&shapes, &ty, reason)
                             .ok_or_else(|| Error::msg("invalid refusal type"))?;
                         Ok(())
                     };
                     caller.0.push("provider");
-                    let target = match check_call(cx, &caller, &ty, target) {
+                    let target = match check_call(cx, &shapes, &caller, &ty, target) {
                         Ok(target) => target,
                         Err(reason) => {
                             release(cx, rest).await?;
@@ -454,7 +457,7 @@ pub(super) fn link(
                             let Some(answer) = provider.call(&caller, &name, &values) else {
                                 return refuse("different-type");
                             };
-                            let Some(answer) = native_answer(cx, &ty, answer)? else {
+                            let Some(answer) = native_answer(cx, &shapes, &ty, answer)? else {
                                 return refuse("different-type");
                             };
                             results[0] = answer;

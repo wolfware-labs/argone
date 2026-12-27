@@ -27,6 +27,21 @@ interface core {
     }
 }
 
+/// The only shapes in which a stream crosses. The host compares whole types with them.
+interface streams {
+    use core.{piece, refusal};
+    shapes: func(
+        bytes: tuple<stream<u8>, future<result<_, refusal>>>,
+        pieces: tuple<stream<piece>, future<result<_, refusal>>>,
+        refusal: refusal,
+    );
+}
+
+/// Only the host's build script uses this world.
+world reference {
+    import streams;
+}
+
 /// A contract the host does not know.
 interface notes {
     use core.{caller, document, piece, refusal};
