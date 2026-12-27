@@ -4,13 +4,17 @@ use std::collections::BTreeSet;
 
 use argone_policy::capability::Capability;
 use argone_policy::manifest::{
-    Command, CommandRef, Contract, Entry, ManifestError, embed, identify, parse, read,
+    Command, CommandRef, Contract, Entry, ManifestError, SettingEntry, embed, identify, parse, read,
 };
 use argone_policy::module::{ModuleError, ModuleId, Owner};
+use argone_policy::settings::{
+    Declarations, Effect, Layers, Policy, Setting, SettingError, Value, resolve,
+};
 use argone_policy::signature::{PublicKey, verify};
 use argone_policy::signer::{Signer, TrustedKeys};
 use argone_policy::version::Version;
 use sha2::{Digest, Sha256};
+use toml_edit::Table;
 
 #[path = "support/manifest.rs"]
 mod support;
@@ -523,6 +527,7 @@ fn capabilities_must_be_known_and_distinct() {
     assert!(empty.services.is_empty());
     assert!(empty.events.is_empty());
     assert!(empty.subscriptions.is_empty());
+    assert!(empty.settings.is_empty());
 }
 
 #[test]
@@ -583,7 +588,7 @@ fn limits_size_and_items() {
     assert_eq!(embed(COMPONENT, &text), Err(ManifestError::TooLarge));
 
     let mut items = format!("{HEAD}events=[");
-    for i in 0..239 {
+    for i in 0..238 {
         items.push_str(&format!(
             "{{name='argone:a/s{i}@1',requires=[],reveals=[]}},"
         ));
@@ -598,6 +603,8 @@ fn limits_size_and_items() {
     items.push_str(
         "commands=[{id='a',label='A',requires=[],reveals=[]}]\ntool-windows=[{id='a',label='A'}]\n",
     );
+    items
+        .push_str("settings=[{name='a',label='A',default='x',choices=['x','y'],effect='inert'}]\n");
     assert!(parse(items.as_bytes()).is_ok());
     let extra = items.replace("menu=['x.a']", "menu=['x.a','x.b']");
     assert_eq!(parse(extra.as_bytes()), Err(ManifestError::TooManyItems));
@@ -611,4 +618,243 @@ fn limits_size_and_items() {
         parse(deep.as_bytes()),
         Err(ManifestError::Malformed(_))
     ));
+}
+
+#[test]
+fn reads_each_kind_of_setting_with_optional_permissions() {
+    for enabled in [false, true] {
+        let optional = if enabled {
+            ",workbench=true,project=true,readable=true"
+        } else {
+            ""
+        };
+        let text = format!(
+            "{HEAD}settings=[\
+            {{name='number',label='Number',default=5,min=1,max=8,effect='inert'{optional}}},\
+            {{name='host',label='Host',default='example.org',effect='access'{optional}}},\
+            {{name='enabled',label='Enabled',default=true,effect='ordinary'{optional}}},\
+            {{name='tone',label='Tone',default='dry',choices=['dry','warm'],effect='inert'{optional}}}]"
+        );
+        let manifest = parse(text.as_bytes()).unwrap();
+        let policy = |effect| Policy {
+            effect,
+            workbench: enabled,
+            project: enabled,
+            readable: enabled,
+        };
+        let expected = [
+            (
+                "Number",
+                Setting::limit("number".into(), 5, 1..=8, policy(Effect::Inert)),
+            ),
+            (
+                "Host",
+                Setting::text("host".into(), "example.org".into(), policy(Effect::Access)),
+            ),
+            (
+                "Enabled",
+                Setting::switch("enabled".into(), true, policy(Effect::Ordinary)),
+            ),
+            (
+                "Tone",
+                Setting::choice(
+                    "tone".into(),
+                    "dry".into(),
+                    vec!["dry".into(), "warm".into()],
+                    policy(Effect::Inert),
+                ),
+            ),
+        ]
+        .map(|(label, setting)| SettingEntry {
+            label: label.into(),
+            setting: setting.unwrap(),
+        });
+        assert_eq!(manifest.settings, expected);
+        assert_eq!(manifest.settings[0].setting.name(), "number");
+    }
+}
+
+fn setting_error(fields: &str) -> ManifestError {
+    let text = format!("{HEAD}[[settings]]\n{fields}");
+    parse(text.as_bytes()).unwrap_err()
+}
+
+#[test]
+fn setting_tables_require_named_fields_and_a_supported_default() {
+    refuses_unnamed_tables("settings", "['a','A',true,'ordinary']");
+    for key in [
+        "extra=1",
+        "readable='yes'",
+        "workbench=[]",
+        "project=1",
+        "effect='access'",
+    ] {
+        let fields = format!("name='a'\nlabel='A'\neffect='ordinary'\ndefault=true\n{key}");
+        assert!(
+            matches!(setting_error(&fields), ManifestError::Malformed(_)),
+            "{key}"
+        );
+    }
+    for (fields, reason) in [
+        (
+            "name='a'\ndefault=true\neffect='ordinary'",
+            "missing field `label`",
+        ),
+        (
+            "name='a'\nlabel='A'\ndefault=true",
+            "missing field `effect`",
+        ),
+        (
+            "name='a'\nlabel='A'\neffect='inert'",
+            "missing field `default`",
+        ),
+    ] {
+        assert_eq!(
+            setting_error(fields),
+            ManifestError::Malformed(reason.into()),
+            "{fields}"
+        );
+    }
+    for default in ["-1", "0.5", "2026-01-01", "[]", "{}"] {
+        let fields = format!("name='a'\nlabel='A'\neffect='ordinary'\ndefault={default}");
+        assert_eq!(
+            setting_error(&fields),
+            ManifestError::Malformed("a nonnegative integer, a string or a boolean".into()),
+            "{default}"
+        );
+    }
+}
+
+#[test]
+fn refuses_invalid_settings_without_echoing_unchecked_text() {
+    let name = "a".repeat(60_000);
+    for fields in [
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=1\nmin=1",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=1\nmax=2",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=1",
+        "name='a'\nlabel='A'\neffect='access'\ndefault='x'\nmin=1\nmax=2",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=1\nmin=1\nmax=2\nchoices=['x']",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=true\nmin=1",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=true\nchoices=[]",
+        "name='a'\nlabel='A'\neffect='other'\ndefault=true",
+        "name='a'\nlabel=' '\neffect='inert'\ndefault=true",
+        "name='other.a'\nlabel='A'\neffect='inert'\ndefault=true",
+        "name='a'\nlabel='A'\neffect='inert'\ndefault=true\n\
+         [[settings]]\nname='a'\nlabel='B'\neffect='ordinary'\ndefault=false",
+        &format!("name='{name}'\nlabel='A'\neffect='inert'\ndefault='text'"),
+    ] {
+        assert_eq!(setting_error(fields), ManifestError::Invalid("settings"));
+    }
+}
+
+#[test]
+fn preserves_the_constructor_reason_with_a_checked_setting_name() {
+    for (fields, expected) in [
+        ("default='x'", SettingError::InertText("a".into())),
+        (
+            "default=1\nmin=3\nmax=2",
+            SettingError::EmptyRange("a".into()),
+        ),
+        (
+            "default=3\nmin=1\nmax=2",
+            SettingError::DefaultOutOfRange("a".into()),
+        ),
+        (
+            "default='x'\nchoices=[]",
+            SettingError::DefaultOutOfRange("a".into()),
+        ),
+        (
+            "default='x'\nchoices=['x','x']",
+            SettingError::RepeatedChoice("a".into()),
+        ),
+        (
+            "default='x'\nchoices=['x','2024']",
+            SettingError::InvalidChoice("a".into()),
+        ),
+    ] {
+        let error = setting_error(&format!("name='a'\nlabel='A'\neffect='inert'\n{fields}"));
+        assert_eq!(error.to_string(), expected.to_string());
+        assert_eq!(error, ManifestError::Setting(expected), "{fields}");
+    }
+}
+
+#[test]
+fn text_defaults_are_short_drawable_lines() {
+    let text = |value: &str| {
+        format!("{HEAD}[[settings]]\nname='a'\nlabel='A'\neffect='ordinary'\ndefault=\"{value}\"")
+    };
+    assert!(parse(text(&"é".repeat(200)).as_bytes()).is_ok());
+    for value in [&"é".repeat(201), "a\\nb", "a\\u202Eb"] {
+        assert_eq!(
+            parse(text(value).as_bytes()),
+            Err(ManifestError::Invalid("settings")),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn verified_plugin_text_needs_workbench_approval_and_never_uses_project_values() {
+    let text = format!(
+        "{HEAD}[[settings]]\nname='host'\nlabel='Host'\neffect='ordinary'\ndefault='default'\nworkbench=true\nproject=true"
+    );
+    let inert = text.replace("ordinary", "inert");
+    assert_eq!(
+        embed(COMPONENT, inert.as_bytes()),
+        Err(ManifestError::Setting(SettingError::InertText(
+            "host".into()
+        )))
+    );
+    let mut invalid = embed(COMPONENT, text.as_bytes()).unwrap();
+    let offset = invalid
+        .windows(10)
+        .position(|s| s == b"'ordinary'")
+        .unwrap();
+    invalid[offset..offset + 10].copy_from_slice(b"'inert'   ");
+    for file in [support::sign_component(&invalid), invalid] {
+        let signer = TrustedKeys::built_in().signer(&file).unwrap();
+        assert_eq!(
+            identify(&file, signer),
+            Err(ManifestError::Setting(SettingError::InertText(
+                "host".into()
+            )))
+        );
+    }
+    let empty = Table::new();
+    let table = |source: &str| {
+        source
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap()
+            .into_table()
+    };
+    let workbench = table("'dev.example.hello'.host='offered'");
+    let project = table("'dev.example.hello'.host='project'");
+    for file in [embed(COMPONENT, text.as_bytes()).unwrap(), signed(&text)] {
+        let signer = TrustedKeys::built_in().signer(&file).unwrap();
+        let (identity, manifest) = identify(&file, signer).unwrap();
+        let mut declarations = Declarations::default();
+        declarations
+            .add(
+                &identity,
+                manifest
+                    .settings
+                    .into_iter()
+                    .map(|entry| entry.setting)
+                    .collect(),
+            )
+            .unwrap();
+        for (approved, expected) in [(&empty, "default"), (&workbench, "offered")] {
+            let layers = Layers {
+                workbench: &workbench,
+                approved,
+                yours: &empty,
+                project: &project,
+                trusted: true,
+            };
+            assert_eq!(
+                resolve(&declarations, &layers)["dev.example.hello.host"],
+                Value::Text(expected.into())
+            );
+        }
+    }
 }

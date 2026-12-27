@@ -12,6 +12,7 @@ use crate::capability::Capability;
 use crate::component::{Malformed, custom_sections, write_length};
 use crate::contract::ContractName;
 use crate::module::{Identity, ModuleError, ModuleId, Owner};
+use crate::settings::{Setting, SettingError};
 use crate::signature;
 use crate::signer::Signer;
 use crate::version::Version;
@@ -49,6 +50,8 @@ pub struct Manifest {
     pub subscriptions: Vec<ContractName>,
     /// Commands this module provides.
     pub commands: Vec<Command>,
+    /// Settings to register under the verified module identity.
+    pub settings: Vec<SettingEntry>,
     /// Tool windows this module provides.
     pub tool_windows: Vec<Entry>,
     /// Menu commands in the order the module requests.
@@ -92,6 +95,13 @@ pub struct Command {
     pub reveals: BTreeSet<Capability>,
 }
 
+/// A setting and the label the core displays for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingEntry {
+    pub label: String,
+    pub setting: Setting,
+}
+
 /// A tool window and the label the core displays for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
@@ -129,6 +139,8 @@ pub enum ManifestError {
     Malformed(String),
     /// The named key has a value outside the manifest rules.
     Invalid(&'static str),
+    /// The setting name is valid but the declaration was refused.
+    Setting(SettingError),
     /// A service, event or subscription used a full version.
     FullVersion {
         key: &'static str,
@@ -149,6 +161,7 @@ impl fmt::Display for ManifestError {
             Self::ReservedId => ModuleError::ReservedId.fmt(f),
             Self::Malformed(reason) => write!(f, "malformed manifest: {reason}"),
             Self::Invalid(key) => write!(f, "invalid manifest value for {key}"),
+            Self::Setting(error) => error.fmt(f),
             Self::FullVersion { key, short } => {
                 write!(f, "use {short} in {key} instead of a full version")
             }

@@ -223,6 +223,11 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
 }
 
 impl Setting {
+    /// The single ID part appended to the declaring module's ID.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Declare a numeric limit. Only values from layers are clamped.
     ///
     /// # Errors

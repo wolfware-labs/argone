@@ -7,11 +7,17 @@ use std::marker::PhantomData;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 
-use super::{Command, CommandRef, Contract, Entry, MAX_BYTES, MAX_ITEMS, Manifest, ManifestError};
+use super::{
+    Command, CommandRef, Contract, Entry, MAX_BYTES, MAX_ITEMS, Manifest, ManifestError,
+    SettingEntry,
+};
 use crate::capability::Capability;
 use crate::contract::{ContractError, ContractName};
 use crate::module::is_part;
+use crate::settings::{Effect, Policy, Setting};
 use crate::text::is_drawable;
+
+const MAX_TEXT_CHARS: usize = 200;
 
 /// Require named fields. Derived structs also accept positional arrays.
 struct Named<T>(T);
@@ -61,6 +67,32 @@ struct WindowTable {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged, expecting = "a nonnegative integer, a string or a boolean")]
+enum SettingDefault {
+    Number(u64),
+    Text(String),
+    Switch(bool),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingTable {
+    name: String,
+    label: String,
+    default: SettingDefault,
+    min: Option<u64>,
+    max: Option<u64>,
+    choices: Option<Vec<String>>,
+    effect: String,
+    #[serde(default)]
+    workbench: bool,
+    #[serde(default)]
+    project: bool,
+    #[serde(default)]
+    readable: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Document {
     id: String,
@@ -79,6 +111,8 @@ struct Document {
     subscriptions: Vec<String>,
     #[serde(default)]
     commands: Vec<Named<CommandTable>>,
+    #[serde(default)]
+    settings: Vec<Named<SettingTable>>,
     #[serde(default)]
     tool_windows: Vec<Named<WindowTable>>,
     #[serde(default)]
@@ -106,6 +140,7 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         + doc.events.len()
         + doc.subscriptions.len()
         + doc.commands.len()
+        + doc.settings.len()
         + doc.tool_windows.len()
         + doc.menu.len()
         + doc.toolbar.len()
@@ -116,7 +151,7 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
     if !is_label(&doc.name) {
         return Err(ManifestError::Invalid("name"));
     }
-    if !is_line(&doc.description, 200) {
+    if !is_line(&doc.description, MAX_TEXT_CHARS) {
         return Err(ManifestError::Invalid("description"));
     }
     let capabilities = capabilities(doc.capabilities, "capabilities")?;
@@ -136,6 +171,7 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         events: contracts(doc.events, "events", &capabilities)?,
         subscriptions: subscriptions(doc.subscriptions)?,
         commands: commands(doc.commands, &capabilities)?,
+        settings: settings(doc.settings)?,
         capabilities,
         tool_windows: tool_windows(doc.tool_windows)?,
         menu: command_refs(doc.menu, "menu")?,
@@ -253,6 +289,51 @@ fn commands(
     }
     if !unique(items.iter().map(|item| item.id.as_str())) {
         return Err(ManifestError::Invalid("commands"));
+    }
+    Ok(items)
+}
+
+fn settings(tables: Vec<Named<SettingTable>>) -> Result<Vec<SettingEntry>, ManifestError> {
+    let mut items = Vec::with_capacity(tables.len());
+    for Named(table) in tables {
+        if !is_part(&table.name) || !is_label(&table.label) {
+            return Err(ManifestError::Invalid("settings"));
+        }
+        let effect = match table.effect.as_str() {
+            "inert" => Effect::Inert,
+            "ordinary" => Effect::Ordinary,
+            "access" => Effect::Access,
+            _ => return Err(ManifestError::Invalid("settings")),
+        };
+        let policy = Policy {
+            effect,
+            workbench: table.workbench,
+            project: table.project,
+            readable: table.readable,
+        };
+        let setting = match (table.default, table.min, table.max, table.choices) {
+            (SettingDefault::Number(n), Some(min), Some(max), None) => {
+                Setting::limit(table.name, n, min..=max, policy)
+            }
+            (SettingDefault::Switch(value), None, None, None) => {
+                Setting::switch(table.name, value, policy)
+            }
+            (SettingDefault::Text(text), None, None, Some(choices)) => {
+                Setting::choice(table.name, text, choices, policy)
+            }
+            (SettingDefault::Text(text), None, None, None) if is_line(&text, MAX_TEXT_CHARS) => {
+                Setting::text(table.name, text, policy)
+            }
+            _ => return Err(ManifestError::Invalid("settings")),
+        }
+        .map_err(ManifestError::Setting)?;
+        items.push(SettingEntry {
+            label: table.label,
+            setting,
+        });
+    }
+    if !unique(items.iter().map(|item| item.setting.name())) {
+        return Err(ManifestError::Invalid("settings"));
     }
     Ok(items)
 }

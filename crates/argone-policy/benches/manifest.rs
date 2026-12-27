@@ -199,10 +199,15 @@ fn main() -> io::Result<()> {
         services=[{{name='argone:text/changes@0.1',requires=['read-files'],reveals=[]}}]\n\
         events=[{{name='argone:text/changed@0.1',requires=[],reveals=['read-files']}}]\n\
         subscriptions=['argone:text/saved@0.1']\n\
+        settings=[\
+          {{name='max',label='Max',effect='inert',default=1,min=0,max=2,project=true}},\
+          {{name='host',label='Host',effect='access',default='example.org',workbench=true}},\
+          {{name='enabled',label='Enabled',effect='ordinary',default=true,readable=true}},\
+          {{name='tone',label='Tone',effect='ordinary',default='dry',choices=['warm','dry']}}]\n\
         tool-windows=[{{id='log',label='Log'}}]\n\
         toolbar=['{id}.cmd0']\n"
     );
-    let count = (MAX_ITEMS - 8) / 2;
+    let count = (MAX_ITEMS - 12) / 2;
     largest.push_str("menu=[");
     for index in 0..count {
         largest.push_str(&format!("'{id}.cmd{index}',"));
@@ -226,6 +231,7 @@ fn main() -> io::Result<()> {
             + manifest.events.len()
             + manifest.subscriptions.len()
             + manifest.commands.len()
+            + manifest.settings.len()
             + manifest.tool_windows.len()
             + manifest.menu.len()
             + manifest.toolbar.len(),
