@@ -766,6 +766,26 @@ fn refuses_a_nested_setting_default_on_a_small_stack() {
 }
 
 #[test]
+fn refuses_a_setting_default_of_many_tables_without_reading_them() {
+    let key = vec!["a"; 79].join(".");
+    let default = (0..14).fold("1".to_owned(), |value, _| format!("{{{key}={value}}}"));
+    let fields = format!("name='a'\nlabel='A'\neffect='ordinary'\ndefault={default}");
+    let error = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || setting_error(&fields))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        error,
+        ManifestError::Malformed(
+            "invalid type: map, expected a nonnegative integer, a string or a boolean for `default`"
+                .into()
+        )
+    );
+}
+
+#[test]
 fn refuses_invalid_settings_without_echoing_unchecked_text() {
     let name = "a".repeat(60_000);
     for fields in [
