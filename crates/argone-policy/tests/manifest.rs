@@ -2,13 +2,15 @@
 
 use argone_policy::manifest::{CommandRef, Entry, ManifestError, embed, identify, parse, read};
 use argone_policy::module::{ModuleError, ModuleId, Owner};
-use argone_policy::signature::{PublicKey, attach, signed_message, verify};
+use argone_policy::signature::{PublicKey, verify};
 use argone_policy::signer::{Signer, TrustedKeys};
 use argone_policy::version::Version;
-use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
 
-const COMPONENT: &[u8] = b"\0asm\x0d\0\x01\0";
+#[path = "support/manifest.rs"]
+mod support;
+use support::{COMPONENT, signed};
+
 const HEAD: &str = "\
 id = 'dev.example.hello'
 name = 'Hello'
@@ -137,18 +139,6 @@ fn refuses_a_damaged_file_or_unknown_format() {
             Err(ManifestError::Malformed(_))
         ));
     }
-}
-
-fn signed(text: &str) -> Vec<u8> {
-    let file = embed(COMPONENT, text.as_bytes()).unwrap();
-    let key = SigningKey::from_bytes(&[1; 32]);
-    let signature = key.sign(&signed_message(&file).unwrap());
-    attach(
-        &file,
-        PublicKey(key.verifying_key().to_bytes()),
-        &signature.to_bytes(),
-    )
-    .unwrap()
 }
 
 #[test]

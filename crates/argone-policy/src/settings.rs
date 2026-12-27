@@ -1,12 +1,12 @@
 //! Resolve declared settings without reading files or starting programs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 
 use toml_edit::{Item, Table};
 
-use crate::module::{ModuleId, is_part};
+use crate::module::{Identity, ModuleId, Owner, is_part};
 
 /// A checked setting name and declaration within one module.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -25,6 +25,8 @@ pub struct Policy {
     pub workbench: bool,
     /// Whether a project may set this key, subject to trust and effect.
     pub project: bool,
+    /// Whether other modules may read this key.
+    pub readable: bool,
 }
 
 /// Why a setting could not be constructed.
@@ -34,8 +36,12 @@ pub enum SettingError {
     InvalidName(String),
     /// The limit has no allowed values.
     EmptyRange(String),
-    /// The limit's default falls outside its inclusive bounds.
+    /// The default is outside the bounds or absent from the choices.
     DefaultOutOfRange(String),
+    /// A choice is not a single module ID part.
+    InvalidChoice(String),
+    /// A choice appears more than once.
+    RepeatedChoice(String),
     /// A text setting was declared inert.
     InertText(String),
 }
@@ -46,8 +52,10 @@ impl fmt::Display for SettingError {
             Self::InvalidName(name) => write!(f, "invalid setting name {name:?}"),
             Self::EmptyRange(name) => write!(f, "limit {name:?} has an empty range"),
             Self::DefaultOutOfRange(name) => {
-                write!(f, "default for limit {name:?} is out of range")
+                write!(f, "default for setting {name:?} is out of range")
             }
+            Self::InvalidChoice(name) => write!(f, "invalid choice for setting {name:?}"),
+            Self::RepeatedChoice(name) => write!(f, "repeated choice for setting {name:?}"),
             Self::InertText(name) => write!(f, "text setting {name:?} cannot be inert"),
         }
     }
@@ -58,7 +66,7 @@ impl std::error::Error for SettingError {}
 /// Settings declared so far, with one declaration per key.
 #[derive(Clone, Debug, Default)]
 pub struct Declarations {
-    settings: BTreeMap<String, (ModuleId, Setting)>,
+    settings: BTreeMap<String, (Identity, Setting)>,
 }
 
 /// Why a batch of setting declarations was refused.
@@ -80,21 +88,40 @@ impl std::error::Error for DeclarationError {}
 
 impl Declarations {
     /// Add one module's settings. Each key is the module ID, a dot and the name.
+    /// For plugins, raise free text to [`Effect::Access`] and other settings
+    /// to at least [`Effect::Ordinary`].
     ///
     /// # Errors
     /// Returns [`DeclarationError::RepeatedKey`] if a key was already declared
     /// or appears twice in this batch. All declarations stay unchanged on error.
-    pub fn add(&mut self, module: &ModuleId, batch: Vec<Setting>) -> Result<(), DeclarationError> {
+    pub fn add(&mut self, module: &Identity, batch: Vec<Setting>) -> Result<(), DeclarationError> {
         let mut pending = BTreeMap::new();
-        for setting in batch {
-            let key = format!("{module}.{}", setting.name);
+        for mut setting in batch {
+            let key = format!("{}.{}", module.id(), setting.name);
             if self.settings.contains_key(&key) || pending.contains_key(&key) {
                 return Err(DeclarationError::RepeatedKey(key));
+            }
+            if module.owner() != Owner::Argone {
+                let minimum = match setting.kind {
+                    Kind::Text { .. } => Effect::Access,
+                    Kind::Limit { .. } | Kind::Switch { .. } | Kind::Choice { .. } => {
+                        Effect::Ordinary
+                    }
+                };
+                setting.policy.effect = setting.policy.effect.max(minimum);
             }
             pending.insert(key, (module.clone(), setting));
         }
         self.settings.extend(pending);
         Ok(())
+    }
+
+    /// The declaring identity can read its own keys. Every other reader
+    /// needs a declaration that explicitly allows sharing.
+    pub fn can_read(&self, reader: &Identity, key: &str) -> bool {
+        self.settings
+            .get(key)
+            .is_some_and(|(module, setting)| module == reader || setting.policy.readable)
     }
 }
 
@@ -115,12 +142,19 @@ enum Kind {
         /// Used if no layer supplies a usable value.
         default: String,
     },
+    Switch {
+        default: bool,
+    },
+    Choice {
+        default: String,
+        choices: BTreeSet<String>,
+    },
 }
 
 /// Rules for accepting values from workbenches and projects.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Effect {
-    /// Starts nothing and reaches nothing outside the editor. Only a limit may be inert.
+    /// Starts nothing and reaches nothing outside the editor. Free text cannot be inert.
     Inert,
     /// Requires project trust.
     Ordinary,
@@ -134,8 +168,10 @@ pub enum Effect {
 pub enum Value {
     /// A limit in the units of the declared key.
     Limit(u64),
-    /// Text supplied by a layer or the default.
+    /// Free text or one of the declared choices.
     Text(String),
+    /// Whether a switch is on.
+    Switch(bool),
 }
 
 /// Current inputs for one window. Refresh the stores before resolving.
@@ -163,8 +199,10 @@ pub fn built_in() -> Declarations {
         effect: Effect::Inert,
         workbench: true,
         project: true,
+        readable: false,
     };
-    let editor = "editor".parse().expect("valid editor ID");
+    let editor = Identity::new("editor".parse().expect("valid editor ID"), Owner::Argone)
+        .expect("Argone owns the editor");
     let undo =
         Setting::limit("undo-limit-mib".into(), 16, 1..=256, policy).expect("valid undo limit");
     let mut declarations = Declarations::default();
@@ -180,7 +218,7 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
     declarations
         .settings
         .iter()
-        .map(|(key, (module, setting))| (key.clone(), setting.resolve(module, layers)))
+        .map(|(key, (module, setting))| (key.clone(), setting.resolve(module.id(), layers)))
         .collect()
 }
 
@@ -233,6 +271,57 @@ impl Setting {
         })
     }
 
+    /// Declare an on or off switch.
+    ///
+    /// # Errors
+    /// Returns [`SettingError::InvalidName`] unless the name is a single module ID part.
+    pub fn switch(name: String, default: bool, policy: Policy) -> Result<Self, SettingError> {
+        if !is_part(&name) {
+            return Err(SettingError::InvalidName(name));
+        }
+        Ok(Self {
+            name,
+            kind: Kind::Switch { default },
+            policy,
+        })
+    }
+
+    /// Declare a choice among distinct module ID parts.
+    ///
+    /// # Errors
+    /// Returns a [`SettingError`] for an invalid name or choice, a repeated
+    /// choice or a default that is missing from the list.
+    pub fn choice(
+        name: String,
+        default: String,
+        choices: Vec<String>,
+        policy: Policy,
+    ) -> Result<Self, SettingError> {
+        if !is_part(&name) {
+            return Err(SettingError::InvalidName(name));
+        }
+        let mut allowed = BTreeSet::new();
+        for choice in choices {
+            if !is_part(&choice) {
+                return Err(SettingError::InvalidChoice(name));
+            }
+            if !allowed.insert(choice) {
+                return Err(SettingError::RepeatedChoice(name));
+            }
+        }
+        if !allowed.contains(&default) {
+            return Err(SettingError::DefaultOutOfRange(name));
+        }
+        Ok(Self {
+            name,
+            kind: Kind::Choice {
+                default,
+                choices: allowed,
+            },
+            policy,
+        })
+    }
+
     fn resolve(&self, module: &ModuleId, layers: &Layers<'_>) -> Value {
         let permitted = match self.policy.effect {
             Effect::Inert => true,
@@ -259,7 +348,8 @@ impl Setting {
         }
         match &self.kind {
             Kind::Limit { default, .. } => Value::Limit(*default),
-            Kind::Text { default } => Value::Text(default.clone()),
+            Kind::Text { default } | Kind::Choice { default, .. } => Value::Text(default.clone()),
+            Kind::Switch { default } => Value::Switch(*default),
         }
     }
 
@@ -281,8 +371,20 @@ impl Setting {
                     u64::try_from(n).unwrap_or(min).max(min).min(max),
                 ))
             }
-            Kind::Text { .. } => {
+            Kind::Switch { .. } => {
+                let switch = item.as_bool()?;
+                if approval.is_some_and(|t| find(t).and_then(Item::as_bool) != Some(switch)) {
+                    return None;
+                }
+                Some(Value::Switch(switch))
+            }
+            Kind::Text { .. } | Kind::Choice { .. } => {
                 let text = item.as_str()?;
+                if let Kind::Choice { ref choices, .. } = self.kind
+                    && !choices.contains(text)
+                {
+                    return None;
+                }
                 if approval.is_some_and(|t| find(t).and_then(Item::as_str) != Some(text)) {
                     return None;
                 }

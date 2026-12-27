@@ -4,21 +4,26 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 
-use argone_policy::module::ModuleId;
+use argone_policy::manifest::{embed, identify};
+use argone_policy::module::{Identity, Owner};
 use argone_policy::settings::{
     DeclarationError, Declarations, Effect, Layers, Policy, Setting, SettingError, Value, built_in,
     resolve,
 };
+use argone_policy::signer::TrustedKeys;
 use argone_policy::store::{MAX_UNTRUSTED_BYTES, Store, read};
 use toml_edit::{Table, value};
 
 #[path = "support/private.rs"]
 mod private;
+#[path = "support/manifest.rs"]
+mod support;
+use support::{COMPONENT, signed};
 
 const UNDO: &str = "editor.undo-limit-mib";
 
-fn id(text: &str) -> ModuleId {
-    text.parse().unwrap()
+fn argone(text: &str) -> Identity {
+    Identity::new(text.parse().unwrap(), Owner::Argone).unwrap()
 }
 
 fn table(text: &str) -> Table {
@@ -130,6 +135,7 @@ fn policy(effect: Effect) -> Policy {
         effect,
         workbench: true,
         project: true,
+        readable: false,
     }
 }
 
@@ -143,7 +149,7 @@ fn limit_setting(effect: Effect) -> Setting {
 
 fn declarations(batch: Vec<Setting>) -> Declarations {
     let mut declarations = Declarations::default();
-    declarations.add(&id("editor"), batch).unwrap();
+    declarations.add(&argone("editor"), batch).unwrap();
     declarations
 }
 
@@ -203,6 +209,7 @@ fn refuses_inert_text() {
             effect: Effect::Inert,
             project,
             workbench,
+            readable: false,
         };
         let error = Setting::text("key".into(), "default".into(), policy).unwrap_err();
         assert_eq!(error, SettingError::InertText("key".into()));
@@ -226,7 +233,7 @@ fn refuses_a_repeated_key_across_batches_in_either_order() {
     ] {
         let mut declared = declarations(vec![text_setting(first)]);
         let error = declared
-            .add(&id("editor"), vec![text_setting(second)])
+            .add(&argone("editor"), vec![text_setting(second)])
             .unwrap_err();
         assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
         assert_eq!(
@@ -241,11 +248,11 @@ fn refuses_a_repeated_key_in_one_batch() {
     let mut declared = Declarations::default();
     let setting = text_setting(Effect::Ordinary);
     let error = declared
-        .add(&id("editor"), vec![setting.clone(), setting.clone()])
+        .add(&argone("editor"), vec![setting.clone(), setting.clone()])
         .unwrap_err();
     assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
     assert!(error.to_string().contains(r#""editor.key""#));
-    declared.add(&id("editor"), vec![setting]).unwrap();
+    declared.add(&argone("editor"), vec![setting]).unwrap();
 }
 
 #[test]
@@ -253,7 +260,7 @@ fn refuses_the_whole_batch_on_a_repeated_key() {
     let mut declared = declarations(vec![text_setting(Effect::Ordinary)]);
     let new = Setting::text("color".into(), "default".into(), policy(Effect::Ordinary)).unwrap();
     let error = declared
-        .add(&id("editor"), vec![new, text_setting(Effect::Ordinary)])
+        .add(&argone("editor"), vec![new, text_setting(Effect::Ordinary)])
         .unwrap_err();
     assert_eq!(error, DeclarationError::RepeatedKey("editor.key".into()));
 
@@ -275,7 +282,7 @@ fn each_module_has_one_table() {
     let mut declared = Declarations::default();
     for module in ["editor", "editor.key", "dev.editor"] {
         declared
-            .add(&id(module), vec![text_setting(Effect::Ordinary)])
+            .add(&argone(module), vec![text_setting(Effect::Ordinary)])
             .unwrap();
     }
     let empty = Table::new();
@@ -304,7 +311,7 @@ fn each_module_has_one_table() {
 fn approval_belongs_to_one_module() {
     let mut declared = declarations(vec![text_setting(Effect::Access)]);
     declared
-        .add(&id("dev.editor"), vec![text_setting(Effect::Access)])
+        .add(&argone("dev.editor"), vec![text_setting(Effect::Access)])
         .unwrap();
     let layers = Layers {
         workbench: &table("editor.key='one'\n'dev.editor'.key='one'"),
@@ -335,6 +342,13 @@ fn refuses_a_name_that_reaches_outside_the_module() {
             Setting::text(name.into(), "default".into(), policy(Effect::Ordinary)),
             Setting::limit(name.into(), 0, 1..=10, policy(Effect::Inert)),
             Setting::text(name.into(), "default".into(), policy(Effect::Inert)),
+            Setting::switch(name.into(), false, policy(Effect::Ordinary)),
+            Setting::choice(
+                name.into(),
+                "dry".into(),
+                vec!["dry".into()],
+                policy(Effect::Ordinary),
+            ),
         ] {
             let error = setting.unwrap_err();
             assert_eq!(error, SettingError::InvalidName(name.into()));
@@ -516,7 +530,7 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
     assert!(first.refresh()?);
     let mut settings = built_in();
     settings
-        .add(&id("editor"), vec![text_setting(Effect::Ordinary)])
+        .add(&argone("editor"), vec![text_setting(Effect::Ordinary)])
         .unwrap();
     for store in [first, second] {
         let empty = Table::new();
@@ -537,6 +551,191 @@ fn resolves_changes_of_two_windows() -> io::Result<()> {
 #[test]
 fn built_in_settings_belong_to_the_editor() {
     let undo = Setting::limit("undo-limit-mib".into(), 16, 1..=256, policy(Effect::Inert)).unwrap();
-    let error = built_in().add(&id("editor"), vec![undo]).unwrap_err();
+    let error = built_in().add(&argone("editor"), vec![undo]).unwrap_err();
     assert_eq!(error, DeclarationError::RepeatedKey(UNDO.into()));
+}
+
+fn plugin_identities() -> [Identity; 2] {
+    let text = "id='dev.example.hello'\nname='Hello'\nversion='1.0.0'\ninterface='0.1.0'\n";
+    let files = [embed(COMPONENT, text.as_bytes()).unwrap(), signed(text)];
+    let identities = files.map(|file| {
+        let signer = TrustedKeys::built_in().signer(&file).unwrap();
+        identify(&file, signer).unwrap().0
+    });
+    assert!(matches!(identities[0].owner(), Owner::Content(_)));
+    assert!(matches!(identities[1].owner(), Owner::Publisher(_)));
+    identities
+}
+
+fn controls(effect: Effect) -> Vec<Setting> {
+    let policy = policy(effect);
+    vec![
+        Setting::switch("enabled".into(), false, policy).unwrap(),
+        Setting::choice(
+            "tone".into(),
+            "warm".into(),
+            vec!["warm".into(), "dry".into(), "cool".into()],
+            policy,
+        )
+        .unwrap(),
+    ]
+}
+
+#[test]
+fn plugins_cannot_declare_inert_values_or_free_text_without_approval() {
+    let workbench =
+        table("['dev.example.hello']\nkey=4\nenabled=true\ntone='dry'\nhost='workbench'\nport=20");
+    let project =
+        table("['dev.example.hello']\nkey=5\nenabled=false\ntone='cool'\nhost='project'\nport=30");
+    for plugin in plugin_identities() {
+        let mut batch = controls(Effect::Inert);
+        batch.push(limit_setting(Effect::Inert));
+        batch.push(
+            Setting::text("host".into(), "default".into(), policy(Effect::Ordinary)).unwrap(),
+        );
+        batch.push(Setting::limit("port".into(), 10, 1..=100, policy(Effect::Access)).unwrap());
+        let mut declared = Declarations::default();
+        declared.add(&plugin, batch).unwrap();
+        let mut layers = Layers {
+            workbench: &workbench,
+            approved: &Table::new(),
+            yours: &Table::new(),
+            project: &project,
+            trusted: false,
+        };
+        let untrusted = resolve(&declared, &layers);
+        assert_eq!(untrusted["dev.example.hello.key"], Value::Limit(4));
+        assert_eq!(untrusted["dev.example.hello.enabled"], Value::Switch(true));
+        assert_eq!(
+            untrusted["dev.example.hello.tone"],
+            Value::Text("dry".into())
+        );
+
+        layers.trusted = true;
+        let trusted = resolve(&declared, &layers);
+        assert_eq!(trusted["dev.example.hello.key"], Value::Limit(5));
+        assert_eq!(trusted["dev.example.hello.enabled"], Value::Switch(false));
+        assert_eq!(
+            trusted["dev.example.hello.tone"],
+            Value::Text("cool".into())
+        );
+        assert_eq!(
+            trusted["dev.example.hello.host"],
+            Value::Text("default".into())
+        );
+        assert_eq!(trusted["dev.example.hello.port"], Value::Limit(10));
+
+        layers.approved = &workbench;
+        let approved = resolve(&declared, &layers);
+        assert_eq!(
+            approved["dev.example.hello.host"],
+            Value::Text("workbench".into())
+        );
+        assert_eq!(approved["dev.example.hello.port"], Value::Limit(20));
+    }
+    assert_eq!(undo("", "", "editor.undo-limit-mib = 32"), Value::Limit(32));
+}
+
+#[test]
+fn only_the_declaring_identity_reads_a_key_unless_shared() {
+    let [owner, other] = plugin_identities();
+    let prefix = Identity::new("dev.example".parse().unwrap(), owner.owner()).unwrap();
+    let shared = Policy {
+        readable: true,
+        ..policy(Effect::Ordinary)
+    };
+    let mut declared = Declarations::default();
+    declared
+        .add(
+            &owner,
+            vec![
+                limit_setting(Effect::Ordinary),
+                Setting::switch("shared".into(), false, shared).unwrap(),
+            ],
+        )
+        .unwrap();
+    declared
+        .add(&prefix, vec![limit_setting(Effect::Ordinary)])
+        .unwrap();
+    assert!(declared.can_read(&owner, "dev.example.hello.key"));
+    assert!(!declared.can_read(&other, "dev.example.hello.key"));
+    assert!(!declared.can_read(&prefix, "dev.example.hello.key"));
+    assert!(!declared.can_read(&owner, "dev.example.key"));
+    assert!(declared.can_read(&prefix, "dev.example.hello.shared"));
+    assert!(!declared.can_read(&owner, "dev.example.hello.unknown"));
+}
+
+#[test]
+fn switches_and_choices_skip_unusable_values_at_each_layer() {
+    let declared = declarations(controls(Effect::Inert));
+    let alternate = "editor.enabled=true\neditor.tone='dry'";
+    let wrong_type = "editor.enabled='true'\neditor.tone=2";
+    let outside = "editor.enabled=1\neditor.tone='blue'";
+    for (workbench, yours, project, enabled, tone) in [
+        ("", "", "", false, "warm"),
+        (alternate, "", "", true, "dry"),
+        ("", alternate, "", true, "dry"),
+        ("", "", alternate, true, "dry"),
+        (alternate, wrong_type, outside, true, "dry"),
+        (alternate, outside, wrong_type, true, "dry"),
+    ] {
+        let layers = Layers {
+            workbench: &table(workbench),
+            approved: &Table::new(),
+            yours: &table(yours),
+            project: &table(project),
+            trusted: false,
+        };
+        let result = resolve(&declared, &layers);
+        assert_eq!(result["editor.enabled"], Value::Switch(enabled));
+        assert_eq!(result["editor.tone"], Value::Text(tone.into()));
+    }
+}
+
+#[test]
+fn access_switches_and_choices_need_exact_approval() {
+    let declared = declarations(controls(Effect::Access));
+    let offered = "editor.enabled=true\neditor.tone='dry'";
+    for (approved, enabled, tone) in [
+        ("", false, "warm"),
+        ("editor.enabled=false\neditor.tone='cool'", false, "warm"),
+        (offered, true, "dry"),
+    ] {
+        let layers = Layers {
+            workbench: &table(offered),
+            approved: &table(approved),
+            yours: &Table::new(),
+            project: &Table::new(),
+            trusted: false,
+        };
+        let result = resolve(&declared, &layers);
+        assert_eq!(result["editor.enabled"], Value::Switch(enabled));
+        assert_eq!(result["editor.tone"], Value::Text(tone.into()));
+    }
+}
+
+#[test]
+fn choices_are_distinct_id_parts_and_include_the_default() {
+    let choice = |values: &[&str]| {
+        Setting::choice(
+            "tone".into(),
+            "dry".into(),
+            values.iter().map(|value| (*value).to_owned()).collect(),
+            policy(Effect::Ordinary),
+        )
+        .unwrap_err()
+    };
+    for values in [&[][..], &["warm"]] {
+        let error = choice(values);
+        assert_eq!(error, SettingError::DefaultOutOfRange("tone".into()));
+        assert!(error.to_string().contains("setting"));
+    }
+    let error = choice(&["dry", "warm", "warm"]);
+    assert_eq!(error, SettingError::RepeatedChoice("tone".into()));
+    assert!(error.to_string().contains("\"tone\""));
+    for invalid in ["", "2024", "too.dry", &"a".repeat(65)] {
+        let error = choice(&["dry", invalid]);
+        assert_eq!(error, SettingError::InvalidChoice("tone".into()));
+        assert!(error.to_string().contains("\"tone\""));
+    }
 }
