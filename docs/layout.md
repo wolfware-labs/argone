@@ -9,15 +9,20 @@ cargo build --locked --workspace
 cargo build --locked -p argone-minimal --target wasm32-wasip3
 ```
 
-The first command builds all eight crates for the host, including the desktop
+The first command builds all nine crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module as a WASI 0.3 component.
 Look for `wasm32-wasip3/debug/argone_minimal.wasm` under Cargo's target directory.
+
+The [WASM host tests](../crates/argone-core/src/host/tests/wasi.rs) build
+the Rust guests for `wasm32-wasip3` in release mode. Run them with
+`cargo test --locked -p argone-core --lib tests::wasi`.
 
 | Path | Package | Role |
 |---|---|---|
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
+| `crates/argone-core/guests` | `argone-guests` | Rust programs for the host tests and benchmarks |
 | `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), [module file checks](manifest.md#loading-order), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
 | `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
