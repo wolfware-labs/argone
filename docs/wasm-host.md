@@ -22,16 +22,56 @@ pick up added or replaced files.
 a view, running a command, calling a service or delivering a subscribed
 event starts the module on first use. The thread rereads the file and
 checks its digest. A [saved entry](#compiled-code) lets the thread
-skip only the compilation step. The linker supplies all imports.
+skip only the compilation step. The linker supplies all imports,
+including the [system interfaces](#system-interfaces).
 A changed file or missing import fails the load. Calls that arrive
 during loading share the same queue. If loading fails, they all get
 `Unavailable`.
 
-A stopped or failed module provides no services. Only a user action
+A module that has ended provides no services. Only a user action
 can start it again. Background calls and events skip it. Turning a
 module off stops it and prevents all starts. Turning it back on makes
 it available for first use again. Each load has a new `LoadId`, so a
 late report from the previous run cannot stop the replacement.
+
+## System interfaces
+
+Build modules for [WASI 0.3](layout.md). The host supplies these
+interfaces at version 0.3.0. It accepts other patch versions of 0.3.
+A module that needs a WASI 0.2 function or requests direct access to
+files, sockets or processes through WASI fails to load. The report
+names the missing import.
+
+| Package | Interfaces |
+|---|---|
+| `wasi:cli` | `environment`, `exit`, `types`, `stdin`, `stdout`, `stderr`, `terminal-input`, `terminal-output`, `terminal-stdin`, `terminal-stdout`, `terminal-stderr` |
+| `wasi:clocks` | `types`, `monotonic-clock`, `system-clock` |
+| `wasi:random` | `random`, `insecure`, `insecure-seed` |
+
+The environment and argument lists are empty. There is no current
+directory or terminal. Standard input ends immediately.
+
+Standard output and standard error share one [log](../crates/argone-core/src/host/log.rs)
+per module. The log keeps the newest bytes in arrival order, even
+after a crash or restart. A full log drops old bytes so the module
+can keep writing.
+
+`Host::output(&id)` returns `None` for an unknown module. Otherwise
+it returns the text and a count of discarded bytes. Reading preserves
+line feeds, replaces invalid UTF-8 with U+FFFD and turns other
+[undrawable characters](../crates/argone-policy/src/text.rs) into
+spaces. A replacement can take more space than the original bytes,
+so the [limit](#store-limits-and-exit-reports) applies before conversion.
+
+Use the system clock for dates and the monotonic clock for elapsed
+time. A module can wait for a duration or a mark on its monotonic
+clock. The module thread parks between polls. The host can still
+stop it, and the wait uses no [computing time](#computing-time).
+
+Both random interfaces and the hash map seed use the system source.
+A request for random bytes returns at most 64 KiB. Ask again for the
+remainder if you need more. If the source fails, the module ends
+with a [failure report](#store-limits-and-exit-reports).
 
 ## Compiled code
 
@@ -80,7 +120,7 @@ It skips entries larger than that limit.
 receiver gets. The chain lists each module identity once, in the
 order it first received the request.
 
-| Source | Account | Chain | Can restart a stopped or failed module |
+| Source | Account | Chain | Can restart a module that has ended |
 |---|---|---|---|
 | `User` | Core | Receiver alone | Yes |
 | `Core` | Core | Receiver alone | No |
@@ -208,7 +248,7 @@ the host skipped. This works because the subscriber reads the current
 state. If the caller table is full when an event arrives, the host sets
 the flag. The next delivery that runs carries it. If the host skips
 the last event and nothing else is queued, the subscriber learns about
-it only when another event arrives. A stopped or failed module gets no
+it only when another event arrives. A module that has ended gets no
 flag for the time it was down.
 
 `call` runs once per delivery on the subscriber's thread. A panic in
@@ -283,8 +323,14 @@ be measured against a real module.
 | Tables | 64 |
 | Instances | 256 |
 | Component handles, including the startup thread | 4,096 |
+| Table entries for streams, futures, tasks and threads in Wasmtime | 16,384 |
 | Caller chains | 1,024 |
+| Standard output and standard error together | 64 KiB per module |
 | Data copied on a host call | 64 MiB |
+
+Each stream or future takes three entries in Wasmtime's table. Some entries
+need no handle in the module, so the table has its own limit and reaching it
+ends the module.
 
 The 256 MiB limit applies to each module. There is no total for all of them, so 100 modules can reach 25 GiB.
 The totals for requests, answers and events limit only what the core holds for modules.
@@ -311,6 +357,10 @@ the report.
   standard error and leaves the report as `Stopped`. If a call itself
   drops the last host handle before it fails, the report is `Stopped`.
 - `Overran` means the module reached its computing limit.
+- `Exited(code)` means the module called WASI `exit` or `exit-with-code`.
+  The first reports 0 for success or 1 for failure. The second reports
+  the supplied code from 0 to 255. Even code 0 ends the module.
+  Other modules keep running.
 - `Failed` reports a load error, trap or host panic. A failed call
   records the error before waking its caller, so stopping the module
   in response leaves the report as `Failed`.

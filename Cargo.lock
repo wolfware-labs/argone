@@ -59,6 +59,7 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "futures-util",
+ "getrandom",
  "sha2 0.11.3",
  "wasmtime",
  "wat",
@@ -72,6 +73,10 @@ dependencies = [
  "proptest",
  "ropey",
 ]
+
+[[package]]
+name = "argone-guests"
+version = "0.1.0"
 
 [[package]]
 name = "argone-minimal"

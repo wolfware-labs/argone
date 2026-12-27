@@ -38,7 +38,7 @@ class PackagingTests(unittest.TestCase):
         if trusted is not None:
             env["ARGONE_TEST_PUBLIC_KEY"] = trusted.read_text()
         if rustflags is not None:
-            env["CARGO_TARGET_WASM32_WASIP2_RUSTFLAGS"] = rustflags
+            env["CARGO_TARGET_WASM32_WASIP3_RUSTFLAGS"] = rustflags
         result = subprocess.run(
             [sys.executable, "-I", "-B", TOOL, *args],
             cwd=cwd, env=env, capture_output=True, text=True,

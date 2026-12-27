@@ -4,6 +4,7 @@ members = [
     "crates/argone",
     "crates/argone-abi",
     "crates/argone-core",
+    "crates/argone-core/guests",
     "crates/argone-os",
     "crates/argone-policy",
     "native/editor",
@@ -36,6 +37,7 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast
 futures-channel = "0.3.34"
 futures-executor = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+getrandom = "0.4.4"
 nix = { version = "0.32.0", default-features = false, features = ["user"] }
 notify = "9.0.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }

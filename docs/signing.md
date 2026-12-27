@@ -51,7 +51,7 @@ root in Bash on Linux with Python 3.11 or newer. Both commands require a
 new output directory. They publish it only when every module succeeds.
 
 Start with this block, then choose one signer below. `prepare` builds
-each module separately in release mode for `wasm32-wasip2`. It embeds
+each module separately in release mode for `wasm32-wasip3`. It embeds
 the manifest before preparing the signing message. It writes
 `<package>.wasm` and `<package>.message` for each one.
 

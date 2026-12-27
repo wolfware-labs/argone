@@ -1,7 +1,7 @@
 //! Check a workbench's module files, runs and reports.
 
 use super::support::{
-    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, within,
+    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, open, ping_call, wait, within,
     without_caller,
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
@@ -18,10 +18,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-
-fn open(files: &Files) -> (Host, Reports) {
-    files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
-}
 
 #[test]
 fn a_command_runs_in_its_module() {

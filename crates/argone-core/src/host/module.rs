@@ -4,10 +4,11 @@ use super::end::{End, Guarded};
 use super::engine::Watch;
 use super::request::{Caller, Request, Requests};
 use super::table::Origin;
+use super::wasi::link_wasi;
 use super::{Ended, Limits, Permit, RequestError, State, TimedEngine};
 use argone_policy::chain::Chain;
 use futures_channel::mpsc;
-use futures_executor::{block_on, block_on_stream};
+use futures_executor::block_on_stream;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use std::future::poll_fn;
@@ -186,8 +187,10 @@ pub(crate) fn start(
             let engine = watch.engine.wasmtime();
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));
+            link_wasi(linker)?;
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine, origin));
+            let timers = store.data().timers.clone();
             store.task_group_hook(requests.clone());
             let deadline = watch.clone();
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
@@ -199,7 +202,7 @@ pub(crate) fn start(
                     .await?
             };
             let mut run = pin!(run);
-            block_on(poll_fn(|cx| {
+            timers.block_on(poll_fn(|cx| {
                 end.register(cx.waker());
                 if end.is_set() {
                     return Poll::Ready(Ok(()));

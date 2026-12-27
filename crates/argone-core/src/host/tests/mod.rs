@@ -12,3 +12,4 @@ pub(super) mod loop_wait;
 mod module;
 pub(super) mod support;
 mod table;
+mod wasi;

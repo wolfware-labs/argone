@@ -1,4 +1,4 @@
-# These mutants leave results unchanged, even when they leak memory.
+# Exclude only mutants the tests of their own package cannot catch.
 # See docs/mutation-testing.md.
 exclude_re = [
     # Without acl_free, each access list we read or create leaks.
@@ -11,4 +11,8 @@ exclude_re = [
     'argone-os/src/folder/windows\.rs:\d+:\d+: replace \+ with \* in user_sid$',
     # The two flags share no bit, so | and ^ give the same value.
     'argone-os/src/folder/windows\.rs:\d+:\d+: replace \| with \^ in access$',
+    # The host tests run these guests. Their own package has no tests.
+    'argone-core/guests/src/bin/.*: replace main with \(\)$',
+    # When the mark equals the current instant, the wait ends immediately either way.
+    'argone-core/src/host/wasi\.rs:\d+:\d+: replace > with >= in link_wasi$',
 ]

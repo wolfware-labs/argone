@@ -6,12 +6,16 @@
 pub struct Limits {
     /// Maximum size of one module file.
     pub file: u64,
+    /// Newest bytes of standard output and standard error to keep per module.
+    pub log: usize,
     /// Combined budget for linear memories and tables.
     pub memory: usize,
     /// Maximum observed ticks of continuous computation. One tick is 100 ms.
     pub ticks: u64,
     /// Maximum number of component handles in the store.
     pub handles: usize,
+    /// Maximum entries for streams, futures, tasks and threads in Wasmtime's table.
+    pub async_entries: usize,
     /// Maximum caller chains held by one module.
     pub callers: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
@@ -43,9 +47,11 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             file: 64 << 20,
+            log: 64 << 10,
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            async_entries: 16_384,
             callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,
