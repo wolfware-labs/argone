@@ -193,6 +193,16 @@ fn main() -> io::Result<()> {
     refused(&dir, &id, &signed)?;
     fs::remove_dir_all(dir)?;
 
+    largest_manifest(&id)?;
+
+    let sections = [COMPONENT, &b"\0\x01\0".repeat(1_048_576)].concat();
+    let file = manifest::embed(&sections, SMALL.as_bytes()).unwrap();
+    let read = || manifest::read(black_box(&file)).expect("many sections");
+    assert_eq!(read(), expected);
+    bench::measure("manifest.read.sections", 10, read)
+}
+
+fn largest_manifest(id: &ModuleId) -> io::Result<()> {
     let mut largest = format!(
         "{SMALL}\
         capabilities=['read-files','network:example.org','storage']\n\
@@ -205,9 +215,11 @@ fn main() -> io::Result<()> {
           {{name='enabled',label='Enabled',effect='ordinary',default=true,readable=true}},\
           {{name='tone',label='Tone',effect='ordinary',default='dry',choices=['warm','dry']}}]\n\
         tool-windows=[{{id='log',label='Log'}}]\n\
+        views=[{{id='table',label='Table',file-types=['.csv','.tsv']}},\
+               {{id='build',label='Build',file-types=['makefile']}}]\n\
         toolbar=['{id}.cmd0']\n"
     );
-    let count = (MAX_ITEMS - 12) / 2;
+    let count = (MAX_ITEMS - 14) / 2;
     largest.push_str("menu=[");
     for index in 0..count {
         largest.push_str(&format!("'{id}.cmd{index}',"));
@@ -215,7 +227,10 @@ fn main() -> io::Result<()> {
     largest.push_str("]\n");
     let label = "a".repeat(60);
     for index in 0..count {
-        largest.push_str(&format!("[[commands]]\nid='cmd{index}'\nlabel='{label}'\nrequires=['network:example.org']\nreveals=[]\n"));
+        largest.push_str(&format!(
+            "[[commands]]\nid='cmd{index}'\nlabel='{label}'\n\
+             requires=['network:example.org']\nreveals=[]\n"
+        ));
     }
     let mut text = largest.into_bytes();
     assert!(text.len() <= MAX_BYTES);
@@ -232,16 +247,11 @@ fn main() -> io::Result<()> {
             + manifest.subscriptions.len()
             + manifest.commands.len()
             + manifest.settings.len()
+            + manifest.views.len()
             + manifest.tool_windows.len()
             + manifest.menu.len()
             + manifest.toolbar.len(),
         MAX_ITEMS
     );
-    bench::measure("manifest.read.largest", 100, read)?;
-
-    let sections = [COMPONENT, &b"\0\x01\0".repeat(1_048_576)].concat();
-    let file = manifest::embed(&sections, SMALL.as_bytes()).unwrap();
-    let read = || manifest::read(black_box(&file)).expect("many sections");
-    assert_eq!(read(), expected);
-    bench::measure("manifest.read.sections", 10, read)
+    bench::measure("manifest.read.largest", 100, read)
 }

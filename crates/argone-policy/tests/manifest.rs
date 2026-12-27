@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 
 use argone_policy::capability::Capability;
 use argone_policy::manifest::{
-    Command, CommandRef, Contract, Entry, ManifestError, SettingEntry, embed, identify, parse, read,
+    Command, CommandRef, Contract, Entry, ManifestError, SettingEntry, View, embed, identify,
+    parse, read,
 };
 use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::settings::{
@@ -528,6 +529,7 @@ fn capabilities_must_be_known_and_distinct() {
     assert!(empty.events.is_empty());
     assert!(empty.subscriptions.is_empty());
     assert!(empty.settings.is_empty());
+    assert!(empty.views.is_empty());
 }
 
 #[test]
@@ -588,13 +590,14 @@ fn limits_size_and_items() {
     assert_eq!(embed(COMPONENT, &text), Err(ManifestError::TooLarge));
 
     let mut items = format!("{HEAD}events=[");
-    for i in 0..238 {
+    for i in 0..237 {
         items.push_str(&format!(
             "{{name='argone:a/s{i}@1',requires=[],reveals=[]}},"
         ));
     }
     items.push_str("]\n");
-    let capabilities = "'read-files','write-files','write-git','write-argone','watch-files','search','read-sources','run-programs','terminal','network:a'";
+    let capabilities = "'read-files','write-files','write-git','write-argone','watch-files',\
+                        'search','read-sources','run-programs','terminal','network:a'";
     items.push_str(&format!("capabilities=[{capabilities},'storage']\n"));
     items.push_str(&format!(
         "services=[{{name='argone:a/b@1',requires=[{capabilities}],reveals=[{capabilities}]}}]\n"
@@ -605,6 +608,7 @@ fn limits_size_and_items() {
     );
     items
         .push_str("settings=[{name='a',label='A',default='x',choices=['x','y'],effect='inert'}]\n");
+    items.push_str("views=[{id='a',label='A',file-types=['.csv','makefile']}]\n");
     assert!(parse(items.as_bytes()).is_ok());
     let extra = items.replace("menu=['x.a']", "menu=['x.a','x.b']");
     assert_eq!(parse(extra.as_bytes()), Err(ManifestError::TooManyItems));
@@ -856,5 +860,96 @@ fn verified_plugin_text_needs_workbench_approval_and_never_uses_project_values()
                 Value::Text(expected.into())
             );
         }
+    }
+}
+
+#[test]
+fn views_and_tool_windows_have_separate_ids() {
+    let long = "a".repeat(64);
+    let text = format!(
+        "{HEAD}tool-windows=[{{id='table',label='Tools'}}]\n\
+        [[views]]\nid='table'\nlabel='Table'\n\
+        file-types=['.csv','.tar.gz','makefile','c++','_a-1','1','{long}']\n\
+        [[views]]\nid='other'\nlabel='Other'\nfile-types=['.csv']"
+    );
+    let manifest = parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        manifest.views,
+        [
+            View {
+                id: "table".into(),
+                label: "Table".into(),
+                file_types: vec![
+                    ".csv".into(),
+                    ".tar.gz".into(),
+                    "makefile".into(),
+                    "c++".into(),
+                    "_a-1".into(),
+                    "1".into(),
+                    long
+                ]
+            },
+            View {
+                id: "other".into(),
+                label: "Other".into(),
+                file_types: vec![".csv".into()]
+            },
+        ]
+    );
+}
+
+#[test]
+fn view_tables_require_a_label_an_id_and_file_types() {
+    refuses_unnamed_tables("views", "['a','A',['.csv']]");
+    for fields in [
+        "id='a',file-types=['.csv']",
+        "label='A',file-types=['.csv']",
+        "id='a',label='A'",
+        "id='a',label='A',file_types=['.csv']",
+        "id='a',label='A',file-types=['.csv'],extra=1",
+    ] {
+        let text = format!("{HEAD}views=[{{{fields}}}]");
+        assert!(
+            matches!(parse(text.as_bytes()), Err(ManifestError::Malformed(_))),
+            "{fields}"
+        );
+    }
+}
+
+#[test]
+fn views_refuse_invalid_ids_labels_and_file_types() {
+    let view = "{id='a',label='A',file-types=['.csv']}";
+    let check = |items: &str| parse(format!("{HEAD}views=[{items}]").as_bytes());
+    for item in [
+        view.replace("'a'", "'a.b'"),
+        view.replace("'A'", "' '"),
+        view.replace("'.csv'", ""),
+        view.replace("'.csv'", "'.csv','.csv'"),
+        format!("{view},{view}"),
+    ] {
+        assert_eq!(check(&item), Err(ManifestError::Invalid("views")), "{item}");
+    }
+    for value in [
+        "",
+        ".",
+        "..",
+        "_.-+",
+        "file.",
+        ".CSV",
+        "Makefile",
+        "a/b",
+        "a\\b",
+        "*.csv",
+        "x y",
+        "a:b",
+        "é",
+        &"a".repeat(65),
+    ] {
+        let item = view.replace(".csv", value);
+        assert_eq!(
+            check(&item),
+            Err(ManifestError::Invalid("views")),
+            "{value}"
+        );
     }
 }

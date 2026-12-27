@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::{
     Command, CommandRef, Contract, Entry, MAX_BYTES, MAX_ITEMS, Manifest, ManifestError,
-    SettingEntry,
+    SettingEntry, View,
 };
 use crate::capability::Capability;
 use crate::contract::{ContractError, ContractName};
@@ -67,6 +67,14 @@ struct WindowTable {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ViewTable {
+    id: String,
+    label: String,
+    file_types: Vec<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(untagged, expecting = "a nonnegative integer, a string or a boolean")]
 enum SettingDefault {
     Number(u64),
@@ -114,6 +122,8 @@ struct Document {
     #[serde(default)]
     settings: Vec<Named<SettingTable>>,
     #[serde(default)]
+    views: Vec<Named<ViewTable>>,
+    #[serde(default)]
     tool_windows: Vec<Named<WindowTable>>,
     #[serde(default)]
     menu: Vec<String>,
@@ -141,6 +151,7 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         + doc.subscriptions.len()
         + doc.commands.len()
         + doc.settings.len()
+        + doc.views.len()
         + doc.tool_windows.len()
         + doc.menu.len()
         + doc.toolbar.len()
@@ -172,6 +183,7 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         subscriptions: subscriptions(doc.subscriptions)?,
         commands: commands(doc.commands, &capabilities)?,
         settings: settings(doc.settings)?,
+        views: views(doc.views)?,
         capabilities,
         tool_windows: tool_windows(doc.tool_windows)?,
         menu: command_refs(doc.menu, "menu")?,
@@ -190,6 +202,10 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
         }
     }
     Ok(manifest)
+}
+
+fn is_labeled_part(id: &str, label: &str) -> bool {
+    is_part(id) && is_label(label)
 }
 
 fn is_label(text: &str) -> bool {
@@ -277,7 +293,7 @@ fn commands(
 ) -> Result<Vec<Command>, ManifestError> {
     let mut items = Vec::with_capacity(tables.len());
     for Named(table) in tables {
-        if !is_part(&table.id) || !is_label(&table.label) {
+        if !is_labeled_part(&table.id, &table.label) {
             return Err(ManifestError::Invalid("commands"));
         }
         items.push(Command {
@@ -296,7 +312,7 @@ fn commands(
 fn settings(tables: Vec<Named<SettingTable>>) -> Result<Vec<SettingEntry>, ManifestError> {
     let mut items = Vec::with_capacity(tables.len());
     for Named(table) in tables {
-        if !is_part(&table.name) || !is_label(&table.label) {
+        if !is_labeled_part(&table.name, &table.label) {
             return Err(ManifestError::Invalid("settings"));
         }
         let effect = match table.effect.as_str() {
@@ -338,10 +354,46 @@ fn settings(tables: Vec<Named<SettingTable>>) -> Result<Vec<SettingEntry>, Manif
     Ok(items)
 }
 
+fn is_file_type(text: &str) -> bool {
+    text.len() <= 64
+        && !text.ends_with('.')
+        && text.bytes().any(|byte| byte.is_ascii_alphanumeric())
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' | b'+'))
+}
+
+fn views(tables: Vec<Named<ViewTable>>) -> Result<Vec<View>, ManifestError> {
+    let mut items = Vec::with_capacity(tables.len());
+    for Named(ViewTable {
+        id,
+        label,
+        file_types,
+    }) in tables
+    {
+        if !is_labeled_part(&id, &label)
+            || file_types.is_empty()
+            || !file_types.iter().all(|name| is_file_type(name))
+            || !unique(file_types.iter().map(String::as_str))
+        {
+            return Err(ManifestError::Invalid("views"));
+        }
+        items.push(View {
+            id,
+            label,
+            file_types,
+        });
+    }
+    if !unique(items.iter().map(|item| item.id.as_str())) {
+        return Err(ManifestError::Invalid("views"));
+    }
+    Ok(items)
+}
+
 fn tool_windows(tables: Vec<Named<WindowTable>>) -> Result<Vec<Entry>, ManifestError> {
     let mut items = Vec::with_capacity(tables.len());
     for Named(WindowTable { id, label }) in tables {
-        if !is_part(&id) || !is_label(&label) {
+        if !is_labeled_part(&id, &label) {
             return Err(ManifestError::Invalid("tool-windows"));
         }
         items.push(Entry { id, label });

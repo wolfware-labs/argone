@@ -52,6 +52,8 @@ pub struct Manifest {
     pub commands: Vec<Command>,
     /// Settings to register under the verified module identity.
     pub settings: Vec<SettingEntry>,
+    /// Views this module provides for opening files.
+    pub views: Vec<View>,
     /// Tool windows this module provides.
     pub tool_windows: Vec<Entry>,
     /// Menu commands in the order the module requests.
@@ -100,6 +102,16 @@ pub struct Command {
 pub struct SettingEntry {
     pub label: String,
     pub setting: Setting,
+}
+
+/// A view and the files it can open.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct View {
+    pub id: String,
+    pub label: String,
+    /// A leading dot matches a file name ending. Other entries match
+    /// the whole file name. Both comparisons ignore ASCII case.
+    pub file_types: Vec<String>,
 }
 
 /// A tool window and the label the core displays for it.
