@@ -51,6 +51,18 @@ names the missing import.
 The environment and argument lists are empty. There is no current
 directory or terminal. Standard input ends immediately.
 
+Standard output and standard error share one [log](../crates/argone-core/src/host/log.rs)
+per module. The log keeps the newest bytes in arrival order, even
+after a crash or restart. A full log drops old bytes so the module
+can keep writing.
+
+`Host::output(&id)` returns `None` for an unknown module. Otherwise
+it returns the text and a count of discarded bytes. Reading preserves
+line feeds, replaces invalid UTF-8 with U+FFFD and turns other
+[undrawable characters](../crates/argone-policy/src/text.rs) into
+spaces. A replacement can take more space than the original bytes,
+so the [limit](#store-limits-and-exit-reports) applies before conversion.
+
 Use the system clock for dates and the monotonic clock for elapsed
 time. A module can wait for a duration or a mark on its monotonic
 clock. The module thread parks between polls. The host can still
@@ -306,6 +318,7 @@ be measured against a real module.
 | Instances | 256 |
 | Component handles, including the startup thread | 4,096 |
 | Caller chains | 1,024 |
+| Standard output and standard error together | 64 KiB per module |
 | Data copied on a host call | 64 MiB |
 
 The 256 MiB limit applies to each module. There is no total for all of them, so 100 modules can reach 25 GiB.
