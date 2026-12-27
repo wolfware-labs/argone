@@ -18,14 +18,13 @@ The [script](../tools/check_advisories.py) checks the root
 It skips the locks under `spikes/`. It can miss advisories published
 only in a crate's own repository.
 
-GitHub schedules **Advisories** for 05:17 UTC each day on `main`.
-The [Advisory tests workflow](../.github/workflows/advisories-tests.yml)
-has no schedule. You can run either workflow manually from the Actions tab.
+GitHub schedules the check for 05:17 UTC each day on `main`. The daily
+run skips the tests. A manual run starts both the check and its tests.
 
-Both workflows run when a pull request changes the check script, its
-tests or the **Advisories** workflow. A change to the advisory settings
-or the root `Cargo.lock` triggers only **Advisories**. Editing the test
-workflow itself runs just the tests.
+Pull requests run the check when they change the root `Cargo.lock`,
+the advisory settings, the **Advisories** workflow, the check script
+or its tests. The tests run only if the workflow, script or tests
+change, or if Git cannot compare the merge with its first parent.
 
 ## Read a failure
 
@@ -35,11 +34,11 @@ workflow itself runs just the tests.
    check on the new lock.
 2. If the check could not read the lock, exceptions or advisory database,
    fix the file or connection and rerun it. An empty lock also fails.
-3. If **Advisory tests** fails, open **Test the check** in that workflow.
-   The tests rely on live data from crates.io and RustSec. One looks
-   for a known yanked release. If it fails, check whether the crates.io
-   index was reachable and whether that release's status changed.
-   In **Advisories**, unmaintained and yanked crates only produce warnings.
+3. If **Test the check** fails, open that step. The tests rely on live
+   data from crates.io and RustSec. One looks for a known yanked release.
+   If it fails, check whether the crates.io index was reachable and
+   whether that release's status changed. In **Check the locked crates**,
+   unmaintained and yanked crates only produce warnings.
 
 ## Make a temporary exception
 
