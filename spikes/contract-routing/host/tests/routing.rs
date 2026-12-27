@@ -243,7 +243,12 @@ fn a_sender_that_stops_cuts_its_stream() {
 
 #[test]
 fn refuses_a_stream_without_a_final_result() {
-    for scenario in ["bare-answer", "bare-argument", "other-result"] {
+    for scenario in [
+        "bare-answer",
+        "bare-argument",
+        "other-result",
+        "string-error",
+    ] {
         refused(GUEST, scenario, "unsupported-type");
     }
 }
