@@ -136,19 +136,27 @@ fn a_full_version_in_a_manifest_names_the_short_form() {
 }
 
 #[test]
-fn limits_the_whole_name_to_128_bytes() {
-    let short = format!("argone:a/{}@1", "b".repeat(117));
-    let full = format!("argone:a/{}@1.0.1", "b".repeat(113));
-    assert_eq!(short.len(), 128);
-    assert_eq!(full.len(), 128);
-    assert!(short.parse::<ContractName>().is_ok());
-    assert!(ContractName::from_interface(&full).is_ok());
-    assert_eq!(
-        format!("{short}0").parse::<ContractName>(),
-        Err(ContractError::Invalid)
-    );
-    assert_eq!(
-        ContractName::from_interface(&format!("{full}1")),
-        Err(ContractError::Invalid)
-    );
+fn limits_the_short_name_to_128_bytes() {
+    for (length, version, full_version) in [(117, "1", "1.0.0"), (115, "0.1", "0.1.3")] {
+        let name = |n, v| format!("argone:a/{}@{v}", "b".repeat(n));
+        let short = name(length, version);
+        let full = name(length, full_version);
+        assert_eq!(short.len(), 128);
+        let expected = short.parse::<ContractName>().unwrap();
+        assert_eq!(ContractName::from_interface(&full).unwrap(), expected);
+        assert_eq!(
+            full.parse::<ContractName>(),
+            Err(ContractError::FullVersion(expected))
+        );
+
+        let short = name(length + 1, version);
+        let full = name(length + 1, full_version);
+        assert_eq!(short.len(), 129);
+        assert_eq!(short.parse::<ContractName>(), Err(ContractError::Invalid));
+        assert_eq!(
+            ContractName::from_interface(&full),
+            Err(ContractError::Invalid)
+        );
+        assert_eq!(full.parse::<ContractName>(), Err(ContractError::Invalid));
+    }
 }

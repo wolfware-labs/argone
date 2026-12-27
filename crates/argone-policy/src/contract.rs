@@ -5,6 +5,9 @@ use std::str::FromStr;
 
 use crate::version::Version;
 
+/// Maximum length of the short contract name in bytes.
+const MAX_SHORT_BYTES: usize = 128;
+
 /// An Argone package and interface with their compatible version.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ContractName(String);
@@ -40,7 +43,8 @@ impl ContractName {
     ///
     /// # Errors
     /// Returns [`ContractError::Invalid`] for an invalid name, a version
-    /// other than major.minor.patch or a release below 0.1.0.
+    /// other than major.minor.patch, a release below 0.1.0 or a short
+    /// name longer than 128 bytes.
     pub fn from_interface(text: &str) -> Result<Self, ContractError> {
         let (name, version) = parts(text)?;
         Self::compatible(name, version)
@@ -48,11 +52,15 @@ impl ContractName {
 
     fn compatible(name: &str, version: &str) -> Result<Self, ContractError> {
         let Version { major, minor, .. } = version.parse().map_err(|_| ContractError::Invalid)?;
-        match (major, minor) {
-            (0, 0) => Err(ContractError::Invalid),
-            (0, _) => Ok(Self(format!("{name}@0.{minor}"))),
-            _ => Ok(Self(format!("{name}@{major}"))),
+        let short = match (major, minor) {
+            (0, 0) => return Err(ContractError::Invalid),
+            (0, _) => format!("{name}@0.{minor}"),
+            _ => format!("{name}@{major}"),
+        };
+        if short.len() > MAX_SHORT_BYTES {
+            return Err(ContractError::Invalid);
         }
+        Ok(Self(short))
     }
 }
 
@@ -69,6 +77,9 @@ impl FromStr for ContractName {
         let (name, version) = parts(text)?;
         let number = version.strip_prefix("0.").unwrap_or(version);
         if matches!(number.as_bytes().first(), Some(b'1'..=b'9')) && number.parse::<u64>().is_ok() {
+            if text.len() > MAX_SHORT_BYTES {
+                return Err(ContractError::Invalid);
+            }
             return Ok(Self(text.to_owned()));
         }
         Err(ContractError::FullVersion(Self::compatible(name, version)?))
@@ -76,9 +87,6 @@ impl FromStr for ContractName {
 }
 
 fn parts(text: &str) -> Result<(&str, &str), ContractError> {
-    if text.len() > 128 {
-        return Err(ContractError::Invalid);
-    }
     let (name, version) = text.split_once('@').ok_or(ContractError::Invalid)?;
     let (package, interface) = name
         .strip_prefix("argone:")
