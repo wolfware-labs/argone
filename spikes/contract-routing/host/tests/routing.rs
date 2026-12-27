@@ -59,6 +59,11 @@ fn refuses_a_different_type() {
 }
 
 #[test]
+fn refuses_a_different_parameter_type() {
+    refused(OTHER, "pieces", "different-type");
+}
+
+#[test]
 fn refuses_a_missing_export() {
     refused(OTHER, "read", "unavailable");
 }
@@ -131,6 +136,18 @@ fn a_native_provider_streams_bytes() {
     let sender = Core::native(GUEST).unwrap();
     assert_eq!(sender.scenario("read").unwrap(), "131089 bytes, complete");
     assert_eq!(sender.calls(), 1);
+}
+
+#[test]
+fn a_native_answer_with_swapped_names_is_refused() {
+    let sender = Core::native(GUEST).unwrap();
+    let answer = sender.scenario("swapped").unwrap();
+    assert!(
+        answer.contains("Refused") && answer.contains("different-type"),
+        "{answer}"
+    );
+    assert_eq!(sender.calls(), 1);
+    assert_eq!(sender.scenario("ping").unwrap(), "alive");
 }
 
 #[test]
@@ -364,10 +381,17 @@ fn broken(name: &str, signature: &str, reason: &str) {
                 (type $error (enum "unavailable" "different-type" "unsupported-type" "interrupted"))
                 (export "refusal" (type $refusal (eq $error)))
                 (type $answer (result (error $refusal)))
+                (type $other (variant (case "other" u32)))
+                (export "other-error" (type $other-error (eq $other)))
+                (type $other-answer (result (error $other-error)))
                 (export "{name}" (func {signature})))))"#
         ),
     );
-    let Err(error) = Core::load(&file, &file) else {
+    load_error(&file, name, reason);
+}
+
+fn load_error(file: &str, name: &str, reason: &str) {
+    let Err(error) = Core::load(file, file) else {
         panic!("accepted {name}");
     };
     let message = format!("{error:#}");
@@ -389,6 +413,11 @@ fn refuses_contracts_without_a_leading_caller() {
         r#"async (param "prefix" string) (param "caller" $own) (result $answer)"#,
         "caller first",
     );
+    broken(
+        "borrowed-caller",
+        r#"async (param "caller" (borrow $resource)) (result $answer)"#,
+        "caller first",
+    );
 }
 
 #[test]
@@ -407,4 +436,24 @@ fn refuses_an_answer_without_a_refusal() {
         r#"async (param "caller" $own) (result u32)"#,
         "cannot carry a refusal",
     );
+    broken(
+        "no-refusal-case",
+        r#"async (param "caller" $own) (result $other-answer)"#,
+        "cannot carry a refusal",
+    );
+}
+
+#[test]
+fn refuses_a_bad_contract_on_the_export_side() {
+    let file = component(
+        "bad-export",
+        r#"(component
+            (core module $module (func (export "run") (result i32) i32.const 0))
+            (core instance $i (instantiate $module))
+            (func $run (result u32) (canon lift (core func $i "run")))
+            (instance $out (export "bad-export" (func $run)))
+            (export "argone:routing/broken@0.1.0" (instance $out)))"#
+            .into(),
+    );
+    load_error(&file, "bad-export", "caller first");
 }

@@ -42,7 +42,7 @@ interface notes {
     }
     find: async func(caller: caller, prefix: string) -> result<list<string>, find-error>;
     write: async func(caller: caller, data: tuple<stream<u8>, future<result<_, refusal>>>) -> result<u64, refusal>;
-    pieces: async func(caller: caller, document: u64) -> result<tuple<stream<piece>, future<result<_, refusal>>>, refusal>;
+    pieces: async func(caller: caller, document: u32) -> result<tuple<stream<piece>, future<result<_, refusal>>>, refusal>;
     watch: async func(caller: caller) -> result<tuple<stream<note>, future<result<_, refusal>>>, refusal>;
     attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
 }
@@ -50,10 +50,13 @@ interface notes {
 /// Contracts the host must refuse.
 interface broken {
     use core.{caller, refusal};
+    variant other-error { other(u32), }
     no-caller: async func(prefix: string) -> result<_, refusal>;
     caller-last: async func(prefix: string, caller: caller) -> result<_, refusal>;
+    borrowed-caller: async func(caller: borrow<caller>) -> result<_, refusal>;
     not-async: func(caller: caller) -> result<_, refusal>;
     no-refusal: async func(caller: caller) -> u32;
+    no-refusal-case: async func(caller: caller) -> result<_, other-error>;
 }
 
 world module {

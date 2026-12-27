@@ -34,7 +34,7 @@ impl exports::argone::routing::notes::Guest for Module {
         Ok(size)
     }
 
-    async fn pieces(_caller: Caller, _document: u64) -> Result<Transfer<Piece>, Refusal> {
+    async fn pieces(_caller: Caller, _document: u32) -> Result<Transfer<Piece>, Refusal> {
         Err(Refusal::Unavailable)
     }
 

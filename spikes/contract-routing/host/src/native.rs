@@ -17,9 +17,14 @@ impl Provider for Notes {
                 } else {
                     Value::U32(99)
                 };
+                let (id_name, title_name) = if prefix == "swapped" {
+                    ("title", "id")
+                } else {
+                    ("id", "title")
+                };
                 Some(Value::List(vec![Value::Record(vec![
-                    ("id", id),
-                    ("title", Value::Text(format!("{prefix}st"))),
+                    (id_name, id),
+                    (title_name, Value::Text(format!("{prefix}st"))),
                     ("tags", Value::List(vec![Value::Text("native".into())])),
                 ])]))
             }

@@ -78,10 +78,10 @@ impl Guest for Module {
                 let stream = notes::read(host::begin(), 16 * 1024 * 1024).await.unwrap();
                 report(stream).await
             }
-            "find" | "empty" | "stop" | "defer" | "wrong" => {
+            "find" | "empty" | "stop" | "defer" | "wrong" | "swapped" => {
                 let prefix = match name.as_str() {
                     "empty" => "",
-                    "stop" | "defer" | "wrong" => &name,
+                    "stop" | "defer" | "wrong" | "swapped" => &name,
                     _ => "ru",
                 };
                 let found = match notes::find(host::begin(), prefix.into()).await {
