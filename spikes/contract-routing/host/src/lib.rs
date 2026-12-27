@@ -28,6 +28,7 @@ struct Document(u64);
 struct State {
     id: &'static str,
     handles: ResourceTable,
+    grants: Arc<Mutex<Vec<&'static str>>>,
     stats: Arc<Stats>,
     stream_event: mpsc::SyncSender<StreamEvent>,
 }
@@ -53,6 +54,7 @@ enum Request {
 
 pub struct Module {
     send: queue::UnboundedSender<Request>,
+    grants: Arc<Mutex<Vec<&'static str>>>,
     stats: Arc<Stats>,
     events: mpsc::Receiver<StreamEvent>,
     exports: route::Exports,
@@ -102,10 +104,12 @@ impl Module {
         route::link(&mut linker, engine, component, provider)?;
         linker.define_unknown_imports_as_traps(component)?;
         let stats = Arc::new(Stats::default());
+        let grants = Arc::new(Mutex::new(vec!["sender", "provider"]));
         let (stream_event, events) = mpsc::sync_channel(2);
         let state = State {
             id,
             handles: ResourceTable::new(),
+            grants: Arc::clone(&grants),
             stats: Arc::clone(&stats),
             stream_event,
         };
@@ -153,10 +157,15 @@ impl Module {
         });
         Ok(Self {
             send,
+            grants,
             stats,
             events,
             exports,
         })
+    }
+
+    pub fn set_grants(&self, modules: &[&'static str]) {
+        *self.grants.lock().unwrap() = modules.to_vec();
     }
 
     pub fn calls(&self) -> usize {
@@ -230,6 +239,10 @@ impl Core {
 
     pub fn scenario(&self, name: &str) -> Result<String> {
         self.sender.scenario(name)
+    }
+
+    pub fn sender(&self) -> &Module {
+        &self.sender
     }
 
     pub fn calls(&self) -> usize {

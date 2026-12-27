@@ -121,6 +121,36 @@ fn a_wrong_native_answer_ends_nobody() {
     assert_eq!(sender.calls(), 2);
 }
 
+#[test]
+fn checks_every_grant_before_wasm_dispatch() {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    for granted in [["sender"], ["provider"]] {
+        core.sender().set_grants(&granted);
+        let answer = core.scenario("find").unwrap();
+        assert!(answer.contains("unavailable"), "{answer}");
+        assert_eq!(core.calls(), 0);
+        assert_eq!(core.provider_scenario("ping").unwrap(), "alive");
+    }
+    core.sender().set_grants(&["sender", "provider"]);
+    assert_eq!(core.scenario("find").unwrap(), "42:rust:one,two");
+    assert_eq!(core.calls(), 1);
+}
+
+#[test]
+fn checks_every_grant_before_native_dispatch() {
+    let sender = Core::native(GUEST).unwrap();
+    for granted in [["sender"], ["provider"]] {
+        sender.set_grants(&granted);
+        let answer = sender.scenario("find").unwrap();
+        assert!(answer.contains("unavailable"), "{answer}");
+        assert_eq!(sender.calls(), 0);
+        assert_eq!(sender.scenario("ping").unwrap(), "alive");
+    }
+    sender.set_grants(&["sender", "provider"]);
+    assert_eq!(sender.scenario("find").unwrap(), "99:rust:native");
+    assert_eq!(sender.calls(), 1);
+}
+
 fn paused_stream() -> Core {
     let core = Core::load(GUEST, GUEST).unwrap();
     assert_eq!(core.scenario("hold").unwrap(), "holding");

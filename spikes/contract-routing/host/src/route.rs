@@ -360,6 +360,33 @@ fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Res
     Ok(Some(Val::Result(Ok(Some(Box::new(value))))))
 }
 
+fn check_call(
+    cx: &Accessor<State>,
+    caller: &Caller,
+    ty: &ComponentFunc,
+    target: Option<Target>,
+) -> Result<Target, &'static str> {
+    let granted = cx.with(|mut store| {
+        let grants = store.data_mut().grants.lock().unwrap();
+        caller.0.iter().all(|module| grants.contains(module))
+    });
+    if !granted {
+        return Err("unavailable");
+    }
+    let target = target.ok_or("unavailable")?;
+    if let Target::Wasm(_, _, export) = &target
+        && !compatible(ty, export)
+    {
+        return Err("different-type");
+    }
+    if !ty.params().skip(1).all(|(_, ty)| argument_supported(ty))
+        || !ty.results().all(answer_supported)
+    {
+        return Err("unsupported-type");
+    }
+    Ok(target)
+}
+
 fn dispatched(cx: &Accessor<State>) {
     cx.with(|mut store| store.data_mut().stats.calls.fetch_add(1, Ordering::Relaxed));
 }
@@ -401,23 +428,14 @@ pub(super) fn link(
                             .ok_or_else(|| Error::msg("invalid refusal type"))?;
                         Ok(())
                     };
-                    let Some(target) = target else {
-                        release(cx, rest).await?;
-                        return refuse("unavailable");
-                    };
-                    if let Target::Wasm(_, _, export) = &target
-                        && !compatible(&ty, export)
-                    {
-                        release(cx, rest).await?;
-                        return refuse("different-type");
-                    }
-                    if !ty.params().skip(1).all(|(_, ty)| argument_supported(ty))
-                        || !ty.results().all(answer_supported)
-                    {
-                        release(cx, rest).await?;
-                        return refuse("unsupported-type");
-                    }
                     caller.0.push("provider");
+                    let target = match check_call(cx, &caller, &ty, target) {
+                        Ok(target) => target,
+                        Err(reason) => {
+                            release(cx, rest).await?;
+                            return refuse(reason);
+                        }
+                    };
                     let (target, func) = match target {
                         Target::Wasm(target, func, _) => (target, func),
                         Target::Native(provider, name) => {
