@@ -466,6 +466,15 @@ fn tables_take_named_fields_only() {
 }
 
 #[test]
+fn a_service_name_alone_gets_a_hint_about_the_table() {
+    let text = format!("{HEAD}services = ['argone:text/changes@0.1']");
+    let ManifestError::Malformed(reason) = parse(text.as_bytes()).unwrap_err() else {
+        panic!("expected a parser error");
+    };
+    assert!(reason.contains("a table with named fields"), "{reason}");
+}
+
+#[test]
 fn requires_and_reveals_are_mandatory_subsets_without_storage() {
     for (key, fields) in [
         ("services", "name='argone:a/b@1'"),
