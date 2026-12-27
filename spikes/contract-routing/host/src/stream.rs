@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use wasmtime::component::types::Type;
 use wasmtime::component::{
-    ComponentType, Destination, Lift, Lower, Source, StreamAny, StreamConsumer, StreamProducer,
-    StreamReader, StreamResult, VecBuffer,
+    ComponentType, Destination, FutureConsumer, FutureReader, Lift, Lower, Source, StreamAny,
+    StreamConsumer, StreamProducer, StreamReader, StreamResult, Val, VecBuffer,
 };
 use wasmtime::{Result, StoreContextMut};
 
@@ -19,11 +19,44 @@ pub(super) struct Piece {
     bytes: Vec<u8>,
 }
 
-pub(super) fn supported(ty: &Type) -> bool {
-    let Type::Stream(stream) = ty else {
-        return false;
+#[derive(Clone, Copy, ComponentType, Lift, Lower)]
+#[component(enum)]
+#[repr(u8)]
+#[expect(dead_code, reason = "only guests construct the first three cases")]
+enum Refusal {
+    #[component(name = "unavailable")]
+    Unavailable,
+    #[component(name = "different-type")]
+    DifferentType,
+    #[component(name = "unsupported-type")]
+    UnsupportedType,
+    #[component(name = "interrupted")]
+    Interrupted,
+}
+
+type Completion = Result<(), Refusal>;
+
+pub(super) fn item(ty: &Type) -> Option<Type> {
+    let Type::Tuple(tuple) = ty else {
+        return None;
     };
-    match stream.ty() {
+    let mut fields = tuple.types();
+    let (Some(Type::Stream(stream)), Some(Type::Future(done)), None) =
+        (fields.next(), fields.next(), fields.next())
+    else {
+        return None;
+    };
+    let Type::Result(result) = done.ty()? else {
+        return None;
+    };
+    if result.ok().is_some() || !super::route::is_refusal(&result.err()?) {
+        return None;
+    }
+    stream.ty()
+}
+
+pub(super) fn supported(ty: &Type) -> bool {
+    match item(ty) {
         Some(Type::U8) => true,
         Some(Type::Record(record)) => {
             let mut fields = record.fields();
@@ -39,14 +72,68 @@ pub(super) fn supported(ty: &Type) -> bool {
     }
 }
 
+struct Finish(Option<oneshot::Sender<Completion>>);
+
+impl FutureConsumer<State> for Finish {
+    type Item = Completion;
+
+    fn poll_consume(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        store: StoreContextMut<'_, State>,
+        mut source: Source<'_, Completion>,
+        finish: bool,
+    ) -> Poll<Result<()>> {
+        if !finish {
+            let mut value = None;
+            source.read(store, &mut value)?;
+            let _ = self.0.take().unwrap().send(value.unwrap());
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn pair(
+    mut store: StoreContextMut<'_, State>,
+    stream: StreamAny,
+    done: oneshot::Receiver<Completion>,
+) -> Result<Val> {
+    let result = FutureReader::new(&mut store, async move {
+        Ok::<_, wasmtime::Error>(done.await.unwrap_or(Err(Refusal::Interrupted)))
+    })?
+    .try_into_future_any(store)?;
+    Ok(Val::Tuple(vec![Val::Stream(stream), Val::Future(result)]))
+}
+
 type Packet<T> = (Vec<T>, oneshot::Sender<()>);
 
-pub(super) enum Pipe {
+pub(super) struct Pipe {
+    items: Items,
+    done: oneshot::Receiver<Completion>,
+}
+
+enum Items {
     Bytes(mpsc::Receiver<Packet<u8>>),
     Pieces(mpsc::Receiver<Packet<Piece>>),
 }
 
-pub(super) struct NativeBytes(pub(super) abi::ByteStream);
+pub(super) fn native(mut store: StoreContextMut<'_, State>, bytes: abi::ByteStream) -> Result<Val> {
+    let (finish, done) = oneshot::channel();
+    let reader = StreamReader::new(
+        &mut store,
+        NativeBytes {
+            bytes,
+            finish: Some(finish),
+        },
+    )?
+    .try_into_stream_any(&mut store)?;
+    pair(store, reader, done)
+}
+
+struct NativeBytes {
+    bytes: abi::ByteStream,
+    finish: Option<oneshot::Sender<Completion>>,
+}
 
 impl StreamProducer<State> for NativeBytes {
     type Item = u8;
@@ -62,7 +149,8 @@ impl StreamProducer<State> for NativeBytes {
         if finish {
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
-        let Some(bytes) = self.0.next() else {
+        let Some(bytes) = self.bytes.next() else {
+            let _ = self.finish.take().unwrap().send(Ok(()));
             return Poll::Ready(Ok(StreamResult::Dropped));
         };
         destination.set_buffer(bytes.into());
@@ -71,8 +159,15 @@ impl StreamProducer<State> for NativeBytes {
 }
 
 impl Pipe {
-    pub(super) fn take(store: StoreContextMut<'_, State>, stream: StreamAny) -> Result<Self> {
-        if let Ok(reader) = stream.clone().try_into_stream_reader::<u8>() {
+    pub(super) fn take(mut store: StoreContextMut<'_, State>, pair: Vec<Val>) -> Result<Self> {
+        let Ok([Val::Stream(stream), Val::Future(result)]) = <[Val; 2]>::try_from(pair) else {
+            return Err(wasmtime::Error::msg("expected a stream and final result"));
+        };
+        let (finish, done) = oneshot::channel();
+        result
+            .try_into_future_reader::<Completion>()?
+            .pipe(&mut store, Finish(Some(finish)))?;
+        let items = if let Ok(reader) = stream.clone().try_into_stream_reader::<u8>() {
             let (send, receive) = mpsc::channel(0);
             reader.pipe(
                 store,
@@ -86,7 +181,7 @@ impl Pipe {
                     },
                 },
             )?;
-            Ok(Self::Bytes(receive))
+            Items::Bytes(receive)
         } else {
             let reader = stream.try_into_stream_reader::<Piece>()?;
             let (send, receive) = mpsc::channel(0);
@@ -107,19 +202,20 @@ impl Pipe {
                     },
                 },
             )?;
-            Ok(Self::Pieces(receive))
-        }
+            Items::Pieces(receive)
+        };
+        Ok(Self { items, done })
     }
 
-    pub(super) fn open(self, mut store: StoreContextMut<'_, State>) -> Result<StreamAny> {
-        match self {
-            Self::Bytes(rx) => {
-                StreamReader::new(&mut store, Read(rx, None))?.try_into_stream_any(store)
-            }
-            Self::Pieces(rx) => {
-                StreamReader::new(&mut store, Read(rx, None))?.try_into_stream_any(store)
-            }
-        }
+    pub(super) fn open(self, mut store: StoreContextMut<'_, State>) -> Result<Val> {
+        let stream =
+            match self.items {
+                Items::Bytes(rx) => StreamReader::new(&mut store, Read(rx, None))?
+                    .try_into_stream_any(&mut store)?,
+                Items::Pieces(rx) => StreamReader::new(&mut store, Read(rx, None))?
+                    .try_into_stream_any(&mut store)?,
+            };
+        pair(store, stream, self.done)
     }
 }
 

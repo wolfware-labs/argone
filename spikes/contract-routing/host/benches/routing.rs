@@ -123,7 +123,7 @@ fn main() -> Result<()> {
     })?;
     bench::measure("routing.read.16MiB", 5, || {
         let answer = core.scenario("large").unwrap();
-        assert_eq!(answer, "16777216 bytes");
+        assert_eq!(answer, "16777216 bytes, complete");
         answer
     })?;
     assert_eq!(core.calls(), 1005);

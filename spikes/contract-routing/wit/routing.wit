@@ -41,10 +41,15 @@ interface notes {
         empty-prefix,
     }
     find: async func(caller: caller, prefix: string) -> result<list<note>, find-error>;
-    read: async func(caller: caller, size: u64) -> result<stream<u8>, refusal>;
-    write: async func(caller: caller, data: stream<u8>) -> result<u64, refusal>;
-    pieces: async func(caller: caller, document: u64) -> result<stream<piece>, refusal>;
-    watch: async func(caller: caller) -> result<stream<note>, refusal>;
+    read: async func(caller: caller, size: u64) -> result<tuple<stream<u8>, future<result<_, refusal>>>, refusal>;
+    write: async func(caller: caller, data: tuple<stream<u8>, future<result<_, refusal>>>) -> result<u64, refusal>;
+    pieces: async func(caller: caller, document: u64) -> result<tuple<stream<piece>, future<result<_, refusal>>>, refusal>;
+    watch: async func(caller: caller) -> result<tuple<stream<note>, future<result<_, refusal>>>, refusal>;
+    /// A stream with no final result, in each direction. The core refuses the call.
+    bare-answer: async func(caller: caller) -> result<stream<u8>, refusal>;
+    bare-argument: async func(caller: caller, data: stream<u8>) -> result<_, refusal>;
+    /// A stream whose future holds something else. The core refuses the call.
+    other-result: async func(caller: caller) -> result<tuple<stream<u8>, future<u32>>, refusal>;
     attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
 }
 

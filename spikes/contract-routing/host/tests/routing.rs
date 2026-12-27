@@ -30,7 +30,7 @@ fn counts_a_request_like_its_sender() {
 
     let core = Core::load(GUEST, GUEST).unwrap();
     assert_eq!(core.scenario("hundred").unwrap(), "100 notes");
-    assert_eq!(core.scenario("large").unwrap(), "16777216 bytes");
+    assert_eq!(core.scenario("large").unwrap(), "16777216 bytes, complete");
     assert_eq!(core.calls(), 2);
 }
 
@@ -105,7 +105,7 @@ fn a_deferred_call_keeps_its_caller() {
 #[test]
 fn carries_a_stream_of_bytes() {
     let core = Core::load(GUEST, GUEST).unwrap();
-    assert_eq!(core.scenario("read").unwrap(), "131089 bytes");
+    assert_eq!(core.scenario("read").unwrap(), "131089 bytes, complete");
     assert_eq!(core.scenario("write").unwrap(), "131089 bytes");
     assert_eq!(core.calls(), 2);
 }
@@ -113,7 +113,7 @@ fn carries_a_stream_of_bytes() {
 #[test]
 fn carries_a_stream_of_core_items() {
     let core = Core::load(GUEST, GUEST).unwrap();
-    assert_eq!(core.scenario("pieces").unwrap(), "17:one,21:two");
+    assert_eq!(core.scenario("pieces").unwrap(), "17:one,21:two, complete");
     assert_eq!(core.documents(), [17, 21]);
     assert_eq!(core.calls(), 1);
 }
@@ -128,7 +128,7 @@ fn a_native_provider_answers() {
 #[test]
 fn a_native_provider_streams_bytes() {
     let sender = Core::native(GUEST).unwrap();
-    assert_eq!(sender.scenario("read").unwrap(), "131089 bytes");
+    assert_eq!(sender.scenario("read").unwrap(), "131089 bytes, complete");
     assert_eq!(sender.calls(), 1);
 }
 
@@ -186,7 +186,7 @@ fn paused_stream() -> Core {
 fn a_slow_reader_holds_the_writer_back() {
     let core = paused_stream();
     assert_eq!(core.provider_scenario("status").unwrap(), "writing");
-    assert_eq!(core.scenario("resume").unwrap(), "131089 bytes");
+    assert_eq!(core.scenario("resume").unwrap(), "131089 bytes, complete");
     assert_eq!(core.peak_bytes(), 65536);
     assert_eq!(core.provider_scenario("ping").unwrap(), "alive");
 }
@@ -196,12 +196,36 @@ fn a_stream_ends_when_a_side_stops() {
     let reader_stops = paused_stream();
     reader_stops.stop_sender().unwrap();
     reader_stops.wait_for_reader_drop().unwrap();
+    assert_eq!(
+        reader_stops.provider_scenario("status").unwrap(),
+        "65553 left"
+    );
     assert_eq!(reader_stops.provider_scenario("ping").unwrap(), "alive");
 
     let writer_stops = paused_stream();
     writer_stops.stop_provider().unwrap();
-    assert_eq!(writer_stops.scenario("resume").unwrap(), "65536 bytes");
+    assert_eq!(
+        writer_stops.scenario("resume").unwrap(),
+        "65536 bytes, Interrupted"
+    );
     assert_eq!(writer_stops.scenario("ping").unwrap(), "alive");
+}
+
+#[test]
+fn a_sender_that_stops_cuts_its_stream() {
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert!(core.scenario("cut").is_err());
+    assert_eq!(
+        core.provider_scenario("received").unwrap(),
+        "65536 bytes, Interrupted"
+    );
+}
+
+#[test]
+fn refuses_a_stream_without_a_final_result() {
+    for scenario in ["bare-answer", "bare-argument", "other-result"] {
+        refused(GUEST, scenario, "unsupported-type");
+    }
 }
 
 #[test]

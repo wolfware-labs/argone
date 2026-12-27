@@ -41,9 +41,9 @@ interface notes {
         empty-prefix,
     }
     find: async func(caller: caller, prefix: string) -> result<list<string>, find-error>;
-    write: async func(caller: caller, data: stream<u8>) -> result<u64, refusal>;
-    pieces: async func(caller: caller, document: u64) -> result<stream<piece>, refusal>;
-    watch: async func(caller: caller) -> result<stream<note>, refusal>;
+    write: async func(caller: caller, data: tuple<stream<u8>, future<result<_, refusal>>>) -> result<u64, refusal>;
+    pieces: async func(caller: caller, document: u64) -> result<tuple<stream<piece>, future<result<_, refusal>>>, refusal>;
+    watch: async func(caller: caller) -> result<tuple<stream<note>, future<result<_, refusal>>>, refusal>;
     attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
 }
 

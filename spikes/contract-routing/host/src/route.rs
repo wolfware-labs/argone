@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{
-    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, StreamReader, Val,
+    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, Val,
 };
 use wasmtime::{AsContextMut, Engine, Error, Result, Store, StoreContextMut};
 
@@ -21,6 +21,10 @@ const REFUSALS: [&str; 4] = [
     "interrupted",
 ];
 
+pub(super) fn is_refusal(ty: &Type) -> bool {
+    matches!(ty, Type::Enum(e) if e.names().eq(REFUSALS))
+}
+
 fn refusal(ty: &ComponentFunc, reason: &str) -> Option<Val> {
     let mut results = ty.results();
     let Type::Result(result) = results.next()? else {
@@ -29,14 +33,13 @@ fn refusal(ty: &ComponentFunc, reason: &str) -> Option<Val> {
     if results.next().is_some() || !REFUSALS.contains(&reason) {
         return None;
     }
-    let matches = |ty: &Type| matches!(ty, Type::Enum(e) if e.names().eq(REFUSALS));
     let value = Val::Enum(reason.into());
     let error = match result.err()? {
-        ty if matches(&ty) => value,
+        ty if is_refusal(&ty) => value,
         Type::Variant(variant) => {
             let case = variant
                 .cases()
-                .find(|case| case.ty.as_ref().is_some_and(matches))?;
+                .find(|case| case.ty.as_ref().is_some_and(is_refusal))?;
             Val::Variant(case.name.into(), Some(Box::new(value)))
         }
         _ => return None,
@@ -153,7 +156,9 @@ impl Argument {
                 Ok(Self::Document(*store.data().handles.get(&key)?))
             }
             Val::List(items) => Ok(Self::List(children(items)?)),
-            Val::Tuple(items) => Ok(Self::Tuple(children(items)?)),
+            Val::Tuple(items) if !matches!(items.as_slice(), [Val::Stream(_), Val::Future(_)]) => {
+                Ok(Self::Tuple(children(items)?))
+            }
             other => Ok(Self::Value(Transfer::take(store, other)?)),
         }
     }
@@ -223,9 +228,9 @@ pub(super) enum Transfer {
 impl Transfer {
     fn take(store: StoreContextMut<'_, State>, value: Val) -> Result<Self> {
         match value {
-            Val::Stream(reader) => Ok(Self::Stream(stream::Pipe::take(store, reader)?)),
+            Val::Tuple(pair) => Ok(Self::Stream(stream::Pipe::take(store, pair)?)),
             Val::Result(Ok(Some(value))) => match *value {
-                Val::Stream(reader) => Ok(Self::Success(stream::Pipe::take(store, reader)?)),
+                Val::Tuple(pair) => Ok(Self::Success(stream::Pipe::take(store, pair)?)),
                 other => Ok(Self::Plain(Val::Result(Ok(Some(Box::new(other)))))),
             },
             other => Ok(Self::Plain(other)),
@@ -235,10 +240,8 @@ impl Transfer {
     fn open(self, store: StoreContextMut<'_, State>) -> Result<Val> {
         match self {
             Self::Plain(value) => Ok(value),
-            Self::Stream(pipe) => Ok(Val::Stream(pipe.open(store)?)),
-            Self::Success(pipe) => Ok(Val::Result(Ok(Some(Box::new(Val::Stream(
-                pipe.open(store)?,
-            )))))),
+            Self::Stream(pipe) => pipe.open(store),
+            Self::Success(pipe) => Ok(Val::Result(Ok(Some(Box::new(pipe.open(store)?))))),
         }
     }
 }
@@ -262,8 +265,8 @@ fn argument_supported(ty: Type) -> bool {
     match ty {
         Type::Borrow(resource) => resource == ResourceType::host::<Document>(),
         Type::List(list) => argument_supported(list.ty()),
-        Type::Tuple(tuple) => tuple.types().all(argument_supported),
-        other => supported(other),
+        Type::Tuple(ref tuple) => stream::supported(&ty) || tuple.types().all(argument_supported),
+        other => plain(other),
     }
 }
 
@@ -343,12 +346,8 @@ fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Res
         return Ok(None);
     };
     let value = match (answer, expected) {
-        (Value::Stream(bytes), Type::Stream(item)) if item.ty() == Some(Type::U8) => {
-            let reader = cx.with(|mut store| {
-                StreamReader::new(&mut store, stream::NativeBytes(bytes))?
-                    .try_into_stream_any(store)
-            })?;
-            Val::Stream(reader)
+        (Value::Stream(bytes), expected) if stream::item(&expected) == Some(Type::U8) => {
+            cx.with(|mut store| stream::native(store.as_context_mut(), bytes))?
         }
         (answer, expected) => {
             let Some(value) = checked(answer, expected) else {
