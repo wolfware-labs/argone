@@ -157,7 +157,6 @@ fn every_system_stores_portable_names_as_written() {
         "x.aux",
         "日本語",
         "\u{1f980}",
-        "a\u{378}",
         &"a".repeat(255),
         &"€".repeat(85),
     ];

@@ -37,6 +37,9 @@ and `COM` or `LPT` followed by a digit from 1 to 9 or by `¹`, `²` or `³`.
 Argone also reserves `COM0` and `LPT0`, as it does for
 [module IDs](manifest.md#module-ids).
 
+Even if a name passes these checks, macOS may refuse it if its version
+of Unicode does not recognize a character in the name.
+
 A portable path can still be too long on disk. The system counts the
 project folder too. A filesystem can have stricter rules, the disk can
 be full, or a name can clash with one that differs only in letter case

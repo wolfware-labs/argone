@@ -82,10 +82,11 @@ impl ProjectPath {
         &self.0
     }
 
-    /// Whether Linux, macOS and Windows can all store every name in this path.
+    /// Whether every name meets Argone's rules for Linux, macOS and Windows.
     /// The answer is the same on each of them. The root is portable.
-    /// This checks each name. A system can still refuse a long path because
-    /// its own length limit includes the project's folder.
+    /// macOS may still refuse a name if its version of Unicode does not
+    /// recognize a character. A system can also refuse a long path because
+    /// its length limit includes the project's folder.
     pub fn is_portable(&self) -> bool {
         self.0.split('/').all(is_portable_name)
     }
