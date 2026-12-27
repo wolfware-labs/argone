@@ -82,18 +82,16 @@ pub(crate) fn parse_rollup(bytes: &[u8]) -> io::Result<Memory> {
     Ok(sample)
 }
 
-/// Read only the calling process's memory. Return `Unsupported` outside Linux.
-pub(crate) fn snapshot() -> io::Result<Memory> {
+/// Sample only the calling process. Return no sample outside Linux and
+/// an error if the Linux probe cannot read or parse the sample.
+pub(crate) fn snapshot() -> io::Result<Option<Memory>> {
     if !cfg!(target_os = "linux") {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            "memory sampling requires Linux",
-        ));
+        return Ok(None);
     }
 
     let mut bytes = Vec::new();
     File::open("/proc/self/smaps_rollup")?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    parse_rollup(&bytes)
+    parse_rollup(&bytes).map(Some)
 }

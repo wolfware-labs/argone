@@ -455,11 +455,9 @@ fn rejects_invalid_rollups() {
 
 #[test]
 fn samples_this_process() {
-    let result = snapshot();
-    if cfg!(target_os = "linux") {
-        let sample = result.unwrap();
+    let sample = snapshot().unwrap();
+    assert_eq!(sample.is_some(), cfg!(target_os = "linux"));
+    if let Some(sample) = sample {
         assert!(sample.pss > 0 && sample.pss <= sample.rss);
-    } else {
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
     }
 }

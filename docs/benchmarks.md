@@ -212,10 +212,10 @@ each return value through the same function and drops it before the next
 iteration. Its total includes that drop. Divide by the count for a mean
 cost per operation.
 
-Call `snapshot()` only when `cfg!(target_os = "linux")` is true. Write
-the sample with `sample.write_record(output, name)`. The name follows
-the same rules as `measure`. Keep the workload and its checks on every
-system.
+`snapshot()` returns no sample outside Linux and an error if the
+Linux probe fails. Write a sample with
+`sample.write_record(output, name)`. The name follows the same rules
+as `measure`. Keep the workload and its checks on every system.
 
 For event latency, include the [latency writer](../tools/bench/latency.rs)
 and call `latency::write_record(output, name, id, start, end)` once per

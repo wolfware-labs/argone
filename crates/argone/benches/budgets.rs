@@ -19,7 +19,7 @@ Pss_Shmem: 0 kB
 ";
 
 fn main() -> io::Result<()> {
-    let sample = cfg!(target_os = "linux").then(snapshot).transpose()?;
+    let sample = snapshot()?;
     assert_eq!(
         parse_rollup(FIXTURE)?,
         Memory {

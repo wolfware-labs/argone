@@ -7,11 +7,19 @@ use std::io;
 use wasm_cost_host::engine;
 use wasm_cost_host::start::{self, Formatter};
 use wasmtime::component::Component;
-use wasmtime::{Result, ensure};
+use wasmtime::{Result, bail, ensure};
 
 mod compiled;
 #[path = "../../../../tools/bench/memory.rs"]
 mod memory;
+
+fn record_memory(name: &str) -> Result<()> {
+    let Some(sample) = memory::snapshot()? else {
+        bail!("memory sampling requires Linux");
+    };
+    sample.write_record(io::stdout(), name)?;
+    Ok(())
+}
 
 fn main() -> Result<()> {
     let paths = compiled::paths()?;
@@ -29,7 +37,7 @@ fn main() -> Result<()> {
         let component = unsafe { Component::deserialize_file(&engine, &paths[0])? };
         start::linker(&engine, &component)?
     };
-    memory::snapshot()?.write_record(io::stdout(), "wasm.start.empty")?;
+    record_memory("wasm.start.empty")?;
 
     let mut started = Vec::with_capacity(paths.len());
     for path in &paths {
@@ -44,9 +52,9 @@ fn main() -> Result<()> {
         drop(output);
         started.push(formatter);
         if started.len() == 1 {
-            memory::snapshot()?.write_record(io::stdout(), "wasm.start.one")?;
+            record_memory("wasm.start.one")?;
         }
     }
-    memory::snapshot()?.write_record(io::stdout(), "wasm.start.eight")?;
+    record_memory("wasm.start.eight")?;
     Ok(())
 }
