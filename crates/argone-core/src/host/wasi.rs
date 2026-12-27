@@ -1,9 +1,11 @@
 //! Supply the WASI 0.3 imports available to every module.
 
 use super::State;
+use super::log::Log;
 use futures_channel::oneshot;
 use std::fmt;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 use wasmtime::component::{
@@ -61,6 +63,7 @@ fn system_time(now: SystemTime) -> SystemInstant {
 }
 
 struct Writer {
+    log: Arc<Log>,
     // The result is ready when Wasmtime drops the consumer at end of stream.
     _done: oneshot::Sender<()>,
 }
@@ -76,7 +79,9 @@ impl StreamConsumer<State> for Writer {
         _: bool,
     ) -> Poll<Result<StreamResult>> {
         let mut source = source.as_direct(store);
-        let count = source.remaining()?.len();
+        let bytes = source.remaining()?;
+        self.log.write(bytes);
+        let count = bytes.len();
         source.mark_read(count);
         Poll::Ready(Ok(StreamResult::Completed))
     }
@@ -119,7 +124,8 @@ pub(super) fn link_wasi(linker: &mut Linker<State>) -> Result<()> {
             "write-via-stream",
             |mut store, (data,): (StreamReader<u8>,)| {
                 let (send, received) = oneshot::channel();
-                data.pipe(&mut store, Writer { _done: send })?;
+                let log = store.data().log();
+                data.pipe(&mut store, Writer { log, _done: send })?;
                 let done = FutureReader::new(store, async move {
                     let _ = received.await;
                     wasmtime::error::Ok(Ok::<(), ErrorCode>(()))

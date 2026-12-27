@@ -1,5 +1,6 @@
 //! Keep one module's store data and account for memory and table growth.
 
+use super::log::Log;
 use super::table::Origin;
 use super::timers::Timers;
 use super::{Host, Limits};
@@ -26,6 +27,10 @@ impl State {
     /// Identifies this run, even after a restart.
     pub fn load(&self) -> LoadId {
         self.origin.load
+    }
+
+    pub(super) fn log(&self) -> Arc<Log> {
+        self.origin.log.clone()
     }
 
     /// Get a handle for the duration of a host operation, if the workbench is still open.

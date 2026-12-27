@@ -25,6 +25,66 @@ fn an_ordinary_program_runs() {
 }
 
 #[test]
+fn printed_text_reaches_the_log() {
+    let mut files = Files::new();
+    let id = files.add_guest("ordinary");
+    let peer = files.add("peer", super::support::PING);
+    let (host, _) = open(&files);
+    assert!(host.output(&"test.unknown".parse().unwrap()).is_none());
+    assert_eq!(wait(run_guest(&host, &id)), Ok(()));
+    let output = host.output(&id).unwrap();
+    assert!(
+        output.text.starts_with("answer = 42\nelapsed = "),
+        "{output:?}"
+    );
+    assert_eq!(output.dropped, 0);
+    assert!(host.output(&peer).unwrap().text.is_empty());
+
+    let limits = Limits {
+        log: 1,
+        ..Limits::default()
+    };
+    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    assert_eq!(wait(run_guest(&host, &id)), Ok(()));
+    let output = host.output(&id).unwrap();
+    assert_eq!(output.text, "\n");
+    assert!(output.dropped > 0);
+}
+
+#[test]
+fn a_program_that_prints_too_much_keeps_running() {
+    let mut files = Files::new();
+    let id = files.add_guest("print");
+    let (host, reports) = open(&files);
+    assert_eq!(
+        wait(run_guest(&host, &id)),
+        Ok(()),
+        "{:?}",
+        reports.recv_timeout(WAIT)
+    );
+    let output = host.output(&id).unwrap();
+    assert_eq!(output.text.len(), 65_536);
+    assert_eq!(output.dropped, 100_000 - 65_536);
+    assert!(output.text.ends_with("000009999\n"));
+}
+
+#[test]
+fn the_log_survives_a_restart() {
+    let mut files = Files::new();
+    let id = files.add_guest("crash");
+    let (host, reports) = open(&files);
+    assert_eq!(wait(run_guest(&host, &id)), Err(RequestError::Interrupted));
+    let (module, end) = reports.recv_timeout(WAIT).unwrap();
+    assert_eq!(module, id);
+    assert!(matches!(end, Ended::Failed(_)), "{end:?}");
+    let before = host.output(&id).unwrap();
+    assert!(before.text.contains("guest panic"), "{before:?}");
+    host.restart(&id);
+    super::support::Caller::from_request(&host, &id, Source::Core);
+    assert_eq!(host.output(&id).unwrap(), before);
+}
+
+#[test]
 fn random_bytes_are_limited() {
     for (requested, expected) in [(u64::MAX, 65_536), (0, 0), (127, 127)] {
         let mut files = Files::new();

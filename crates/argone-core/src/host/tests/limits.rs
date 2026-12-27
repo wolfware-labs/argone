@@ -42,6 +42,7 @@ fn default_limits_are_the_documented_ones() {
         Limits::default(),
         Limits {
             file: 64 << 20,
+            log: 64 << 10,
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
