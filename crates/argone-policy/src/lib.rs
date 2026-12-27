@@ -1,6 +1,7 @@
 //! Rules for what Argone loads, how modules spell project paths, which
-//! settings apply, how windows share stores and which modules are behind
-//! a request, with no UI and no WebAssembly runtime.
+//! settings apply, how windows share stores, which modules are behind
+//! a request and which characters the core can draw, with no UI and no
+//! WebAssembly runtime.
 
 #![forbid(unsafe_code)]
 
@@ -16,3 +17,4 @@ pub mod settings;
 pub mod signature;
 pub mod signer;
 pub mod store;
+pub mod text;

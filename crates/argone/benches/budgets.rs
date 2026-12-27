@@ -19,7 +19,7 @@ Pss_Shmem: 0 kB
 ";
 
 fn main() -> io::Result<()> {
-    let sample = snapshot()?;
+    let sample = cfg!(target_os = "linux").then(snapshot).transpose()?;
     assert_eq!(
         parse_rollup(FIXTURE)?,
         Memory {
@@ -34,5 +34,8 @@ fn main() -> io::Result<()> {
         parse_rollup(black_box(FIXTURE)).expect("validated rollup fixture")
     })?;
 
-    sample.write_record(io::stdout(), "harness")
+    if let Some(sample) = sample {
+        sample.write_record(io::stdout(), "harness")?;
+    }
+    Ok(())
 }
