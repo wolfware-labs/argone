@@ -4,14 +4,12 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 use argone::routing::{core as host, notes};
 use exports::argone::routing::notes::{Caller, FindError, Note, Piece, Refusal};
-use std::cell::Cell;
+use std::sync::Mutex;
 use wit_bindgen::rt::async_support::StreamReader;
 
-thread_local! {
-    static KEPT: Cell<Option<Caller>> = const { Cell::new(None) };
-    static HELD: Cell<Option<StreamReader<u8>>> = const { Cell::new(None) };
-    static LEFT: Cell<Option<usize>> = const { Cell::new(None) };
-}
+static KEPT: Mutex<Option<Caller>> = Mutex::new(None);
+static HELD: Mutex<Option<StreamReader<u8>>> = Mutex::new(None);
+static LEFT: Mutex<Option<usize>> = Mutex::new(None);
 
 struct Module;
 
@@ -19,10 +17,10 @@ const SIZE: usize = 2 * 65536 + 17;
 
 fn bytes(size: usize) -> StreamReader<u8> {
     let (mut writer, reader) = wit_stream::new();
-    LEFT.set(None);
+    *LEFT.lock().unwrap() = None;
     drop(wit_bindgen::spawn_local(async move {
         let left = writer.write_all((0..size).map(|n| n as u8).collect()).await;
-        LEFT.set(Some(left.len()));
+        *LEFT.lock().unwrap() = Some(left.len());
     }));
     reader
 }
@@ -74,14 +72,17 @@ impl Guest for Module {
             }
             "hold" | "read" => match notes::read(host::begin(), SIZE as u64).await {
                 Ok(stream) if name == "hold" => {
-                    HELD.set(Some(stream));
+                    *HELD.lock().unwrap() = Some(stream);
                     "holding".into()
                 }
                 Ok(stream) => format!("{} bytes", count(stream).await),
                 Err(error) => format!("{error:?}"),
             },
-            "resume" => format!("{} bytes", count(HELD.take().unwrap()).await),
-            "status" => match LEFT.get() {
+            "resume" => {
+                let stream = HELD.lock().unwrap().take().unwrap();
+                format!("{} bytes", count(stream).await)
+            }
+            "status" => match *LEFT.lock().unwrap() {
                 Some(left) => format!("{left} left"),
                 None => "writing".into(),
             },
@@ -103,15 +104,15 @@ impl Guest for Module {
                 Ok(_) => "watching".into(),
                 Err(error) => format!("{error:?}"),
             },
-            "later" => match KEPT.take() {
-                Some(caller) => {
-                    let copy = caller.copy();
-                    drop(caller);
-                    drop(copy);
-                    "copied".into()
-                }
-                None => "none".into(),
-            },
+            "later" => {
+                let Some(caller) = KEPT.lock().unwrap().take() else {
+                    return "none".into();
+                };
+                let copy = caller.copy();
+                drop(caller);
+                drop(copy);
+                "copied".into()
+            }
             "ping" => "alive".into(),
             _ => panic!("unknown scenario"),
         }
@@ -134,7 +135,7 @@ impl exports::argone::routing::notes::Guest for Module {
                 .collect());
         }
         if prefix == "defer" {
-            KEPT.set(Some(caller));
+            *KEPT.lock().unwrap() = Some(caller);
         }
         Ok(vec![Note {
             id: 42,
