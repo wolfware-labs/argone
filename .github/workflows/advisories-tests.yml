@@ -6,8 +6,6 @@ on:
     # A new base changes the merge under test.
     types: [opened, synchronize, reopened, edited]
     paths:
-      - .cargo/advisory-exceptions.toml
-      - .cargo/audit.toml
       - .github/workflows/advisories.yml
       - .github/workflows/advisories-tests.yml
       - tools/check_advisories.py

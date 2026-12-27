@@ -22,10 +22,10 @@ GitHub schedules **Advisories** for 05:17 UTC each day on `main`.
 The [Advisory tests workflow](../.github/workflows/advisories-tests.yml)
 has no schedule. You can run either workflow manually from the Actions tab.
 
-Both workflows run when a pull request changes the advisory settings,
-the check script, its tests or the **Advisories** workflow. A change
-to the root `Cargo.lock` triggers only **Advisories**. Editing the
-test workflow itself runs just the tests.
+Both workflows run when a pull request changes the check script, its
+tests or the **Advisories** workflow. A change to the advisory settings
+or the root `Cargo.lock` triggers only **Advisories**. Editing the test
+workflow itself runs just the tests.
 
 ## Read a failure
 
