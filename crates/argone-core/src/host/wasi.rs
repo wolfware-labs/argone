@@ -231,11 +231,12 @@ mod tests {
     #[test]
     fn nanoseconds_always_count_forward() {
         let epoch = SystemTime::UNIX_EPOCH;
+        // Windows represents SystemTime in 100 ns steps.
         for (time, seconds, nanoseconds) in [
             (epoch - Duration::from_secs(1), -1, 0),
-            (epoch - Duration::from_nanos(1), -1, 999_999_999),
+            (epoch - Duration::from_nanos(100), -1, 999_999_900),
             (epoch, 0, 0),
-            (epoch + Duration::from_nanos(1), 0, 1),
+            (epoch + Duration::from_nanos(100), 0, 100),
         ] {
             let now = system_time(time);
             assert_eq!((now.seconds, now.nanoseconds), (seconds, nanoseconds));
