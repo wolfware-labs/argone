@@ -122,6 +122,9 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.stop.sleeping` | Stop a module during a one-hour sleep and wait for its report |
 | `host.stop.waiting` | Stop a caller with one pending request, check the interrupted answer and wait for the report |
 | `host.tick` | Advance the tick number and engine epoch while a module computes |
+| `host.wasi.print` | Write one short line to a module log with room for the line |
+| `host.wasi.print.full` | Write the same line to a full log and discard the oldest line |
+| `host.output.full` | Read a full 64 KiB log and replace carriage returns with spaces |
 | `host.wasi.random` | Read 64 KiB of random bytes into a module |
 | `host.wasi.sleep` | Set a timer for one nanosecond and wait for it to wake the module |
 | `host.exit` | Run a loaded Rust program that exits with code 3 and wait for the report |

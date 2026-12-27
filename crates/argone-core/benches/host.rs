@@ -75,6 +75,7 @@ fn main() -> io::Result<()> {
 
     cached_starts(&engine)?;
     system_interfaces(&engine)?;
+    output(&engine)?;
     open(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
@@ -734,6 +735,74 @@ fn system_interfaces(engine: &TimedEngine) -> io::Result<()> {
     source(&host, &id);
     bench::measure("host.exit", 1, exit)
 }
+
+fn output(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add("print", PRINT);
+    let limits = Limits::default();
+    let (host, reports) = files.open(engine.clone(), limits, |_| Ok(()));
+    let print = || block_on(command(black_box(&host), &id)).unwrap();
+    let read = || black_box(&host).output(&id).unwrap();
+    let line = "hello! \n";
+    let lines = limits.log / line.len();
+    assert_eq!(
+        block_on(command(&host, &id)),
+        Ok((line.len() as u32) << 4),
+        "{:?}",
+        reports.recv_timeout(WAIT)
+    );
+    assert_eq!(read().text, line);
+    bench::measure("host.wasi.print", (lines - 1) as u64, print)?;
+    assert_eq!(read().dropped, 0);
+    print();
+    assert_eq!(read().dropped, line.len() as u64);
+    bench::measure("host.wasi.print.full", 1000, print)?;
+    let full = read();
+    assert_eq!(full.dropped, 1001 * line.len() as u64);
+    assert_eq!(full.text, line.repeat(lines));
+    bench::measure("host.output.full", 1000, read)
+}
+
+const PRINT: &str = r#"(component
+    (import "wasi:cli/types@0.3.0" (instance $types
+        (type $code (enum "io" "illegal-byte-sequence" "pipe"))
+        (export "error-code" (type (eq $code)))))
+    (alias export $types "error-code" (type $code))
+    (type $stream (stream u8))
+    (type $done (future (result (error $code))))
+    (import "wasi:cli/stdout@0.3.0" (instance $out
+        (export "write-via-stream" (func (param "data" $stream) (result $done)))))
+    (alias export $out "write-via-stream" (func $out))
+    (core module $data
+        (memory (export "memory") 1)
+        (data (i32.const 0) "hello!\0d\0a"))
+    (core instance $data (instantiate $data))
+    (alias core export $data "memory" (core memory $memory))
+    (core func $output (canon lower (func $out)))
+    (core func $new (canon stream.new $stream))
+    (core func $write (canon stream.write $stream async (memory $memory)))
+    (core func $close (canon stream.drop-writable $stream))
+    (core func $drop (canon future.drop-readable $done))
+    (core module $m
+        (import "" "output" (func $output (param i32) (result i32)))
+        (import "" "new" (func $new (result i64)))
+        (import "" "write" (func $write (param i32 i32 i32) (result i32)))
+        (import "" "close" (func $close (param i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (func (export "ping") (result i32) (local $ends i64) (local $writer i32) (local $done i32)
+            (local.set $ends (call $new))
+            (local.set $writer (i32.wrap_i64 (i64.shr_u (local.get $ends) (i64.const 32))))
+            (local.set $done (call $output (i32.wrap_i64 (local.get $ends))))
+            (call $write (local.get $writer) (i32.const 0) (i32.const 8))
+            (call $close (local.get $writer))
+            (call $drop (local.get $done))))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "output" (func $output))
+        (export "new" (func $new))
+        (export "write" (func $write))
+        (export "close" (func $close))
+        (export "drop" (func $drop))))))
+    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
 
 const SLEEP: &str = r#"(component
     (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
