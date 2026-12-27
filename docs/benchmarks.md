@@ -221,10 +221,10 @@ each return value through the same function and drops it before the next
 iteration. Its total includes that drop. Divide by the count for a mean
 cost per operation.
 
-Call `snapshot()` only when `cfg!(target_os = "linux")` is true. Write
-the sample with `sample.write_record(output, name)`. The name follows
-the same rules as `measure`. Keep the workload and its checks on every
-system.
+`snapshot()` returns no sample outside Linux and an error if the
+Linux probe fails. Write a sample with
+`sample.write_record(output, name)`. The name follows the same rules
+as `measure`. Keep the workload and its checks on every system.
 
 For event latency, include the [latency writer](../tools/bench/latency.rs)
 and call `latency::write_record(output, name, id, start, end)` once per
@@ -318,9 +318,9 @@ passes or fails. The launcher currently exits without opening a window.
 
 | Measure | Reference point | What we still need |
 |---|---|---|
-| Warm startup | 200 ms | A project window that accepts typing. Time from launch until the editor accepts input. |
+| Warm startup | 200 ms | A project window that accepts typing (#42). Time from launch until the editor accepts input. |
 | Editor keypress to frame submission | 8 ms | A way to pair each keystroke with the submitted frame showing its edit in the drawing spike (#17). |
-| Memory with a Rust project of about 50,000 lines | 150 MB | A window that opens a project. Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
+| Memory with a Rust project of about 50,000 lines | 150 MB | A window that opens a project (#47). Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
 | Terminal keypress to echoed frame | 8 ms | A terminal that passes input through the WebAssembly module and draws the echo (#19). |
 | Terminal output | 100 MB/s without freezing | A terminal renderer that counts bytes drawn and a way to verify continued response to input during the stream (#19). |
 
