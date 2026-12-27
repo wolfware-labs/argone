@@ -58,7 +58,7 @@ The release has failed, even if every feature works, when:
 - Linux means X11 and Wayland, with IME input and HiDPI, as artic provides them.
 - One process per project window in the MVP: each has its own workbench, and the performance figures are per window.
   (artic has no multiple windows yet.)
-- Linux first. CI builds and tests macOS and Windows from the start.
+- Linux first. CI builds and tests macOS and Windows from the start. At the MVP they build from source and have no package.
 - Code taken from OpenIDEA (Apache-2.0) keeps its license header and notices, and changed files say so.
   A `NOTICE` file lists the source. Argone uses its own name, logo and icons,
   never those of another IDE.

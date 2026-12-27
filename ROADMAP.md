@@ -11,6 +11,9 @@ figures it touches and publishes them as they are.
 | MVP | M0 to M7 | Daily Rust work through the Rust workbench, and plugins you can write |
 | After the MVP | M8, M9 | Settings that follow you, and shared workbenches and plugins |
 
+At the MVP, Argone ships as a Linux package. On macOS and Windows it builds from source and passes its tests, with no
+package yet. Packages for them come in a later milestone.
+
 ## M0: Groundwork and proof
 
 Done when: CI on Linux, macOS and Windows, the module boundary check and benchmarks exist, and each spike has a written result with numbers.
@@ -18,7 +21,7 @@ Done when: CI on Linux, macOS and Windows, the module boundary check and benchma
 - [x] **C0.1 Workspace and repository layout:** the crates of the design exist and build.
 - [x] **C0.2 CI on three platforms:** format, lint, tests and build run on every pull request.
 - [x] **C0.3 Module boundary check:** CI fails when a module depends on another module.
-- [ ] **C0.4 Benchmark harness:** startup, keypress-to-frame and memory are measured in release builds and set beside the design's reference points.
+- [x] **C0.4 Benchmark harness:** a shared timer and a Linux memory probe write records in one format, and the result tables are generated from them. C2.2 measures startup and C2.7 measures memory.
 - [ ] **C0.5 Spike: drawing code with artic:** a 10,000-line file scrolls and accepts typing; keypress-to-frame and memory are reported.
 - [x] **C0.6 Spike: WASM call and copy cost:** the latency of component calls, streams and passing large text is reported.
 - [ ] **C0.7 Spike: terminal output through WASM:** throughput and echo latency of a terminal running as a module are reported.
@@ -55,18 +58,19 @@ then the minimal module (`features/minimal`) takes their place in these checks.
 - [ ] **C1.16 Absent-module tests:** CI builds and tests with each WASM module left out, and each new module joins.
 - [ ] **C1.17 Permission prompts:** grant a plugin's capabilities (Argone's signed modules skip this), and approve each program, pinned by hash, for plugins and Argone's modules. Only the core draws these prompts and only your input answers them; a test shows a module cannot cover or answer one. Apply the same safeguards to the file dialog.
 - [ ] **C1.18 Linux package:** a downloadable Argone with its modules inside, built in CI from a tag, with a checksum and a signature or attestation to verify.
+- [ ] **C1.24 Module activity list:** a list shows each running module's CPU use, computing time, unanswered requests and memory, and you can stop a module from it.
 
 ## M2: Editor
 
 Done when: You can open a folder and edit its files comfortably.
 
 - [x] **C2.1 Text buffer:** a rope with byte offsets, undo and redo, and a limit on the undo history that its caller sets.
-- [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps, and the undo history limit comes from the settings. The program links the editor in through `argone-abi`, and still runs when a workbench leaves it out.
+- [ ] **C2.2 Editing view:** cursor, selection, clipboard, input methods and scrolling; typing is grouped into undo steps, and the undo history limit comes from the settings. The program links the editor in through `argone-abi`, and still runs when a workbench leaves it out. Warm startup and the time from keypress to frame are measured and published.
 - [ ] **C2.3 Multiple cursors and column selection:** Alt+J adds the next occurrence to the selection, and column mode selects a rectangle.
 - [ ] **C2.4 Syntax highlighting:** Rust, TOML, Markdown and JSON.
 - [ ] **C2.5 Open, save and autosave:** files save after a typing pause and external changes are picked up. The [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views) uses the C1.8 dialog to open and save files inside and outside the project.
 - [ ] **C2.6 Tabs and splits:** open files in the shell's tabs, reorder and close tabs and split the main area.
-- [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete.
+- [ ] **C2.7 Project tool window:** the file tree with create, rename, move and delete. Memory with a medium Rust project open is measured and published.
 - [ ] **C2.8 Find and replace:** in the file, by the editor, and across the project, by the `search` module.
 - [ ] **C2.9 Local history:** earlier versions of a file can be compared and restored without Git. Use the [`files` module](docs/design/2026-12-22-argone-ide-design.md#files-and-views).
 - [ ] **C2.10 Diff view and embedded editor:** views from the editor module that another module can use to compare and to edit text under the [access rules](docs/design/2026-12-22-argone-ide-design.md#access-rules).
