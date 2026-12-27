@@ -2,6 +2,7 @@
 
 use super::State;
 use futures_channel::oneshot;
+use std::fmt;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -13,6 +14,17 @@ use wasmtime::{Result, StoreContextMut};
 
 struct TerminalInput;
 struct TerminalOutput;
+
+#[derive(Debug)]
+pub(super) struct Exited(pub u8);
+
+impl fmt::Display for Exited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "module exited with code {}", self.0)
+    }
+}
+
+impl std::error::Error for Exited {}
 
 #[derive(Clone, Copy, ComponentType, Lower, Lift)]
 #[component(enum)]
@@ -85,11 +97,11 @@ pub(super) fn link_wasi(linker: &mut Linker<State>) -> Result<()> {
     env.func_wrap("get-initial-cwd", |_, ()| Ok((None::<String>,)))?;
 
     let mut exit = linker.instance("wasi:cli/exit@0.3.0")?;
-    exit.func_wrap("exit", |_, (_status,): (Result<(), ()>,)| -> Result<()> {
-        wasmtime::bail!("module exited")
+    exit.func_wrap("exit", |_, (status,): (Result<(), ()>,)| -> Result<()> {
+        Err(Exited(u8::from(status.is_err())).into())
     })?;
-    exit.func_wrap("exit-with-code", |_, (_code,): (u8,)| -> Result<()> {
-        wasmtime::bail!("module exited")
+    exit.func_wrap("exit-with-code", |_, (code,): (u8,)| -> Result<()> {
+        Err(Exited(code).into())
     })?;
 
     linker.instance("wasi:cli/types@0.3.0")?;

@@ -263,3 +263,50 @@ fn zero_and_past_waits_return_and_a_future_mark_is_reached() {
         reports.recv_timeout(WAIT)
     );
 }
+
+#[test]
+fn a_program_that_exits_ends_only_itself() {
+    let mut files = Files::new();
+    let id = files.add_guest("exit");
+    let peer = files.add("peer", super::support::PING);
+    let (host, reports) = open(&files);
+    assert_eq!(wait(command(&host, &peer)), Ok(42));
+    assert_eq!(wait(run_guest(&host, &id)), Err(RequestError::Interrupted));
+    assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Exited(3))));
+    assert_eq!(wait(command(&host, &peer)), Ok(42));
+}
+
+#[test]
+fn both_exit_calls_report_the_code() {
+    for (name, parameter, value, expected) in [
+        ("exit", "(result)", 0, 0),
+        ("exit", "(result)", 1, 1),
+        ("exit-with-code", "u8", 0, 0),
+        ("exit-with-code", "u8", 255, 255),
+    ] {
+        let component = format!(
+            r#"(component
+            (import "wasi:cli/exit@0.3.0" (instance $exit
+                (export "{name}" (func (param "status" {parameter})))))
+            (alias export $exit "{name}" (func $exit))
+            (core func $exit (canon lower (func $exit)))
+            (core module $m
+                (import "" "exit" (func $exit (param i32)))
+                (func (export "ping") (result i32)
+                    (call $exit (i32.const {value}))
+                    i32.const 42))
+            (core instance $i (instantiate $m (with "" (instance (export "exit" (func $exit))))))
+            (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#
+        );
+        let (module, reports) = module(&component, |_| Ok(()));
+        assert_eq!(
+            wait(super::support::ping(&module)),
+            Err(RequestError::Interrupted)
+        );
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Ok(Ended::Exited(expected)),
+            "{name}, {value}"
+        );
+    }
+}
