@@ -55,6 +55,11 @@ impl Limits {
         let mut store = Store::new(engine, state);
         store.limiter(|state| &mut state.budget);
         store.set_max_component_handles(self.handles);
+        // Some entries in this table have no handle in the module.
+        store
+            .concurrent_resource_table()
+            .expect("the host engine enables concurrency")
+            .set_max_capacity(self.async_entries);
         // Allow the host to refuse data above one peer's share before Wasmtime traps.
         store.set_hostcall_fuel(self.requests.bytes_per_peer.saturating_mul(2));
         store.set_epoch_deadline(1);

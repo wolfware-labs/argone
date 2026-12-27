@@ -317,9 +317,13 @@ be measured against a real module.
 | Tables | 64 |
 | Instances | 256 |
 | Component handles, including the startup thread | 4,096 |
+| Streams, futures, tasks and threads in Wasmtime | 16,384 |
 | Caller chains | 1,024 |
 | Standard output and standard error together | 64 KiB per module |
 | Data copied on a host call | 64 MiB |
+
+Some entries in Wasmtime's table need no handle in the module, so the
+table has its own limit and reaching it ends the module.
 
 The 256 MiB limit applies to each module. There is no total for all of them, so 100 modules can reach 25 GiB.
 The totals for requests, answers and events limit only what the core holds for modules.

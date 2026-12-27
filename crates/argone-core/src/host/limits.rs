@@ -14,6 +14,8 @@ pub struct Limits {
     pub ticks: u64,
     /// Maximum number of component handles in the store.
     pub handles: usize,
+    /// Maximum entries for streams, futures, tasks and threads in Wasmtime's table.
+    pub async_entries: usize,
     /// Maximum caller chains held by one module.
     pub callers: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
@@ -49,6 +51,7 @@ impl Default for Limits {
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            async_entries: 16_384,
             callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,

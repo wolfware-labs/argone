@@ -111,6 +111,71 @@ fn a_program_that_uses_files_does_not_load() {
     );
 }
 
+fn check_input_limit(after_read: &str, reason: &str) {
+    let component = format!(
+        r#"(component
+        (import "wasi:cli/types@0.3.0" (instance $types
+            (type $code (enum "io" "illegal-byte-sequence" "pipe"))
+            (export "error-code" (type (eq $code)))))
+        (alias export $types "error-code" (type $code))
+        (type $done (future (result (error $code))))
+        (import "wasi:cli/stdin@0.3.0" (instance $in
+            (export "read-via-stream" (func (result (tuple (stream u8) $done))))))
+        (import "wasi:cli/stdout@0.3.0" (instance $out
+            (export "write-via-stream" (func (param "data" (stream u8)) (result $done)))))
+        (alias export $in "read-via-stream" (func $read))
+        (alias export $out "write-via-stream" (func $write))
+        (core module $storage (memory (export "memory") 1))
+        (core instance $storage (instantiate $storage))
+        (alias core export $storage "memory" (core memory $memory))
+        (core func $read (canon lower (func $read) (memory $memory)))
+        (core func $write (canon lower (func $write)))
+        (core func $drop (canon future.drop-readable $done))
+        (core module $m
+            (import "" "memory" (memory 1))
+            (import "" "read" (func $read (param i32)))
+            (import "" "write" (func $write (param i32) (result i32)))
+            (import "" "drop" (func $drop (param i32)))
+            (func (export "ping") (result i32) (local $count i32)
+                (loop $next
+                    (call $read (i32.const 0))
+                    {after_read}
+                    (local.set $count (i32.add (local.get $count) (i32.const 1)))
+                    (br_if $next (i32.lt_u (local.get $count) (i32.const 10000))))
+                local.get $count))
+        (core instance $i (instantiate $m (with "" (instance
+            (export "memory" (memory $memory))
+            (export "read" (func $read))
+            (export "write" (func $write))
+            (export "drop" (func $drop))))))
+        (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#
+    );
+    let mut files = Files::new();
+    let id = files.add("input", &component);
+    let (host, reports) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Err(RequestError::Interrupted));
+    let (module, end) = reports.recv_timeout(WAIT).unwrap();
+    assert_eq!(module, id);
+    assert!(
+        matches!(&end, Ended::Failed(text) if text.contains(reason)),
+        "{end:?}"
+    );
+}
+
+#[test]
+fn piped_input_cannot_outgrow_the_limit() {
+    check_input_limit(
+        "(call $drop (i32.load (i32.const 4)))
+         (call $drop (call $write (i32.load (i32.const 0))))",
+        "resource table has no free keys",
+    );
+}
+
+#[test]
+fn keeping_both_input_handles_reaches_the_handle_limit_first() {
+    check_input_limit("", "store handle limit exceeded");
+}
+
 fn load(imports: &str) -> Ended {
     let (module, reports) = module(imports, |_| Ok(()));
     let answer = simple_request(

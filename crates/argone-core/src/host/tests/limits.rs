@@ -46,6 +46,7 @@ fn default_limits_are_the_documented_ones() {
             memory: 256 << 20,
             ticks: 50,
             handles: 4096,
+            async_entries: 16_384,
             callers: 1024,
             unfinished: 512,
             total_bytes: 512 << 20,
