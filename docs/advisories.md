@@ -21,7 +21,7 @@ only in a crate's own repository.
 GitHub schedules the check for 05:17 UTC each day on `main`. The daily
 run skips the tests. The workflow runs both the check and its tests
 when you start it manually or when a pull request changes the
-workflow, script, tests or advisory settings.
+root `Cargo.lock` file, workflow, script, tests or advisory settings.
 
 ## Read a failure
 

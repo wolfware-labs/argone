@@ -11,6 +11,7 @@ on:
       - .cargo/advisory-exceptions.toml
       - .cargo/audit.toml
       - .github/workflows/advisories.yml
+      - Cargo.lock
       - tools/check_advisories.py
       - tools/test_check_advisories.py
 
