@@ -27,7 +27,7 @@ use wasmtime::component::{Component, Linker};
 /// What prompted a request, which account pays and whether a restart is allowed.
 #[derive(Clone, Copy)]
 pub enum Source<'a> {
-    /// A user action may start a stopped or failed module.
+    /// A user action may restart a module that has ended.
     User,
     /// Background work from the core may start a module for the first time.
     Core,
@@ -429,7 +429,7 @@ impl Host {
     }
 
     /// Queue work even while the receiver loads. Only user actions can restart
-    /// a stopped or failed module. This makes no permission check.
+    /// a module that has ended. This makes no permission check.
     pub fn request<T: Send + 'static>(
         &self,
         receiver: &ModuleId,

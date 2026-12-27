@@ -58,7 +58,7 @@ pub enum Start {
     Loading,
     /// Use the already loaded module.
     Active,
-    /// Wait for a user action to restart a stopped or failed module.
+    /// Wait for a user action to restart a module that has ended.
     Down,
     /// Skip the module because it is unknown or disabled.
     NotEnabled,
@@ -166,7 +166,7 @@ impl Registry {
         stopped
     }
 
-    /// Enabled modules in ID order, including stopped and failed modules.
+    /// Enabled modules in ID order, including those that have ended.
     pub fn enabled(&self) -> impl Iterator<Item = &ModuleId> {
         self.modules
             .iter()
@@ -192,8 +192,8 @@ impl Registry {
     }
 
     /// Lists providers of a service in ID order. Enabled modules provide
-    /// services before they start and while loading. A stopped or failed
-    /// module provides nothing until it starts again.
+    /// services before they start and while loading. A module that has
+    /// ended provides nothing until it starts again.
     pub fn providers(&self, service: &str) -> impl Iterator<Item = &ModuleId> {
         self.available_modules()
             .filter_map(move |(id, module)| module.services.contains(service).then_some(id))

@@ -114,7 +114,7 @@ It skips entries larger than that limit.
 receiver gets. The chain lists each module identity once, in the
 order it first received the request.
 
-| Source | Account | Chain | Can restart a stopped or failed module |
+| Source | Account | Chain | Can restart a module that has ended |
 |---|---|---|---|
 | `User` | Core | Receiver alone | Yes |
 | `Core` | Core | Receiver alone | No |
@@ -242,7 +242,7 @@ the host skipped. This works because the subscriber reads the current
 state. If the caller table is full when an event arrives, the host sets
 the flag. The next delivery that runs carries it. If the host skips
 the last event and nothing else is queued, the subscriber learns about
-it only when another event arrives. A stopped or failed module gets no
+it only when another event arrives. A module that has ended gets no
 flag for the time it was down.
 
 `call` runs once per delivery on the subscriber's thread. A panic in
