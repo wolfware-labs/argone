@@ -1,8 +1,8 @@
 //! Run components against the host's system interfaces.
 
 use super::support::{
-    Files, Reports, WAIT, command, module, open, random_component, run_guest, simple_request,
-    test_permits, wait, without_caller,
+    Files, Reports, WAIT, command, module, open, random_component, report_while_ticking, run_guest,
+    simple_request, test_permits, wait, without_caller,
 };
 use crate::host::{
     Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
@@ -81,16 +81,11 @@ fn a_program_that_prints_without_end_is_stopped() {
         std::thread::sleep(Duration::from_millis(1));
     }
 
-    let start = Instant::now();
-    let report = loop {
-        assert!(start.elapsed() < WAIT, "the guest kept printing");
-        tick();
-        match reports.recv_timeout(Duration::from_millis(1)) {
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            report => break report,
-        }
-    };
-    assert_eq!(report, Ok((id, Ended::Overran)));
+    assert_eq!(
+        report_while_ticking(&reports, WAIT, tick),
+        Ok((id, Ended::Overran)),
+        "the guest kept printing"
+    );
     assert_eq!(wait(answer), Err(RequestError::Interrupted));
 }
 

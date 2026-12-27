@@ -7,7 +7,7 @@ use futures_executor::block_on;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,22 +50,56 @@ fn guest(name: &str) -> Vec<u8> {
 impl Files {
     pub fn add_guest(&mut self, name: &str) -> ModuleId {
         let id = self.add_bytes(name, &guest(name), &[]);
-        self.code = Some(
-            std::env::current_exe()
-                .unwrap()
-                .with_file_name("guest-code"),
-        );
+        let folder = std::env::current_exe()
+            .unwrap()
+            .with_file_name("guest-code");
+        self.warm_guest(&id, folder.join(name));
+        id
+    }
+
+    fn warm_guest(&mut self, id: &ModuleId, folder: PathBuf) {
+        self.code = Some(folder);
+        self.compile_guest(id);
+        let saved = fs::read_dir(self.code.as_ref().unwrap())
+            .unwrap()
+            .any(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                let bytes = name.as_encoded_bytes();
+                bytes.len() == 64
+                    && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && entry.file_type().unwrap().is_file()
+            });
+        assert!(saved, "no compiled code for {id}");
+    }
+
+    fn compile_guest(&self, id: &ModuleId) {
+        static WARMING: Mutex<()> = Mutex::new(());
+        let _turn = WARMING.lock().unwrap();
         let (host, _) = self.open(engine().unwrap(), Limits::default(), |_| Ok(()));
         let noop = without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) })));
-        let answer = host.request(&id, Source::User, 0, noop);
+        let answer = host.request(id, Source::User, 0, noop);
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
             let _ = send.send(block_on(answer));
         });
         // A refused import still leaves compiled code in the cache.
         let _ = receive.recv_timeout(BUILD_LIMIT).unwrap();
-        id
     }
+}
+
+#[test]
+#[should_panic(expected = "no compiled code for test.exit")]
+fn a_skipped_warm_up_is_reported() {
+    use argone_policy::folder::{self, Contents};
+
+    let mut files = Files::new();
+    let id = files.add_bytes("exit", &guest("exit"), &[]);
+    let folder = files.paths[&id].with_file_name("code");
+    folder::create(&folder, Contents::Rebuilt).unwrap();
+    let lock = fs::File::create_new(folder.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    files.warm_guest(&id, folder);
 }
 
 pub fn run_guest(host: &Host, id: &ModuleId) -> Answer<()> {
