@@ -11,12 +11,13 @@ use argone_policy::module_file::FileError;
 use argone_policy::registry::LoadId;
 use futures_executor::block_on;
 use futures_util::FutureExt;
+use futures_util::future::join_all;
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::hint::black_box;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
@@ -102,13 +103,16 @@ fn cached_starts(engine: &TimedEngine) -> io::Result<()> {
         folder::create(&folder, Contents::Rebuilt)?;
         Ok(folder)
     };
-    let check = |files: &Files| -> io::Result<BTreeSet<OsString>> {
+    let names = |folder: &Path| -> io::Result<BTreeSet<OsString>> {
+        fs::read_dir(folder)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    };
+    let check = |files: &Files| {
         let (running, answer) = start_small(files, engine, &id);
         assert_eq!(answer, 42);
         stop(running);
-        fs::read_dir(files.code.as_ref().unwrap())?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect()
+        names(files.code.as_ref().unwrap())
     };
 
     files.code = Some(prepare("stored")?);
@@ -132,7 +136,38 @@ fn cached_starts(engine: &TimedEngine) -> io::Result<()> {
     expected.extend((256..511).map(|n| OsString::from(format!("{n:064x}"))));
     assert_eq!(check(&files)?, expected);
     files.code = Some(full_cache(prepare("trim")?)?);
-    bench::measure("host.start.trim", 1, || start_small(&files, engine, &id))
+    bench::measure("host.start.trim", 1, || start_small(&files, engine, &id))?;
+
+    let locked = prepare("locked")?;
+    let lock = File::create_new(locked.join("lock"))?;
+    lock.try_lock().unwrap();
+    files.code = Some(locked.clone());
+    bench::measure("host.start.locked", 20, || {
+        assert_eq!(start_small(&files, engine, &id).1, 42);
+    })?;
+    assert_eq!(names(&locked)?, BTreeSet::from([OsString::from("lock")]));
+    lock.unlock()?;
+
+    for i in 1..8 {
+        files.add(&format!("module{i}"), PING);
+    }
+    let folders = (0..20)
+        .map(|n| prepare(&format!("shared-{n}")))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut next = folders.iter();
+    bench::measure("host.start.stored.8", folders.len() as u64, || {
+        files.code = Some(next.next().unwrap().clone());
+        let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        let answers = files.paths.keys().map(|id| command(&host, id));
+        assert_eq!(block_on(join_all(answers)), [Ok(42); 8]);
+    })?;
+    for folder in folders {
+        let mut entries = names(&folder)?;
+        assert!(entries.remove(OsStr::new("lock")));
+        assert_eq!(entries.len(), 8);
+        assert!(entries.iter().all(|name| name.len() == 64));
+    }
+    Ok(())
 }
 
 fn full_cache(folder: PathBuf) -> io::Result<PathBuf> {

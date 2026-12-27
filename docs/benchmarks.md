@@ -74,7 +74,7 @@ event from one update cannot satisfy the next wait.
 
 Run the [host benchmark](../crates/argone-core/benches/host.rs) from
 the workspace root. It uses small components written as WebAssembly
-text and checks each operation before timing it.
+text and checks the result of each operation.
 
 ```sh
 cargo bench --locked -p argone-core --bench host --profile release
@@ -85,6 +85,8 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
+| `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
+| `host.start.locked` | Compile a component while another writer holds the lock, skip the save and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight module files without starting them |
 | `host.open.refused` | Open a workbench with one file above its size limit |
