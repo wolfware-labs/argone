@@ -1,6 +1,11 @@
 //! Check the manifest bytes, declarations and module identity.
 
-use argone_policy::manifest::{CommandRef, Entry, ManifestError, embed, identify, parse, read};
+use std::collections::BTreeSet;
+
+use argone_policy::capability::Capability;
+use argone_policy::manifest::{
+    Command, CommandRef, Contract, Entry, ManifestError, embed, identify, parse, read,
+};
 use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::signature::{PublicKey, verify};
 use argone_policy::signer::{Signer, TrustedKeys};
@@ -23,14 +28,26 @@ name = 'Hello'
 version = '1.2.3'
 interface = '0.1.0'
 description = 'Says hello.'
-services = ['argone:text/changes@0.1.0']
-subscriptions = ['argone:text/saved@0.1.0']
+capabilities = ['read-files', 'network:example.org', 'storage']
+subscriptions = ['argone:text/saved@0.1']
 menu = ['dev.example.hello.greet', 'git.commit']
 toolbar = ['dev.example.hello.greet']
+
+[[services]]
+name = 'argone:text/changes@0.1'
+requires = ['read-files']
+reveals = ['network:example.org']
+
+[[events]]
+name = 'argone:text/changes@0.1'
+requires = []
+reveals = ['read-files']
 
 [[commands]]
 id = 'greet'
 label = 'Say hello'
+requires = ['network:example.org']
+reveals = []
 
 [[tool-windows]]
 id = 'log'
@@ -53,13 +70,38 @@ fn reads_what_was_embedded() {
     assert_eq!(manifest.version.to_string(), "1.2.3");
     assert_eq!(manifest.interface.to_string(), "0.1.0");
     assert_eq!(manifest.description, "Says hello.");
-    assert_eq!(manifest.services, ["argone:text/changes@0.1.0"]);
-    assert_eq!(manifest.subscriptions, ["argone:text/saved@0.1.0"]);
+    let network = Capability::Network("example.org".into());
+    assert_eq!(
+        manifest.capabilities,
+        BTreeSet::from([Capability::ReadFiles, network.clone(), Capability::Storage])
+    );
+    assert_eq!(
+        manifest.services,
+        [Contract {
+            name: "argone:text/changes@0.1".parse().unwrap(),
+            requires: BTreeSet::from([Capability::ReadFiles]),
+            reveals: BTreeSet::from([network.clone()]),
+        }]
+    );
+    assert_eq!(
+        manifest.events,
+        [Contract {
+            name: "argone:text/changes@0.1".parse().unwrap(),
+            requires: BTreeSet::new(),
+            reveals: BTreeSet::from([Capability::ReadFiles]),
+        }]
+    );
+    assert_eq!(
+        manifest.subscriptions,
+        ["argone:text/saved@0.1".parse().unwrap()]
+    );
     assert_eq!(
         manifest.commands,
-        [Entry {
+        [Command {
             id: "greet".into(),
-            label: "Say hello".into()
+            label: "Say hello".into(),
+            requires: BTreeSet::from([network]),
+            reveals: BTreeSet::new(),
         }]
     );
     assert_eq!(
@@ -212,12 +254,12 @@ fn requires_exactly_the_known_keys() {
         "Name = 'title'",
         "description = 1",
         "commands = [1]",
-        "commands = [['greet', 'Say hello']]",
+        "commands = [['greet', 'Say hello', [], []]]",
         "tool-windows = [['log', 'Greetings']]",
         "menu = 'item'",
         "tool_windows = []",
-        "commands = [{id='one', label='One', extra=1}]",
-        "commands = [{id='one', label='One', extra='two'}]",
+        "commands = [{id='one', label='One', requires=[], reveals=[], extra=1}]",
+        "commands = [{id='one', label='One', requires=[], reveals=[], extra='two'}]",
         "tool-windows = [{id='log'}]",
     ] {
         let text = format!("{HEAD}{extra}");
@@ -233,8 +275,11 @@ fn requires_exactly_the_known_keys() {
 
 #[test]
 fn accepts_every_toml_spelling_of_a_list() {
-    let inline = format!("{HEAD}\"commands\" = [{{id='greet',label=\"Say \\u0068ello\"}}]\n");
-    let tables = format!("{HEAD}[[commands]]\nid='greet'\nlabel='Say hello'\n");
+    let inline = format!(
+        "{HEAD}\"commands\" = [{{id='greet',label=\"Say \\u0068ello\",requires=[],reveals=[]}}]\n"
+    );
+    let tables =
+        format!("{HEAD}[[commands]]\nid='greet'\nlabel='Say hello'\nrequires=[]\nreveals=[]\n");
     let expected = parse(tables.as_bytes()).unwrap();
     assert_eq!(
         parse(inline.replace('\n', "\r\n").as_bytes()).unwrap(),
@@ -257,7 +302,7 @@ fn escapes_the_parser_message() {
     assert!(!short.ends_with("..."));
     for key in ["a".repeat(60_000), "\\u001B".repeat(5_000)] {
         let message = reason(&key);
-        assert_eq!(message.chars().count(), 203);
+        assert_eq!(message.chars().count(), 403);
         assert!(message.ends_with("..."));
     }
 }
@@ -269,7 +314,7 @@ fn own_entries_name_a_declared_command() {
             let text = format!("{HEAD}{list}=['{entry}']\n{declarations}");
             parse(text.as_bytes())
         };
-        let commands = "commands=[{id='greet', label='Say hello'}]";
+        let commands = "commands=[{id='greet', label='Say hello', requires=[], reveals=[]}]";
         assert!(check("dev.example.hello.greet", commands).is_ok());
         assert!(check("git.commit", "").is_ok());
         assert_eq!(
@@ -296,6 +341,9 @@ fn limits_every_text_the_core_draws() {
             let text = match field {
                 "name" => HEAD.replace("'Hello'", &format!("\"{value}\"")),
                 "description" => format!("{HEAD}description=\"{value}\""),
+                "commands" => format!(
+                    "{HEAD}[[commands]]\nid='greet'\nlabel=\"{value}\"\nrequires=[]\nreveals=[]"
+                ),
                 _ => format!("{HEAD}[[{field}]]\nid='greet'\nlabel=\"{value}\""),
             };
             parse(text.as_bytes())
@@ -338,37 +386,16 @@ fn refuses_values_outside_their_rules() {
         let text = HEAD.replace(line, &format!("{field} = '{bad}'"));
         assert_eq!(parse(text.as_bytes()), Err(ManifestError::Invalid(field)));
     }
-    for field in ["services", "subscriptions"] {
-        for value in [
-            "'a','a'",
-            "''",
-            "'X'",
-            "'a b'",
-            "'a_'",
-            &format!("'{}'", "a".repeat(129)),
-        ] {
-            assert_eq!(
-                parse(format!("{HEAD}{field}=[{value}]").as_bytes()),
-                Err(ManifestError::Invalid(field)),
-                "{value}"
-            );
-        }
-        assert!(
-            parse(
-                format!(
-                    "{HEAD}{field}=['{}', '@@::', 'a@1.0.0', 'a']",
-                    "a".repeat(128)
-                )
-                .as_bytes()
-            )
-            .is_ok()
-        );
-    }
     for field in ["commands", "tool-windows"] {
-        for value in [
-            "{id='a.b',label='A'}",
-            "{id='a',label='A'},{id='a',label='B'}",
-        ] {
+        let entry = |id: &str| {
+            let extra = if field == "commands" {
+                ",requires=[],reveals=[]"
+            } else {
+                ""
+            };
+            format!("{{id='{id}',label='A'{extra}}}")
+        };
+        for value in [entry("a.b"), format!("{},{}", entry("a"), entry("a"))] {
             assert_eq!(
                 parse(format!("{HEAD}{field}=[{value}]").as_bytes()),
                 Err(ManifestError::Invalid(field)),
@@ -414,6 +441,138 @@ fn versions_have_one_spelling_and_compare_as_numbers() {
     assert!("1.10.0".parse::<Version>().unwrap() > "1.9.9".parse().unwrap());
 }
 
+fn refuses_unnamed_tables(key: &str, positional: &str) {
+    for value in [positional, "'argone:a/b@1'", "2026-01-01"] {
+        let text = format!("{HEAD}{key}=[{value}]");
+        assert!(
+            matches!(parse(text.as_bytes()), Err(ManifestError::Malformed(_))),
+            "{key} {value}"
+        );
+    }
+}
+
+#[test]
+fn tables_take_named_fields_only() {
+    for key in ["services", "events"] {
+        refuses_unnamed_tables(key, "['argone:a/b@1',[],[]]");
+    }
+    refuses_unnamed_tables("commands", "['hello','Hello',[],[]]");
+    refuses_unnamed_tables("tool-windows", "['hello','Hello']");
+}
+
+#[test]
+fn requires_and_reveals_are_mandatory_subsets_without_storage() {
+    for (key, fields) in [
+        ("services", "name='argone:a/b@1'"),
+        ("events", "name='argone:a/b@1'"),
+        ("commands", "id='a',label='A'"),
+    ] {
+        let check = |extra: &str| {
+            let text =
+                format!("{HEAD}capabilities=['storage','network:a']\n{key}=[{{{fields},{extra}}}]");
+            parse(text.as_bytes())
+        };
+        assert!(check("requires=[],reveals=[]").is_ok());
+        for missing in [
+            "requires=[]",
+            "reveals=[]",
+            "requires=[],reveals=[],other=1",
+            "requires=[],reveals=[],reveals=[]",
+        ] {
+            assert!(
+                matches!(check(missing), Err(ManifestError::Malformed(_))),
+                "{key} {missing}"
+            );
+        }
+        for (side, other) in [("requires", "reveals"), ("reveals", "requires")] {
+            for value in [
+                "'storage'",
+                "'network:b'",
+                "'search'",
+                "'unknown'",
+                "'network:a','network:a'",
+            ] {
+                let extra = format!("{side}=[{value}],{other}=[]");
+                assert_eq!(
+                    check(&extra),
+                    Err(ManifestError::Invalid(key)),
+                    "{key} {extra}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn capabilities_must_be_known_and_distinct() {
+    for value in [
+        "'READ-FILES'",
+        "'read-files','read-files'",
+        "'network:a','network:a'",
+        "'network:example.org.'",
+    ] {
+        let text = format!("{HEAD}capabilities=[{value}]");
+        assert_eq!(
+            parse(text.as_bytes()),
+            Err(ManifestError::Invalid("capabilities")),
+            "{value}"
+        );
+    }
+    let empty = parse(HEAD.as_bytes()).unwrap();
+    assert!(empty.capabilities.is_empty());
+    assert!(empty.services.is_empty());
+    assert!(empty.events.is_empty());
+    assert!(empty.subscriptions.is_empty());
+}
+
+#[test]
+fn contract_lists_require_distinct_short_names() {
+    for key in ["services", "events", "subscriptions"] {
+        let entry = |name: &str| {
+            if key == "subscriptions" {
+                format!("'{name}'")
+            } else {
+                format!("{{name='{name}',requires=[],reveals=[]}}")
+            }
+        };
+        let check = |value: &str| parse(format!("{HEAD}{key}=[{value}]").as_bytes());
+        let valid = entry("argone:text/changes@0.1");
+        let longest = format!("argone:a/{}@1", "b".repeat(117));
+        assert!(check(&format!("{valid},{}", entry(&longest))).is_ok());
+        for name in [
+            "",
+            "X",
+            "a b",
+            "a_",
+            "a",
+            "@@::",
+            "a@1.0.0",
+            "argone:a/b@0.0.3",
+            &format!("{longest}0"),
+        ] {
+            assert_eq!(
+                check(&entry(name)),
+                Err(ManifestError::Invalid(key)),
+                "{key} {name}"
+            );
+        }
+        assert_eq!(
+            check(&format!("{valid},{valid}")),
+            Err(ManifestError::Invalid(key))
+        );
+        let error = check(&entry("argone:text/changes@0.1.3")).unwrap_err();
+        assert_eq!(
+            error,
+            ManifestError::FullVersion {
+                key,
+                short: "argone:text/changes@0.1".parse().unwrap()
+            }
+        );
+        assert!(error.to_string().contains(key));
+        assert!(error.to_string().contains("argone:text/changes@0.1"));
+    }
+}
+
 #[test]
 fn limits_size_and_items() {
     let mut text = HEAD.as_bytes().to_vec();
@@ -423,24 +582,30 @@ fn limits_size_and_items() {
     assert_eq!(parse(&text), Err(ManifestError::TooLarge));
     assert_eq!(embed(COMPONENT, &text), Err(ManifestError::TooLarge));
 
-    let services = |count| {
-        let mut text = format!("{HEAD}services = [");
-        for i in 0..count {
-            text.push_str(&format!("'s{i}',"));
-        }
-        text.push(']');
-        text
-    };
+    let mut items = format!("{HEAD}events=[");
+    for i in 0..239 {
+        items.push_str(&format!(
+            "{{name='argone:a/s{i}@1',requires=[],reveals=[]}},"
+        ));
+    }
+    items.push_str("]\n");
+    let capabilities = "'read-files','write-files','write-git','write-argone','watch-files','search','read-sources','run-programs','terminal','network:a'";
+    items.push_str(&format!("capabilities=[{capabilities},'storage']\n"));
+    items.push_str(&format!(
+        "services=[{{name='argone:a/b@1',requires=[{capabilities}],reveals=[{capabilities}]}}]\n"
+    ));
+    items.push_str("subscriptions=['argone:a/b@1']\nmenu=['x.a']\ntoolbar=['x.a']\n");
+    items.push_str(
+        "commands=[{id='a',label='A',requires=[],reveals=[]}]\ntool-windows=[{id='a',label='A'}]\n",
+    );
+    assert!(parse(items.as_bytes()).is_ok());
+    let extra = items.replace("menu=['x.a']", "menu=['x.a','x.b']");
+    assert_eq!(parse(extra.as_bytes()), Err(ManifestError::TooManyItems));
+    let before_checks = items.replace("menu=['x.a']", "menu=['bad','bad']");
     assert_eq!(
-        parse(services(257).as_bytes()),
+        parse(before_checks.as_bytes()),
         Err(ManifestError::TooManyItems)
     );
-    let mut items = services(251);
-    items.push_str("\nsubscriptions=['a']\nmenu=['x.a']\ntoolbar=['x.a']\n");
-    items.push_str("commands=[{id='a',label='A'}]\ntool-windows=[{id='a',label='A'}]");
-    assert!(parse(items.as_bytes()).is_ok());
-    let extra = items.replace("subscriptions=['a']", "subscriptions=['a','b']");
-    assert_eq!(parse(extra.as_bytes()), Err(ManifestError::TooManyItems));
     let deep = format!("{HEAD}services = {}", "[".repeat(30_000));
     assert!(matches!(
         parse(deep.as_bytes()),

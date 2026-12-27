@@ -1,7 +1,9 @@
 //! Check manifest subscriptions, delivery and the separate event budget.
 
 use super::loop_wait::LOOP_WAIT;
-use super::support::{Caller, Files, PING, WAIT, command, ping_call, wait, without_caller};
+use super::support::{
+    Caller, Files, PING, WAIT, command, contract, ping_call, wait, without_caller,
+};
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
@@ -22,7 +24,7 @@ pub(super) struct Event {
 pub(super) fn send(host: &Host, publisher: &Caller, event: &str, bytes: usize) -> Receiver<Event> {
     let (arrived, events) = mpsc::channel();
     host.publish(
-        event,
+        &contract(event),
         &publisher.id,
         publisher.load,
         &publisher.chain,
@@ -110,7 +112,7 @@ fn a_subscription_exists_before_the_module_runs() {
     files.add_with_subscriptions("off", PING, &["changed"]);
     let (host, _) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
     host.set_enabled(&BTreeSet::from([id.clone()]));
-    let subscriptions = host.subscriptions("changed");
+    let subscriptions = host.subscriptions(&contract("changed"));
     assert_eq!(subscriptions.len(), 1);
     assert_eq!(subscriptions[0].modules().len(), 1);
     assert_eq!(subscriptions[0].modules()[0].id(), &id);
@@ -120,7 +122,7 @@ fn a_subscription_exists_before_the_module_runs() {
 #[test]
 fn only_listed_events_are_delivered() {
     let (_files, host, caller, b) = start(Limits::default());
-    assert!(host.subscriptions("change").is_empty());
+    assert!(host.subscriptions(&contract("change")).is_empty());
     skipped(&send(&host, &caller, "change", 1));
     assert!(!host.running().contains_key(&b));
     assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
@@ -130,7 +132,7 @@ fn only_listed_events_are_delivered() {
 fn an_event_starts_its_subscriber() {
     let (_files, host, caller, b) = start(Limits::default());
     let event = receive(&send(&host, &caller, "changed", 1));
-    let subscriber = host.subscriptions("changed");
+    let subscriber = host.subscriptions(&contract("changed"));
     assert_eq!(event.receiver, b);
     assert_eq!(
         event.chain,
@@ -159,7 +161,7 @@ fn a_refused_thread_does_not_stop_delivery_to_another_subscriber() {
         Err(RecvTimeoutError::Timeout)
     );
     assert!(!host.running().contains_key(&b));
-    assert_eq!(host.subscriptions("changed").len(), 1);
+    assert_eq!(host.subscriptions(&contract("changed")).len(), 1);
     assert_eq!(receive(&events).receiver, c);
 }
 
@@ -186,7 +188,7 @@ fn an_event_does_not_restart_a_failed_subscriber() {
         reports.recv_timeout(WAIT),
         Ok((b.clone(), Ended::Failed("failed".into())))
     );
-    assert!(host.subscriptions("changed").is_empty());
+    assert!(host.subscriptions(&contract("changed")).is_empty());
     let _held = receive(&send(&host, &caller, "hold", 16));
     skipped(&send(&host, &caller, "changed", 5));
     assert!(!host.running().contains_key(&b));
@@ -273,7 +275,7 @@ fn an_event_over_the_limit_is_refused() {
     for event in ["changed", "unlisted"] {
         assert_eq!(
             host.publish(
-                event,
+                &contract(event),
                 &caller.id,
                 caller.load,
                 &caller.chain,
@@ -369,17 +371,24 @@ fn a_faulty_event_call_ends_only_its_subscriber() {
     let caller = Caller::get(&host, &a);
     let first = AtomicBool::new(true);
     let (send, received) = mpsc::channel();
-    let result = host.publish("changed", &a, caller.load, &caller.chain, 1, move |_| {
-        if first.swap(false, Ordering::Relaxed) {
-            panic!("failed to build the call");
-        }
-        let send = send.clone();
-        without_caller(Box::new(move |cx, _| {
-            let id = cx.with(|mut cx| cx.data_mut().identity().id().clone());
-            send.send(id).unwrap();
-            Box::pin(async { Ok(((), 0)) })
-        }))
-    });
+    let result = host.publish(
+        &contract("changed"),
+        &a,
+        caller.load,
+        &caller.chain,
+        1,
+        move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                panic!("failed to build the call");
+            }
+            let send = send.clone();
+            without_caller(Box::new(move |cx, _| {
+                let id = cx.with(|mut cx| cx.data_mut().identity().id().clone());
+                send.send(id).unwrap();
+                Box::pin(async { Ok(((), 0)) })
+            }))
+        },
+    );
     assert_eq!(result, Ok(()));
     let delivered = received.recv_timeout(WAIT).unwrap();
     assert_eq!(
@@ -452,7 +461,7 @@ fn an_old_run_cannot_publish_after_a_restart() {
     for size in [1, usize::MAX] {
         assert_eq!(
             host.publish(
-                "changed",
+                &contract("changed"),
                 &first.id,
                 first.load,
                 &first.chain,

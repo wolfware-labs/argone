@@ -3,24 +3,27 @@
 //! Use [`ModuleFile`](crate::module_file::ModuleFile) to check a module before
 //! running it. Tools that only inspect declarations can call [`read`] alone.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::capability::Capability;
 use crate::component::{Malformed, custom_sections, write_length};
-use crate::module::{Identity, ModuleError, ModuleId, Owner, is_part};
+use crate::contract::ContractName;
+use crate::module::{Identity, ModuleError, ModuleId, Owner};
 use crate::signature;
 use crate::signer::Signer;
-use crate::text::is_drawable;
 use crate::version::Version;
+
+mod document;
+pub use document::parse;
 
 const SECTION_NAME: &[u8] = b"argone:manifest";
 
 /// Maximum size of the TOML text, in bytes.
 pub const MAX_BYTES: usize = 64 * 1024;
-/// Maximum number of items across all six lists together.
+/// Maximum number of items across all top-level lists together.
 pub const MAX_ITEMS: usize = 256;
 
 /// What a module declares before it runs.
@@ -36,12 +39,16 @@ pub struct Manifest {
     pub interface: Version,
     /// A single line of up to 200 characters, empty if omitted.
     pub description: String,
-    /// Opaque service names. Compare the whole name, including any version.
-    pub services: Vec<String>,
-    /// Opaque event names. Compare the whole name, including any version.
-    pub subscriptions: Vec<String>,
+    /// Permissions the module requests.
+    pub capabilities: BTreeSet<Capability>,
+    /// Services this module provides.
+    pub services: Vec<Contract>,
+    /// Events this module publishes.
+    pub events: Vec<Contract>,
+    /// Events this module listens for.
+    pub subscriptions: Vec<ContractName>,
     /// Commands this module provides.
-    pub commands: Vec<Entry>,
+    pub commands: Vec<Command>,
     /// Tool windows this module provides.
     pub tool_windows: Vec<Entry>,
     /// Menu commands in the order the module requests.
@@ -64,7 +71,28 @@ impl Manifest {
     }
 }
 
-/// A command or tool window and the label the core displays for it.
+/// A service or event and its declared permissions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Contract {
+    pub name: ContractName,
+    /// Capabilities needed to handle a call or publish an event.
+    pub requires: BTreeSet<Capability>,
+    /// Capabilities needed to receive the result or event.
+    pub reveals: BTreeSet<Capability>,
+}
+
+/// A command, its display label and its declared permissions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Command {
+    pub id: String,
+    pub label: String,
+    /// Capabilities needed to run the command.
+    pub requires: BTreeSet<Capability>,
+    /// Capabilities needed to receive the result.
+    pub reveals: BTreeSet<Capability>,
+}
+
+/// A tool window and the label the core displays for it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub id: String,
@@ -93,7 +121,7 @@ pub enum ManifestError {
     NewerFormat,
     /// The TOML text exceeds [`MAX_BYTES`].
     TooLarge,
-    /// The six lists together exceed [`MAX_ITEMS`].
+    /// The top-level lists together exceed [`MAX_ITEMS`].
     TooManyItems,
     /// A publisher or unsigned module claimed an ID reserved for Argone.
     ReservedId,
@@ -101,6 +129,11 @@ pub enum ManifestError {
     Malformed(String),
     /// The named key has a value outside the manifest rules.
     Invalid(&'static str),
+    /// A service, event or subscription used a full version.
+    FullVersion {
+        key: &'static str,
+        short: ContractName,
+    },
 }
 
 impl fmt::Display for ManifestError {
@@ -116,6 +149,9 @@ impl fmt::Display for ManifestError {
             Self::ReservedId => ModuleError::ReservedId.fmt(f),
             Self::Malformed(reason) => write!(f, "malformed manifest: {reason}"),
             Self::Invalid(key) => write!(f, "invalid manifest value for {key}"),
+            Self::FullVersion { key, short } => {
+                write!(f, "use {short} in {key} instead of a full version")
+            }
         }
     }
 }
@@ -183,169 +219,4 @@ pub fn embed(file: &[u8], text: &[u8]) -> Result<Vec<u8>, ManifestError> {
     bytes.push(1);
     bytes.extend_from_slice(text);
     Ok(bytes)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Document {
-    id: String,
-    name: String,
-    version: String,
-    interface: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    services: Vec<String>,
-    #[serde(default)]
-    subscriptions: Vec<String>,
-    /// Maps require named fields. A derived struct also accepts `['greet', 'Say hello']`.
-    #[serde(default)]
-    commands: Vec<BTreeMap<String, String>>,
-    /// Maps reject positional arrays for tool windows just as they do for commands.
-    #[serde(default)]
-    tool_windows: Vec<BTreeMap<String, String>>,
-    #[serde(default)]
-    menu: Vec<String>,
-    #[serde(default)]
-    toolbar: Vec<String>,
-}
-
-/// Parse the text of a format 1 manifest, including its field and list limits.
-pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
-    if text.len() > MAX_BYTES {
-        return Err(ManifestError::TooLarge);
-    }
-    let doc: Document = toml_edit::de::from_slice(text).map_err(|error| {
-        const MAX_MESSAGE_CHARS: usize = 200;
-        let mut escaped = error.message().escape_debug();
-        let mut reason: String = escaped.by_ref().take(MAX_MESSAGE_CHARS).collect();
-        if escaped.next().is_some() {
-            reason.push_str("...");
-        }
-        ManifestError::Malformed(reason)
-    })?;
-    if doc.services.len()
-        + doc.subscriptions.len()
-        + doc.commands.len()
-        + doc.tool_windows.len()
-        + doc.menu.len()
-        + doc.toolbar.len()
-        > MAX_ITEMS
-    {
-        return Err(ManifestError::TooManyItems);
-    }
-    if !is_label(&doc.name) {
-        return Err(ManifestError::Invalid("name"));
-    }
-    if !is_line(&doc.description, 200) {
-        return Err(ManifestError::Invalid("description"));
-    }
-    let manifest = Manifest {
-        id: doc.id.parse().map_err(|_| ManifestError::Invalid("id"))?,
-        name: doc.name,
-        version: doc
-            .version
-            .parse()
-            .map_err(|_| ManifestError::Invalid("version"))?,
-        interface: doc
-            .interface
-            .parse()
-            .map_err(|_| ManifestError::Invalid("interface"))?,
-        description: doc.description,
-        services: contract_names(doc.services, "services")?,
-        subscriptions: contract_names(doc.subscriptions, "subscriptions")?,
-        commands: entries(doc.commands, "commands")?,
-        tool_windows: entries(doc.tool_windows, "tool-windows")?,
-        menu: command_refs(doc.menu, "menu")?,
-        toolbar: command_refs(doc.toolbar, "toolbar")?,
-    };
-    for (key, references) in [("menu", &manifest.menu), ("toolbar", &manifest.toolbar)] {
-        for reference in references {
-            if reference.module == manifest.id
-                && !manifest
-                    .commands
-                    .iter()
-                    .any(|entry| entry.id == reference.command)
-            {
-                return Err(ManifestError::Invalid(key));
-            }
-        }
-    }
-    Ok(manifest)
-}
-
-fn is_label(text: &str) -> bool {
-    is_line(text, 60)
-        && text.chars().any(|c| {
-            // Unicode classifies these four blank Hangul fillers as letters.
-            c.is_alphanumeric() && !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
-        })
-}
-
-fn is_line(text: &str, limit: usize) -> bool {
-    text.chars().count() <= limit && text.chars().all(is_drawable)
-}
-
-fn is_contract_name(text: &str) -> bool {
-    (1..=128).contains(&text.len())
-        && text
-            .bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b':' | b'/' | b'@'))
-}
-
-fn unique<'a>(mut items: impl Iterator<Item = &'a str>) -> bool {
-    let mut seen = BTreeSet::new();
-    items.all(|item| seen.insert(item))
-}
-
-fn contract_names(names: Vec<String>, key: &'static str) -> Result<Vec<String>, ManifestError> {
-    if !names.iter().all(|name| is_contract_name(name)) || !unique(names.iter().map(String::as_str))
-    {
-        return Err(ManifestError::Invalid(key));
-    }
-    Ok(names)
-}
-
-fn entries(
-    tables: Vec<BTreeMap<String, String>>,
-    key: &'static str,
-) -> Result<Vec<Entry>, ManifestError> {
-    let mut items = Vec::with_capacity(tables.len());
-    for mut table in tables {
-        let (Some(id), Some(label)) = (table.remove("id"), table.remove("label")) else {
-            return Err(ManifestError::Malformed(format!(
-                "{key} requires id and label"
-            )));
-        };
-        if !table.is_empty() {
-            return Err(ManifestError::Malformed(format!("unknown key in {key}")));
-        }
-        if !is_part(&id) || !is_label(&label) {
-            return Err(ManifestError::Invalid(key));
-        }
-        items.push(Entry { id, label });
-    }
-    if !unique(items.iter().map(|entry| entry.id.as_str())) {
-        return Err(ManifestError::Invalid(key));
-    }
-    Ok(items)
-}
-
-fn command_refs(items: Vec<String>, key: &'static str) -> Result<Vec<CommandRef>, ManifestError> {
-    if !unique(items.iter().map(String::as_str)) {
-        return Err(ManifestError::Invalid(key));
-    }
-    items
-        .iter()
-        .map(|item| {
-            let (module, command) = item.rsplit_once('.').ok_or(ManifestError::Invalid(key))?;
-            if !is_part(command) {
-                return Err(ManifestError::Invalid(key));
-            }
-            Ok(CommandRef {
-                module: module.parse().map_err(|_| ManifestError::Invalid(key))?,
-                command: command.to_owned(),
-            })
-        })
-        .collect()
 }

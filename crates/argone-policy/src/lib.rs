@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod capability;
 pub mod chain;
 mod component;
 pub mod contract;

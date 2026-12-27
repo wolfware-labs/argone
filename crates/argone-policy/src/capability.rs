@@ -1,0 +1,79 @@
+//! The capabilities a module can request.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// A request for permission. A declaration alone grants nothing.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Capability {
+    ReadFiles,
+    WriteFiles,
+    WriteGit,
+    WriteArgone,
+    WatchFiles,
+    Search,
+    ReadSources,
+    RunPrograms,
+    Terminal,
+    Storage,
+    /// A single lowercase ASCII DNS name.
+    Network(String),
+}
+
+impl FromStr for Capability {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "read-files" => Ok(Self::ReadFiles),
+            "write-files" => Ok(Self::WriteFiles),
+            "write-git" => Ok(Self::WriteGit),
+            "write-argone" => Ok(Self::WriteArgone),
+            "watch-files" => Ok(Self::WatchFiles),
+            "search" => Ok(Self::Search),
+            "read-sources" => Ok(Self::ReadSources),
+            "run-programs" => Ok(Self::RunPrograms),
+            "terminal" => Ok(Self::Terminal),
+            "storage" => Ok(Self::Storage),
+            _ => text
+                .strip_prefix("network:")
+                .filter(|host| is_host(host))
+                .map(|host| Self::Network(host.to_owned()))
+                .ok_or("invalid capability"),
+        }
+    }
+}
+
+impl fmt::Display for Capability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ReadFiles => "read-files",
+            Self::WriteFiles => "write-files",
+            Self::WriteGit => "write-git",
+            Self::WriteArgone => "write-argone",
+            Self::WatchFiles => "watch-files",
+            Self::Search => "search",
+            Self::ReadSources => "read-sources",
+            Self::RunPrograms => "run-programs",
+            Self::Terminal => "terminal",
+            Self::Storage => "storage",
+            Self::Network(host) => return write!(f, "network:{host}"),
+        })
+    }
+}
+
+fn is_host(host: &str) -> bool {
+    if host.len() > 253 {
+        return false;
+    }
+    let last = host.rsplit_once('.').map_or(host, |(_, label)| label);
+    last.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
