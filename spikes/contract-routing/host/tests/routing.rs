@@ -187,7 +187,9 @@ fn a_slow_reader_holds_the_writer_back() {
     let core = paused_stream();
     assert_eq!(core.provider_scenario("status").unwrap(), "writing");
     assert_eq!(core.scenario("resume").unwrap(), "131089 bytes, complete");
-    assert_eq!(core.peak_bytes(), 65536);
+    assert_eq!(core.peak_in_flight(), 65536);
+    assert_eq!(core.scenario("large").unwrap(), "16777216 bytes, complete");
+    assert_eq!(core.peak_in_flight(), 65536);
     assert_eq!(core.provider_scenario("ping").unwrap(), "alive");
 }
 

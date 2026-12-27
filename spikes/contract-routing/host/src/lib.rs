@@ -36,7 +36,8 @@ struct State {
 #[derive(Default)]
 struct Stats {
     documents: Mutex<Vec<u64>>,
-    peak: AtomicUsize,
+    in_flight: AtomicUsize,
+    peak_in_flight: AtomicUsize,
     request_bytes: AtomicU64,
     calls: AtomicUsize,
 }
@@ -262,13 +263,13 @@ impl Core {
         self.provider.stats.documents.lock().unwrap().clone()
     }
 
-    pub fn peak_bytes(&self) -> usize {
-        self.provider.stats.peak.load(Ordering::Relaxed)
+    pub fn peak_in_flight(&self) -> usize {
+        self.provider.stats.peak_in_flight.load(Ordering::Relaxed)
     }
 
     pub fn wait_for_full_buffer(&self) -> Result<usize> {
         match self.provider.events.recv_timeout(DEADLINE)? {
-            StreamEvent::Full => Ok(self.peak_bytes()),
+            StreamEvent::Full => Ok(self.peak_in_flight()),
             StreamEvent::Closed => Err(Error::msg("reader stopped before the buffer filled")),
         }
     }

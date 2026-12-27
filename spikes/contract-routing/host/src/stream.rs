@@ -1,8 +1,9 @@
 //! Move a stream between stores through a single channel slot.
 
-use super::{State, StreamEvent};
+use super::{State, Stats, StreamEvent};
 use futures_channel::{mpsc, oneshot};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use wasmtime::component::types::Type;
@@ -105,7 +106,36 @@ fn pair(
     Ok(Val::Tuple(vec![Val::Stream(stream), Val::Future(result)]))
 }
 
-type Packet<T> = (Vec<T>, oneshot::Sender<()>);
+struct InFlight {
+    stats: Arc<Stats>,
+    bytes: usize,
+}
+
+impl InFlight {
+    fn add(stats: &Arc<Stats>, bytes: usize) -> Self {
+        let total = stats.in_flight.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        stats.peak_in_flight.fetch_max(total, Ordering::Relaxed);
+        Self {
+            stats: Arc::clone(stats),
+            bytes,
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.stats
+            .in_flight
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+struct Drain {
+    in_flight: Option<InFlight>,
+    done: oneshot::Sender<()>,
+}
+
+type Packet<T> = (Vec<T>, Drain);
 
 pub(super) struct Pipe {
     items: Items,
@@ -176,9 +206,7 @@ impl Pipe {
                     drained: None,
                     reported: false,
                     limit: 65536,
-                    observe: |state, items: &[u8]| {
-                        state.stats.peak.fetch_max(items.len(), Ordering::Relaxed);
-                    },
+                    observe: |state, items: &[u8]| Some(InFlight::add(&state.stats, items.len())),
                 },
             )?;
             Items::Bytes(receive)
@@ -199,6 +227,7 @@ impl Pipe {
                             .lock()
                             .unwrap()
                             .extend(items.iter().map(|item| item.document));
+                        None
                     },
                 },
             )?;
@@ -224,7 +253,7 @@ struct Forward<T> {
     drained: Option<oneshot::Receiver<()>>,
     reported: bool,
     limit: usize,
-    observe: fn(&State, &[T]),
+    observe: fn(&State, &[T]) -> Option<InFlight>,
 }
 
 impl<T: Lift + Send + Sync + 'static> StreamConsumer<State> for Forward<T> {
@@ -266,10 +295,11 @@ impl<T: Lift + Send + Sync + 'static> StreamConsumer<State> for Forward<T> {
         if len != 0 {
             let mut items = Vec::with_capacity(len);
             source.read(&mut store, &mut items)?;
-            (self.observe)(store.data(), &items);
+            let in_flight = (self.observe)(store.data(), &items);
             let (done, drained) = oneshot::channel();
             self.drained = Some(drained);
-            if self.send.start_send((items, done)).is_err() {
+            let drain = Drain { in_flight, done };
+            if self.send.start_send((items, drain)).is_err() {
                 let _ = store.data().stream_event.try_send(StreamEvent::Closed);
                 return Poll::Ready(Ok(StreamResult::Dropped));
             }
@@ -278,7 +308,7 @@ impl<T: Lift + Send + Sync + 'static> StreamConsumer<State> for Forward<T> {
     }
 }
 
-struct Read<T>(mpsc::Receiver<Packet<T>>, Option<oneshot::Sender<()>>);
+struct Read<T>(mpsc::Receiver<Packet<T>>, Option<Drain>);
 
 impl<T: Send + Sync + 'static> StreamProducer<State> for Read<T> {
     type Item = T;
@@ -297,13 +327,14 @@ impl<T: Send + Sync + 'static> StreamProducer<State> for Read<T> {
         if destination.remaining(store)? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
-        if let Some(done) = self.1.take() {
-            let _ = done.send(());
+        if let Some(drain) = self.1.take() {
+            drop(drain.in_flight);
+            let _ = drain.done.send(());
         }
         let next = pin!(self.0.recv()).poll(cx);
         match next {
-            Poll::Ready(Ok((items, done))) => {
-                self.1 = Some(done);
+            Poll::Ready(Ok((items, drain))) => {
+                self.1 = Some(drain);
                 destination.set_buffer(items.into());
                 Poll::Ready(Ok(StreamResult::Completed))
             }
