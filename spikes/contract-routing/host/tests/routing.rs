@@ -99,6 +99,7 @@ fn a_deferred_call_keeps_its_caller() {
     assert_eq!(core.scenario("defer").unwrap(), "42:deferst:one,two");
     assert_eq!(core.provider_scenario("later").unwrap(), "copied");
     assert_eq!(core.provider_scenario("later").unwrap(), "none");
+    assert_eq!(core.copied_chains(), [["sender", "provider"]]);
     assert_eq!(core.calls(), 1);
 }
 

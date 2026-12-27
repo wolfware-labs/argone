@@ -35,6 +35,7 @@ struct State {
 
 #[derive(Default)]
 struct Stats {
+    copied_chains: Mutex<Vec<Vec<&'static str>>>,
     documents: Mutex<Vec<u64>>,
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
@@ -98,9 +99,12 @@ impl Module {
         core.func_wrap(
             "[method]caller.copy",
             |mut cx, (key,): (Resource<Caller>,)| {
-                let handles = &mut cx.data_mut().handles;
-                let caller = handles.get(&key)?.clone();
-                Ok((handles.push(caller)?,))
+                let state = cx.data_mut();
+                let caller = state.handles.get(&key)?.clone();
+                let copy = state.handles.push(caller)?;
+                let chain = state.handles.get(&copy)?.0.clone();
+                state.stats.copied_chains.lock().unwrap().push(chain);
+                Ok((copy,))
             },
         )?;
         route::link(&mut linker, engine, component, provider)?;
@@ -257,6 +261,10 @@ impl Core {
 
     pub fn handle_counts(&self) -> Result<(usize, usize)> {
         Ok((self.sender.handles()?, self.provider.handles()?))
+    }
+
+    pub fn copied_chains(&self) -> Vec<Vec<&'static str>> {
+        self.provider.stats.copied_chains.lock().unwrap().clone()
     }
 
     pub fn documents(&self) -> Vec<u64> {
