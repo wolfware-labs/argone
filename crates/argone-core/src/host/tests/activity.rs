@@ -1,7 +1,9 @@
 //! Distinguish waits, occupied places and time spent polling a module.
 
 use super::loop_wait::LOOP_WAIT;
-use super::support::{Caller, Files, LOOP, PING, WAIT, command, ping_call, wait};
+use super::support::{
+    Caller, Files, LOOP, PING, WAIT, command, ping_call, report_while_ticking, wait,
+};
 use super::{answers_first, events, table};
 use crate::host::{
     Activity, Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
@@ -337,7 +339,10 @@ fn activity_answers_while_a_module_loops() {
         Some(Duration::from_millis(100))
     );
     host.stop(&id);
-    assert_eq!(reports.recv_timeout(LOOP_WAIT), Ok((id, Ended::Stopped)));
+    assert_eq!(
+        report_while_ticking(&reports, LOOP_WAIT, tick),
+        Ok((id, Ended::Stopped))
+    );
     assert_eq!(wait(answer), Err(RequestError::Interrupted));
 }
 

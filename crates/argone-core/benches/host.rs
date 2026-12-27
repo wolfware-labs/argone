@@ -614,8 +614,12 @@ fn computation() -> io::Result<()> {
     let (_guest, id, reports) = computing(&engine, 1);
     tick();
     assert_eq!(reports.recv_timeout(WAIT).unwrap(), (id, Ended::Overran));
-    let running = computing(&engine, u64::MAX);
+    let (host, id, reports) = computing(&engine, u64::MAX);
     bench::measure("host.tick", 10_000, || black_box(&tick)())?;
-    stop(running);
+    host.stop(&id);
+    assert_eq!(
+        support::report_while_ticking(&reports, WAIT, tick),
+        Ok((id, Ended::Stopped))
+    );
     measure_stop("host.stop.computing", computing(&engine, u64::MAX))
 }
