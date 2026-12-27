@@ -17,6 +17,10 @@ use std::sync::mpsc::{self, Receiver};
 use wasmtime::Result;
 use wasmtime::component::{Component, Linker};
 
+pub fn open(files: &Files) -> (Host, Reports) {
+    files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
+}
+
 pub fn module(
     text: &str,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,

@@ -88,7 +88,7 @@ pub fn run_guest(host: &Host, id: &ModuleId) -> Answer<()> {
     host.request(id, Source::User, 0, run)
 }
 
-pub fn random_bytes(requested: u64) -> String {
+pub fn random_component(requested: u64) -> String {
     format!(
         r#"(component
             (import "wasi:random/random@0.3.0" (instance $random

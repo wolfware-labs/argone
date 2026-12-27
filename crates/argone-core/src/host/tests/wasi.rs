@@ -1,8 +1,8 @@
 //! Run components against the host's system interfaces.
 
 use super::support::{
-    Files, Reports, WAIT, command, module, random_bytes, run_guest, simple_request, test_permits,
-    wait, without_caller,
+    Files, Reports, WAIT, command, module, open, random_component, run_guest, simple_request,
+    test_permits, wait, without_caller,
 };
 use crate::host::{
     Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
@@ -10,10 +10,6 @@ use crate::host::{
 use argone_policy::module::ModuleId;
 use futures_util::FutureExt;
 use std::time::{Duration, Instant};
-
-fn open(files: &Files) -> (Host, Reports) {
-    files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
-}
 
 #[test]
 fn an_ordinary_program_runs() {
@@ -88,7 +84,7 @@ fn the_log_survives_a_restart() {
 fn random_bytes_are_limited() {
     for (requested, expected) in [(u64::MAX, 65_536), (0, 0), (127, 127)] {
         let mut files = Files::new();
-        let component = random_bytes(requested);
+        let component = random_component(requested);
         let insecure = component
             .replace("random/random", "random/insecure")
             .replace("get-random-bytes", "get-insecure-random-bytes");

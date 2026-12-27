@@ -700,7 +700,7 @@ fn system_interfaces(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.start.rust", 20, start)?;
 
     let mut files = Files::new();
-    let random = files.add("random", &guest::random_bytes(65_536));
+    let random = files.add("random", &guest::random_component(65_536));
     let sleep = files.add("sleep", SLEEP);
     let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let bytes = || block_on(command(black_box(&host), &random)).unwrap();
