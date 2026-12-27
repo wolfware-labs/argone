@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::de::{Error, MapAccess, Unexpected, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer};
 
 use super::{
@@ -74,12 +74,40 @@ struct ViewTable {
     file_types: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged, expecting = "a nonnegative integer, a string or a boolean")]
 enum SettingDefault {
     Number(u64),
     Text(String),
     Switch(bool),
+}
+
+impl<'de> Deserialize<'de> for SettingDefault {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DefaultVisitor;
+
+        impl Visitor<'_> for DefaultVisitor {
+            type Value = SettingDefault;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a nonnegative integer, a string or a boolean for `default`")
+            }
+
+            fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+                u64::try_from(value)
+                    .map(SettingDefault::Number)
+                    .map_err(|_| E::invalid_value(Unexpected::Signed(value), &self))
+            }
+
+            fn visit_string<E: Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(SettingDefault::Text(value))
+            }
+
+            fn visit_bool<E: Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(SettingDefault::Switch(value))
+            }
+        }
+
+        deserializer.deserialize_any(DefaultVisitor)
+    }
 }
 
 #[derive(Deserialize)]

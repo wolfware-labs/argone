@@ -728,14 +728,41 @@ fn setting_tables_require_named_fields_and_a_supported_default() {
             "{fields}"
         );
     }
-    for default in ["-1", "0.5", "2026-01-01", "[]", "{}"] {
+    for (default, problem) in [
+        ("-1", "invalid value: integer `-1`"),
+        ("0.5", "invalid type: floating point `0.5`"),
+        ("2026-01-01", "invalid type: map"),
+        ("[]", "invalid type: sequence"),
+        ("{}", "invalid type: map"),
+    ] {
         let fields = format!("name='a'\nlabel='A'\neffect='ordinary'\ndefault={default}");
         assert_eq!(
             setting_error(&fields),
-            ManifestError::Malformed("a nonnegative integer, a string or a boolean".into()),
+            ManifestError::Malformed(format!(
+                "{problem}, expected a nonnegative integer, a string or a boolean for `default`"
+            )),
             "{default}"
         );
     }
+}
+
+#[test]
+fn refuses_a_nested_setting_default_on_a_small_stack() {
+    let error = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            setting_error("name='a'\nlabel='A'\neffect='ordinary'\ndefault={style={tone='warm'}}")
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        error,
+        ManifestError::Malformed(
+            "invalid type: map, expected a nonnegative integer, a string or a boolean for `default`"
+                .into()
+        )
+    );
 }
 
 #[test]
