@@ -56,7 +56,11 @@ pub fn start_module(
     (module, reports)
 }
 
-pub fn test_permits<K: Ord + Clone + Send + 'static>(limits: Limits) -> Permits<K> {
+pub fn peer(number: usize) -> ModuleId {
+    format!("test.peer{number}").parse().unwrap()
+}
+
+pub fn test_permits(limits: Limits) -> Permits {
     let budget = crate::host::permit::Budget::new(limits.total_bytes, 1);
     Permits::new(limits.requests, &budget)
 }
@@ -71,7 +75,10 @@ pub fn simple_request<T: Send + 'static>(
 }
 
 pub fn ping(module: &Module) -> impl Future<Output = Result<u32, RequestError>> + Send + 'static {
-    ping_with(module, test_permits(Limits::default()).take(0, 0).unwrap())
+    ping_with(
+        module,
+        test_permits(Limits::default()).take(peer(0), 0).unwrap(),
+    )
 }
 
 pub fn ping_with(

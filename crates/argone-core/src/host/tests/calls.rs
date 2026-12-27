@@ -3,7 +3,7 @@
 use super::answers_first;
 use super::loop_wait::LOOP_WAIT;
 use super::support::{
-    ASYNC, PING, WAIT, module, ping, ping_with, start_module, test_permits, wait,
+    ASYNC, PING, WAIT, module, peer, ping, ping_with, start_module, test_permits, wait,
 };
 use super::support::{CALLERS, simple_request};
 use crate::host::table::Origin;
@@ -83,7 +83,7 @@ fn receiver_survives(exit: Exit) {
             let finished = finished.clone();
             let answer = simple_request(
                 &target,
-                permits.take(0, 0).unwrap(),
+                permits.take(peer(0), 0).unwrap(),
                 Box::new(move |cx, instance| {
                     Box::pin(async move {
                         let (resume, pause) = oneshot::channel();
@@ -169,7 +169,7 @@ fn call_back(mode: Mode) {
             let send = send.clone();
             let answer = simple_request(
                 &a,
-                permits.take(0, 0).unwrap(),
+                permits.take(peer(0), 0).unwrap(),
                 Box::new(move |cx, instance| {
                     Box::pin(async move {
                         let pong =
@@ -277,11 +277,11 @@ fn canceled_requests_count_until_they_finish() {
     for _ in 0..64 {
         drop(simple_request::<()>(
             &silent,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(|_, _| Box::pin(pending())),
         ));
     }
-    assert_eq!(permits.take(0, 0).err(), Some(RequestError::Busy));
+    assert_eq!(permits.take(peer(0), 0).err(), Some(RequestError::Busy));
     silent.stop();
 }
 
@@ -298,11 +298,14 @@ fn a_silent_receiver_blocks_only_itself() {
     let (other, _) = module(PING, |_| Ok(()));
     let blocked = simple_request::<()>(
         &silent,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(|_, _| Box::pin(pending())),
     );
-    assert_eq!(permits.take(0, 0).err(), Some(RequestError::Busy));
-    assert_eq!(wait(ping_with(&other, permits.take(1, 0).unwrap())), Ok(42));
+    assert_eq!(permits.take(peer(0), 0).err(), Some(RequestError::Busy));
+    assert_eq!(
+        wait(ping_with(&other, permits.take(peer(1), 0).unwrap())),
+        Ok(42)
+    );
     silent.stop();
     assert!(wait(blocked).is_err());
     other.stop();
@@ -311,10 +314,12 @@ fn a_silent_receiver_blocks_only_itself() {
 #[test]
 fn all_receivers_share_one_total() {
     let permits = test_permits(Limits::default());
-    let held: Vec<_> = (0..256).map(|n| permits.take(n / 64, 0).unwrap()).collect();
-    assert_eq!(permits.take(4, 0).err(), Some(RequestError::Busy));
+    let held: Vec<_> = (0..256)
+        .map(|n| permits.take(peer(n / 64), 0).unwrap())
+        .collect();
+    assert_eq!(permits.take(peer(4), 0).err(), Some(RequestError::Busy));
     drop(held);
-    assert!(permits.take(4, 0).is_ok());
+    assert!(permits.take(peer(4), 0).is_ok());
 }
 
 #[test]
@@ -327,7 +332,7 @@ fn a_full_receiver_is_busy_and_still_answers() {
             let (release, pause) = oneshot::channel();
             let answer = simple_request(
                 &receiver,
-                account.take(0, 0).unwrap(),
+                account.take(peer(0), 0).unwrap(),
                 Box::new(move |_, _| {
                     Box::pin(async move {
                         let _ = pause.await;
@@ -345,7 +350,7 @@ fn a_full_receiver_is_busy_and_still_answers() {
         },
         ..Limits::default()
     });
-    let request = || ping_with(&receiver, ninth.take(0, 0).unwrap());
+    let request = || ping_with(&receiver, ninth.take(peer(0), 0).unwrap());
     assert_eq!(wait(request()), Err(RequestError::Busy));
     let (release, answer) = waiting.pop().unwrap();
     release.send(()).unwrap();
@@ -376,10 +381,10 @@ fn answers_then_waits(
     )
 }
 
-fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits<u32>) {
+fn resume_and_wait(resume: oneshot::Sender<()>, account: &Permits) {
     resume.send(()).unwrap();
     let start = Instant::now();
-    while let Err(error) = account.take(0, 0) {
+    while let Err(error) = account.take(peer(0), 0) {
         assert_eq!(error, RequestError::Busy);
         assert!(start.elapsed() < LOOP_WAIT, "the permit was not released");
         std::thread::park_timeout(Duration::from_millis(1));
@@ -400,7 +405,7 @@ fn work_started_by_the_call_itself_counts() {
     let account = test_permits(limits);
     let answer = simple_request(
         &receiver,
-        account.take(0, 0).unwrap(),
+        account.take(peer(0), 0).unwrap(),
         Box::new(|cx, instance| {
             let ping = cx
                 .with(|ctx| instance.get_typed_func::<(), (u32,)>(ctx, "ping"))
@@ -414,7 +419,7 @@ fn work_started_by_the_call_itself_counts() {
     );
     let resume = waiting.recv_timeout(WAIT).unwrap();
     assert_eq!(wait(answer), Ok(42));
-    assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
+    assert_eq!(account.take(peer(0), 0).err(), Some(RequestError::Busy));
     resume_and_wait(resume, &account);
 }
 
@@ -438,16 +443,16 @@ fn a_request_counts_until_its_work_ends() {
         };
         let (receiver, reports) = answers_then_waits(limits, started);
         let account = test_permits(limits);
-        let answer = ping_with(&receiver, account.take(0, 0).unwrap());
+        let answer = ping_with(&receiver, account.take(peer(0), 0).unwrap());
         let resume = waiting.recv_timeout(WAIT).unwrap();
         assert_eq!(wait(answer), Ok(42));
-        assert_eq!(account.take(0, 0).err(), Some(RequestError::Busy));
+        assert_eq!(account.take(peer(0), 0).err(), Some(RequestError::Busy));
 
         let other = test_permits(limits);
         let next = || {
             simple_request(
                 &receiver,
-                other.take(0, 0).unwrap(),
+                other.take(peer(0), 0).unwrap(),
                 Box::new(|cx, instance| {
                     Box::pin(async move {
                         let pong =
@@ -466,7 +471,7 @@ fn a_request_counts_until_its_work_ends() {
                 resume_and_wait(resume, &account);
                 let answer = simple_request(
                     &receiver,
-                    other.take(0, 0).unwrap(),
+                    other.take(peer(0), 0).unwrap(),
                     Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
                 );
                 assert_eq!(wait(answer), Ok(()));
@@ -480,7 +485,7 @@ fn a_request_counts_until_its_work_ends() {
                 assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
             }
         }
-        assert!(account.take(0, 0).is_ok());
+        assert!(account.take(peer(0), 0).is_ok());
     }
 }
 
@@ -519,7 +524,7 @@ fn a_large_answer_is_dropped_and_the_module_lives() {
     let answer = |size| {
         wait(simple_request(
             &module,
-            account.take(0, 0).unwrap(),
+            account.take(peer(0), 0).unwrap(),
             Box::new(move |cx, instance| {
                 Box::pin(async move {
                     let func =
@@ -567,7 +572,7 @@ fn a_large_request_is_refused_and_its_sender_lives() {
                 linker
                     .root()
                     .func_wrap("send", move |_, (text,): (String,)| {
-                        sent.send((text.len(), account.take(0, text.len()).err()))
+                        sent.send((text.len(), account.take(peer(0), text.len()).err()))
                             .unwrap();
                         Ok(())
                     })
@@ -587,7 +592,7 @@ fn a_large_request_is_refused_and_its_sender_lives() {
     }
 }
 
-fn small() -> Permits<u8> {
+fn small() -> Permits {
     test_permits(Limits {
         requests: Allowance {
             bytes: 12,
@@ -608,23 +613,23 @@ fn the_total_byte_limit_can_be_smaller_than_the_peer_limit() {
         },
         ..Limits::default()
     });
-    assert_eq!(permits.take(0, 5).err(), Some(RequestError::TooLarge));
-    let _full = permits.take(0, 4).unwrap();
-    assert_eq!(permits.take(1, 1).err(), Some(RequestError::Busy));
+    assert_eq!(permits.take(peer(0), 5).err(), Some(RequestError::TooLarge));
+    let _full = permits.take(peer(0), 4).unwrap();
+    assert_eq!(permits.take(peer(1), 1).err(), Some(RequestError::Busy));
 }
 
 #[test]
 fn large_requests_are_limited_by_bytes() {
     let permits = small();
-    let mut first = permits.take(0, 4).unwrap();
-    let _second = permits.take(0, 4).unwrap();
-    assert_eq!(permits.take(0, 4).err(), Some(RequestError::Busy));
-    assert_eq!(permits.take(0, 9).err(), Some(RequestError::TooLarge));
-    let _other = permits.take(1, 4).unwrap();
-    assert_eq!(permits.take(2, 1).err(), Some(RequestError::Busy));
+    let mut first = permits.take(peer(0), 4).unwrap();
+    let _second = permits.take(peer(0), 4).unwrap();
+    assert_eq!(permits.take(peer(0), 4).err(), Some(RequestError::Busy));
+    assert_eq!(permits.take(peer(0), 9).err(), Some(RequestError::TooLarge));
+    let _other = permits.take(peer(1), 4).unwrap();
+    assert_eq!(permits.take(peer(2), 1).err(), Some(RequestError::Busy));
     assert_eq!(first.grow(usize::MAX), Err(RequestError::AnswerDropped));
     drop(first);
-    assert!(permits.take(0, 4).is_ok());
+    assert!(permits.take(peer(0), 4).is_ok());
 }
 
 #[test]
@@ -636,7 +641,7 @@ fn an_answer_is_charged_to_its_caller() {
         let send = send.clone();
         simple_request(
             &receiver,
-            permits.take(0, bytes).unwrap(),
+            permits.take(peer(0), bytes).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
@@ -650,9 +655,9 @@ fn an_answer_is_charged_to_its_caller() {
     let unread = request(4);
     ran.recv_timeout(WAIT).unwrap();
     assert_eq!(wait(ping(&receiver)), Ok(42));
-    assert_eq!(permits.take(0, 1).err(), Some(RequestError::Busy));
+    assert_eq!(permits.take(peer(0), 1).err(), Some(RequestError::Busy));
     drop(unread);
-    assert!(permits.take(0, 8).is_ok());
+    assert!(permits.take(peer(0), 8).is_ok());
     receiver.stop();
 }
 
@@ -665,7 +670,7 @@ fn errors_tell_whether_the_work_started() {
         let permits = small();
         let running = simple_request::<()>(
             &receiver,
-            permits.take(0, 4).unwrap(),
+            permits.take(peer(0), 4).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
@@ -678,7 +683,7 @@ fn errors_tell_whether_the_work_started() {
             }),
         );
         entered.recv_timeout(WAIT).unwrap();
-        let queued = ping_with(&receiver, permits.take(0, 4).unwrap());
+        let queued = ping_with(&receiver, permits.take(peer(0), 4).unwrap());
         if !trap {
             receiver.stop();
         }
@@ -691,7 +696,7 @@ fn errors_tell_whether_the_work_started() {
         }
         assert_eq!(wait(running), Err(RequestError::Interrupted));
         assert_eq!(wait(queued), Err(RequestError::Unavailable));
-        assert!(permits.take(0, 8).is_ok());
+        assert!(permits.take(peer(0), 8).is_ok());
     }
 }
 
@@ -700,29 +705,29 @@ fn permits_come_back() {
     let permits = small();
     let (receiver, _) = module(PING, |_| Ok(()));
     assert_eq!(
-        wait(ping_with(&receiver, permits.take(0, 4).unwrap())),
+        wait(ping_with(&receiver, permits.take(peer(0), 4).unwrap())),
         Ok(42)
     );
-    assert!(permits.take(0, 8).is_ok());
+    assert!(permits.take(peer(0), 8).is_ok());
     receiver.stop();
 
     let (bad, reports) = module(&PING.replace("i32.const 42", "unreachable"), |_| Ok(()));
-    let lost = ping_with(&bad, permits.take(0, 8).unwrap());
+    let lost = ping_with(&bad, permits.take(peer(0), 8).unwrap());
     assert!(matches!(reports.recv_timeout(WAIT), Ok(Ended::Failed(_))));
     assert_eq!(wait(ping(&bad)), Err(RequestError::Unavailable));
     assert_eq!(wait(lost), Err(RequestError::Interrupted));
-    assert!(permits.take(0, 8).is_ok());
+    assert!(permits.take(peer(0), 8).is_ok());
 
     let (silent, reports) = module(PING, |_| Ok(()));
     let blocked = simple_request::<()>(
         &silent,
-        permits.take(0, 8).unwrap(),
+        permits.take(peer(0), 8).unwrap(),
         Box::new(|_, _| Box::pin(pending())),
     );
     silent.stop();
     assert_eq!(reports.recv_timeout(WAIT).unwrap(), Ended::Stopped);
     assert!(wait(blocked).is_err());
-    assert!(permits.take(0, 8).is_ok());
+    assert!(permits.take(peer(0), 8).is_ok());
 }
 
 #[test]
@@ -742,7 +747,7 @@ fn a_stopped_module_skips_queued_work() {
     let last = receiver.clone();
     let first = simple_request(
         &receiver,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
                 drop(last);
@@ -754,7 +759,7 @@ fn a_stopped_module_skips_queued_work() {
     let flag = ran.clone();
     let second = simple_request(
         &receiver,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             flag.store(true, Ordering::Release);
             Box::pin(async { Ok(((), 0)) })
@@ -790,7 +795,7 @@ fn caller_module(name: &str, limits: Limits) -> (Module, Identity, mpsc::Receive
 }
 
 fn permit() -> Permit {
-    test_permits(Limits::default()).take(0, 0).unwrap()
+    test_permits(Limits::default()).take(peer(0), 0).unwrap()
 }
 
 async fn keep(
@@ -918,7 +923,7 @@ fn a_full_receiver_refuses_the_request() {
     let (send, ready) = mpsc::channel();
     let (resume, held) = oneshot::channel();
     let first = module.request(
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Chain::begin(&id),
         Box::new(move |cx, instance, caller| {
             Box::pin(async move {
@@ -933,9 +938,9 @@ fn a_full_receiver_refuses_the_request() {
         }),
     );
     ready.recv_timeout(WAIT).unwrap();
-    let second = ping_with(&module, permits.take(0, 0).unwrap());
+    let second = ping_with(&module, permits.take(peer(0), 0).unwrap());
     assert_eq!(wait(second), Err(RequestError::Busy));
-    let next = permits.take(0, 0).unwrap();
+    let next = permits.take(peer(0), 0).unwrap();
     resume.send(()).unwrap();
     assert_eq!(wait(first), Ok(()));
     assert_eq!(wait(ping_with(&module, next)), Ok(42));
