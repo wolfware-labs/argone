@@ -227,6 +227,14 @@ pub fn resolve(declarations: &Declarations, layers: &Layers<'_>) -> BTreeMap<Str
         .collect()
 }
 
+fn checked_name(name: String) -> Result<String, SettingError> {
+    if is_part(&name) {
+        Ok(name)
+    } else {
+        Err(SettingError::InvalidName(name))
+    }
+}
+
 impl Setting {
     /// The single ID part appended to the declaring module's ID.
     pub fn name(&self) -> &str {
@@ -245,9 +253,7 @@ impl Setting {
         bounds: RangeInclusive<u64>,
         policy: Policy,
     ) -> Result<Self, SettingError> {
-        if !is_part(&name) {
-            return Err(SettingError::InvalidName(name));
-        }
+        let name = checked_name(name)?;
         if bounds.is_empty() {
             return Err(SettingError::EmptyRange(name));
         }
@@ -268,9 +274,7 @@ impl Setting {
     /// Returns [`SettingError::InvalidName`] unless the name is a single module ID part.
     /// Returns [`SettingError::InertText`] for [`Effect::Inert`].
     pub fn text(name: String, default: String, policy: Policy) -> Result<Self, SettingError> {
-        if !is_part(&name) {
-            return Err(SettingError::InvalidName(name));
-        }
+        let name = checked_name(name)?;
         if policy.effect == Effect::Inert {
             return Err(SettingError::InertText(name));
         }
@@ -286,9 +290,7 @@ impl Setting {
     /// # Errors
     /// Returns [`SettingError::InvalidName`] unless the name is a single module ID part.
     pub fn switch(name: String, default: bool, policy: Policy) -> Result<Self, SettingError> {
-        if !is_part(&name) {
-            return Err(SettingError::InvalidName(name));
-        }
+        let name = checked_name(name)?;
         Ok(Self {
             name,
             kind: Kind::Switch { default },
@@ -307,9 +309,7 @@ impl Setting {
         choices: Vec<String>,
         policy: Policy,
     ) -> Result<Self, SettingError> {
-        if !is_part(&name) {
-            return Err(SettingError::InvalidName(name));
-        }
+        let name = checked_name(name)?;
         let mut allowed = BTreeSet::new();
         for choice in choices {
             if !is_part(&choice) {
