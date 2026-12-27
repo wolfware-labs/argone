@@ -1,11 +1,10 @@
 //! Check the manifest bytes, declarations and module identity.
 
-use argone_policy::manifest::{
-    CommandRef, Entry, ManifestError, Version, embed, identify, parse, read,
-};
+use argone_policy::manifest::{CommandRef, Entry, ManifestError, embed, identify, parse, read};
 use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::signature::{PublicKey, attach, signed_message, verify};
 use argone_policy::signer::{Signer, TrustedKeys};
+use argone_policy::version::Version;
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
 
@@ -408,6 +407,8 @@ fn refuses_values_outside_their_rules() {
 
 #[test]
 fn versions_have_one_spelling_and_compare_as_numbers() {
+    let error = "0.1".parse::<Version>().unwrap_err();
+    assert!(error.to_string().contains("major.minor.patch"));
     for bad in [
         "1",
         "1.0",

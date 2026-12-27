@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::str::FromStr;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -15,6 +14,7 @@ use crate::module::{Identity, ModuleError, ModuleId, Owner, is_part};
 use crate::signature;
 use crate::signer::Signer;
 use crate::text::is_drawable;
+use crate::version::Version;
 
 const SECTION_NAME: &[u8] = b"argone:manifest";
 
@@ -76,43 +76,6 @@ pub struct Entry {
 pub struct CommandRef {
     pub module: ModuleId,
     pub command: String,
-}
-
-/// Three decimal numbers in major.minor.patch order.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Version {
-    pub major: u64,
-    pub minor: u64,
-    pub patch: u64,
-}
-
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-    }
-}
-
-impl FromStr for Version {
-    type Err = ManifestError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut parts = text.split('.');
-        let mut number = || {
-            parts
-                .next()
-                .and_then(|part| part.parse().ok())
-                .ok_or(ManifestError::Invalid("version"))
-        };
-        let version = Self {
-            major: number()?,
-            minor: number()?,
-            patch: number()?,
-        };
-        if version.to_string() != text {
-            return Err(ManifestError::Invalid("version"));
-        }
-        Ok(version)
-    }
 }
 
 /// Why a manifest could not be read, written or attributed to a signer.
@@ -280,7 +243,10 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
     let manifest = Manifest {
         id: doc.id.parse().map_err(|_| ManifestError::Invalid("id"))?,
         name: doc.name,
-        version: doc.version.parse()?,
+        version: doc
+            .version
+            .parse()
+            .map_err(|_| ManifestError::Invalid("version"))?,
         interface: doc
             .interface
             .parse()

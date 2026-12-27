@@ -5,6 +5,7 @@ use std::hint::black_box;
 use std::io;
 use std::path::Path;
 
+use argone_policy::contract::ContractName;
 use argone_policy::manifest::{self, MAX_BYTES, MAX_ITEMS};
 use argone_policy::module::{Identity, ModuleId, Owner};
 use argone_policy::module_file::{FileError, ModuleFile};
@@ -82,7 +83,33 @@ fn refused(dir: &Path, id: &ModuleId, signed: &[u8]) -> io::Result<()> {
     })
 }
 
+fn contracts() -> io::Result<()> {
+    let short = ["argone:text/changes@0.1", "argone:text/changes@1"];
+    let parse = || black_box(short).map(|text| text.parse::<ContractName>().unwrap());
+    assert_eq!(parse().each_ref().map(ContractName::as_str), short);
+    bench::measure("contract.parse", 100_000, parse)?;
+
+    let full = ["argone:text/changes@0.1.3", "argone:text/changes@1.2.3"];
+    let convert = || black_box(full).map(|text| ContractName::from_interface(text).unwrap());
+    assert_eq!(convert(), parse());
+    bench::measure("contract.from_interface", 100_000, convert)?;
+
+    let invalid = [
+        full[0],
+        "argone:text/changes@1.2.3-rc",
+        "other:text/changes@1",
+    ];
+    let refuse =
+        || black_box(invalid).map(|text| text.parse::<ContractName>().unwrap_err().to_string());
+    let messages = refuse();
+    assert!(messages[0].contains(short[0]));
+    assert_eq!(messages[1], "invalid contract name");
+    assert_eq!(messages[2], "invalid contract name");
+    bench::measure("contract.refused", 100_000, refuse)
+}
+
 fn main() -> io::Result<()> {
+    contracts()?;
     let text = "dev.example.hello";
     let parse = || black_box(text).parse::<ModuleId>().expect("valid ID");
     let id = parse();

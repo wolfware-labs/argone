@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{self, Manifest, ManifestError, Version};
+use crate::manifest::{self, Manifest, ManifestError};
 use crate::module::{Identity, ModuleId, Owner};
 use crate::signature::SignatureError;
 use crate::signer::TrustedKeys;
 use crate::store::read_bytes;
+use crate::version::Version;
 
 /// A checked module file, kept without its code until the module starts.
 #[derive(Debug)]
