@@ -323,7 +323,11 @@ fn modules_of_one_window_take_turns() {
         thread::scope(|scope| {
             scope.spawn(|| {
                 start.wait();
-                cache.save(&sample.key, b"code", MAX_BYTES).unwrap();
+                cache
+                    .save(&sample.key, b"code", MAX_BYTES, |path| {
+                        fs::remove_file(path)
+                    })
+                    .unwrap();
                 send.send(()).unwrap();
             });
             start.wait();
@@ -356,7 +360,11 @@ fn only_a_free_lock_lets_a_save_go_on() {
 fn a_deleted_cache_is_no_error() {
     let sample = Sample::new();
     let cache = sample.cache();
-    cache.save(&sample.key, b"code", MAX_BYTES).unwrap();
+    cache
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
+            fs::remove_file(path)
+        })
+        .unwrap();
     renew(&sample.path()).unwrap();
     assert!(
         cache
@@ -509,6 +517,35 @@ fn a_save_removes_old_entries_and_nothing_else() {
         fs::read(sample.path()).unwrap(),
         entry(&sample.key, b"code")
     );
+}
+
+#[test]
+fn a_failed_cleanup_is_returned() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let old = sample.add_file(&"a".repeat(64), SystemTime::now() - 31 * DAY);
+    let result = sample
+        .cache()
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
+            assert_eq!(path, old);
+            Err(ErrorKind::PermissionDenied.into())
+        });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(old).unwrap(), [0]);
+    assert_eq!(
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
+    );
+}
+
+#[test]
+fn trim_reports_a_file_in_place_of_the_folder() {
+    let sample = Sample::new();
+    fs::write(&sample.folder, b"file").unwrap();
+    let result = sample
+        .cache()
+        .trim(&sample.key.name(), MAX_BYTES, |path| fs::remove_file(path));
+    assert!(result.is_err());
 }
 
 #[test]

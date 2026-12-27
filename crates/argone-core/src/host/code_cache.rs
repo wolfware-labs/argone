@@ -110,14 +110,26 @@ impl CodeCache {
         }
         // Report NotFound here too. A missing drive can prevent every save.
         folder::create(&self.folder, Contents::Rebuilt)?;
-        self.save(key, code, self.limit - size)
+        self.save(key, code, self.limit - size, |path| fs::remove_file(path))
     }
 
-    fn save(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
-        unless_missing(self.save_alone(key, code, space))
+    fn save(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        unless_missing(self.save_alone(key, code, space, remove))
     }
 
-    fn save_alone(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
+    fn save_alone(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let _turn = self.saving.lock().unwrap();
         let lock = File::options()
             .write(true)
@@ -127,12 +139,18 @@ impl CodeCache {
         if !acquired(lock.try_lock())? {
             return Ok(());
         }
-        let saved = self.replace(key, code, space);
+        let saved = self.replace(key, code, space, remove);
         // Windows can release a lock late on close. Unlock before the next module takes its turn.
         saved.and(lock.unlock())
     }
 
-    fn replace(&self, key: &Key, code: &[u8], space: u64) -> io::Result<()> {
+    fn replace(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let name = key.name();
         let path = self.folder.join(&name);
         let draft = self.folder.join("draft");
@@ -140,10 +158,19 @@ impl CodeCache {
             let _ = fs::remove_file(draft);
             return Err(error);
         }
+        self.trim(&name, space, remove)
+    }
+
+    fn trim(
+        &self,
+        keep: &str,
+        space: u64,
+        mut remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let folder = fs::read_dir(&self.folder)?;
-        let listing = folder.filter_map(|file| stored(file, &name).transpose());
+        let listing = folder.filter_map(|file| stored(file, keep).transpose());
         clean(listing, SystemTime::now(), space, |name| {
-            fs::remove_file(self.folder.join(name))
+            remove(&self.folder.join(name))
         })
     }
 }
