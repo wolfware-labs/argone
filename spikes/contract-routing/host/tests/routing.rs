@@ -44,7 +44,7 @@ fn routes_a_call_it_has_no_types_for() {
 fn refused(provider: &str, scenario: &str, reason: &str) {
     let core = Core::load(GUEST, provider).unwrap();
     let answer = core.scenario(scenario).unwrap();
-    assert_eq!(core.calls(), 0, "the provider ran");
+    assert_eq!(core.calls(), 0, "the provider ran for {scenario}");
     assert!(answer.contains(reason), "{answer}");
     if scenario == "find" {
         assert!(answer.contains("Refused"), "{answer}");
@@ -248,6 +248,7 @@ fn refuses_a_stream_without_a_final_result() {
         "bare-argument",
         "other-result",
         "string-error",
+        "success-value",
     ] {
         refused(GUEST, scenario, "unsupported-type");
     }

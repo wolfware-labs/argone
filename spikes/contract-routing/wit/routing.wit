@@ -52,6 +52,8 @@ interface notes {
     other-result: async func(caller: caller) -> result<tuple<stream<u8>, future<u32>>, refusal>;
     /// A final result with a string error instead of the core's refusal.
     string-error: async func(caller: caller) -> result<tuple<stream<u8>, future<result<_, string>>>, refusal>;
+    /// A final result that carries a value on success.
+    success-value: async func(caller: caller) -> result<tuple<stream<u8>, future<result<u32, refusal>>>, refusal>;
     attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
 }
 

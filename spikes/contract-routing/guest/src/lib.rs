@@ -157,6 +157,10 @@ impl Guest for Module {
                 Ok(_) => "accepted".into(),
                 Err(reason) => reason.name().into(),
             },
+            "success-value" => match notes::success_value(host::begin()).await {
+                Ok(_) => "accepted".into(),
+                Err(reason) => reason.name().into(),
+            },
             "later" => {
                 let Some(caller) = KEPT.lock().unwrap().take() else {
                     return "none".into();
@@ -252,6 +256,12 @@ impl exports::argone::routing::notes::Guest for Module {
     async fn string_error(
         _caller: Caller,
     ) -> Result<(StreamReader<u8>, FutureReader<Result<(), String>>), Refusal> {
+        Err(Refusal::Unavailable)
+    }
+
+    async fn success_value(
+        _caller: Caller,
+    ) -> Result<(StreamReader<u8>, FutureReader<Result<u32, Refusal>>), Refusal> {
         Err(Refusal::Unavailable)
     }
 }
