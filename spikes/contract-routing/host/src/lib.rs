@@ -1,7 +1,7 @@
 //! Run two components on separate threads, each with its own store.
 
 use std::fs;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -37,6 +37,7 @@ struct State {
 struct Stats {
     documents: Mutex<Vec<u64>>,
     peak: AtomicUsize,
+    request_bytes: AtomicU64,
     calls: AtomicUsize,
 }
 
@@ -172,6 +173,10 @@ impl Module {
         self.stats.calls.load(Ordering::Relaxed)
     }
 
+    pub fn request_bytes(&self) -> u64 {
+        self.stats.request_bytes.load(Ordering::Relaxed)
+    }
+
     pub fn scenario(&self, name: &str) -> Result<String> {
         let (send, receive) = mpsc::channel();
         self.send
@@ -204,7 +209,7 @@ pub struct Core {
 }
 
 impl Core {
-    fn engine() -> Result<Engine> {
+    pub fn engine() -> Result<Engine> {
         let mut config = Config::new();
         config
             .wasm_component_model(true)

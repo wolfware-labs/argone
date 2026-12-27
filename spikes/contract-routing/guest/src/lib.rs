@@ -36,6 +36,27 @@ async fn count(data: StreamReader<u8>) -> u64 {
 impl Guest for Module {
     async fn scenario(name: String) -> String {
         match name.as_str() {
+            "size" => {
+                let prefix = String::from("résumé");
+                let bytes = abi::request_bytes(&[abi::Value::Text(prefix.clone())]);
+                let found = notes::find(host::begin(), prefix).await.unwrap();
+                assert_eq!(found.len(), 1);
+                bytes.to_string()
+            }
+            "hundred" => {
+                let found = notes::find(host::begin(), name).await.unwrap();
+                assert!(
+                    found
+                        .iter()
+                        .enumerate()
+                        .all(|(i, note)| note.id == i as u32)
+                );
+                format!("{} notes", found.len())
+            }
+            "large" => {
+                let stream = notes::read(host::begin(), 16 * 1024 * 1024).await.unwrap();
+                format!("{} bytes", count(stream).await)
+            }
             "find" | "empty" | "stop" | "defer" | "wrong" => {
                 let prefix = match name.as_str() {
                     "empty" => "",
@@ -103,6 +124,15 @@ impl exports::argone::routing::notes::Guest for Module {
             return Err(FindError::EmptyPrefix);
         }
         assert_ne!(prefix, "stop");
+        if prefix == "hundred" {
+            return Ok((0..100)
+                .map(|id| Note {
+                    id,
+                    title: format!("note {id}"),
+                    tags: vec!["one".into(), "two".into()],
+                })
+                .collect());
+        }
         if prefix == "defer" {
             KEPT.set(Some(caller));
         }

@@ -15,4 +15,5 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+abi = { package = "contract-routing-abi", path = "../abi" }
 wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc", "async-spawn", "std"] }

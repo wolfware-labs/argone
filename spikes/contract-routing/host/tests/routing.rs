@@ -11,6 +11,30 @@ const GUEST: &str = env!("CONTRACT_ROUTING_GUEST");
 const OTHER: &str = env!("CONTRACT_ROUTING_OTHER_GUEST");
 
 #[test]
+fn counts_a_request_like_its_sender() {
+    use abi::{Value, request_bytes};
+
+    let sender = Core::native(GUEST).unwrap();
+    let bytes = sender.scenario("size").unwrap().parse::<u64>().unwrap();
+    assert_eq!(bytes, 8 + "résumé".len() as u64);
+    assert_eq!(sender.request_bytes(), bytes);
+    assert_eq!(sender.calls(), 1);
+    let nested = Value::Record(vec![
+        ("data", Value::Bytes(vec![0, 1, 2])),
+        (
+            "tags",
+            Value::List(vec![Value::Text("é".into()), Value::U32(0)]),
+        ),
+    ]);
+    assert_eq!(request_bytes(&[nested]), 8 + 3 + 2 * 8 + 2);
+
+    let core = Core::load(GUEST, GUEST).unwrap();
+    assert_eq!(core.scenario("hundred").unwrap(), "100 notes");
+    assert_eq!(core.scenario("large").unwrap(), "16777216 bytes");
+    assert_eq!(core.calls(), 2);
+}
+
+#[test]
 fn routes_a_call_it_has_no_types_for() {
     let core = Core::load(GUEST, GUEST).unwrap();
     assert_eq!(core.scenario("find").unwrap(), "42:rust:one,two");

@@ -97,6 +97,7 @@ version = "0.1.0"
 name = "contract-routing-guest"
 version = "0.1.0"
 dependencies = [
+ "contract-routing-abi",
  "wit-bindgen",
 ]
 

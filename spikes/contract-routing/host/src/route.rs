@@ -444,6 +444,13 @@ pub(super) fn link(
                                 release(cx, rest).await?;
                                 return refuse("unsupported-type");
                             };
+                            cx.with(|mut store| {
+                                store
+                                    .data_mut()
+                                    .stats
+                                    .request_bytes
+                                    .store(abi::request_bytes(&values), Ordering::Relaxed)
+                            });
                             dispatched(cx);
                             let Some(answer) = provider.call(&caller, &name, &values) else {
                                 return refuse("different-type");

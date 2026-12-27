@@ -12,6 +12,11 @@ workspace = true
 [lib]
 path = "src/lib.rs"
 
+[[bench]]
+name = "routing"
+path = "benches/routing.rs"
+harness = false
+
 [dependencies]
 abi = { package = "contract-routing-abi", path = "../abi" }
 wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "component-model-async"] }
