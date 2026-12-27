@@ -211,8 +211,22 @@ pub(super) fn link_wasi(linker: &mut Linker<State>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::system_time;
+    use super::{Exited, random_bytes, system_time};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn random_bytes_change_between_calls() {
+        let first = random_bytes(32).unwrap();
+        let second = random_bytes(32).unwrap();
+        assert_ne!(first, [0; 32]);
+        assert_ne!(second, [0; 32]);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_exit_message_includes_the_code() {
+        assert_eq!(Exited(3).to_string(), "module exited with code 3");
+    }
 
     #[test]
     fn nanoseconds_always_count_forward() {

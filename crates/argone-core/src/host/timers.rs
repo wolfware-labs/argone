@@ -127,6 +127,7 @@ impl Drop for Wait<'_> {
 mod tests {
     use super::*;
     use crate::host::tests::support::{WAIT, within};
+    use futures_util::stream::{FuturesUnordered, StreamExt};
     use std::future::poll_fn;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -145,6 +146,21 @@ mod tests {
                 })
                 .await;
                 assert!(now.elapsed() >= Duration::from_millis(10));
+            });
+        });
+    }
+
+    #[test]
+    fn both_waits_on_one_deadline_wake() {
+        within(|| {
+            let timers = Timers::default();
+            timers.block_on(async {
+                let deadline = Instant::now().checked_add(Duration::from_millis(10));
+                let mut waits = FuturesUnordered::new();
+                waits.push(timers.wait(deadline));
+                waits.push(timers.wait(deadline));
+                assert_eq!(waits.next().await, Some(()));
+                assert_eq!(waits.next().await, Some(()));
             });
         });
     }

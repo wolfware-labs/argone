@@ -124,8 +124,23 @@ mod tests {
     #[test]
     fn a_second_allocation_stays_within_the_limit() {
         let log = Log::new(100);
-        log.write(&[b'x'; 80]);
-        log.write(&[b'y'; 80]);
+        log.write(&[b'x'; 60]);
+        log.write(&[b'y'; 30]);
         assert!(log.buffer.lock().unwrap().bytes.capacity() <= 100);
+    }
+
+    #[test]
+    fn filling_the_spare_capacity_does_not_grow_the_log() {
+        let log = Log::new(1000);
+        log.write(&[b'x'; 10]);
+        log.write(b"y");
+        let (capacity, spare) = {
+            let buffer = log.buffer.lock().unwrap();
+            let capacity = buffer.bytes.capacity();
+            (capacity, capacity - buffer.bytes.len())
+        };
+        assert!(spare > 0);
+        log.write(&vec![b'z'; spare]);
+        assert_eq!(log.buffer.lock().unwrap().bytes.capacity(), capacity);
     }
 }

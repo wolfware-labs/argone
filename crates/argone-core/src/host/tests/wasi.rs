@@ -9,7 +9,7 @@ use crate::host::{
 };
 use argone_policy::module::ModuleId;
 use futures_util::FutureExt;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[test]
 fn an_ordinary_program_runs() {
@@ -78,6 +78,123 @@ fn the_log_survives_a_restart() {
     host.restart(&id);
     super::support::Caller::from_request(&host, &id, Source::Core);
     assert_eq!(host.output(&id).unwrap(), before);
+}
+
+#[test]
+fn system_values_come_from_the_host() {
+    type Reading = (u64, u64, (u64, u64), i64, u32, u8, u8, u8, u8);
+    let mut files = Files::new();
+    let id = files.add(
+        "values",
+        r#"(component
+        (import "wasi:random/random@0.3.0" (instance $random
+            (export "get-random-u64" (func (result u64)))))
+        (import "wasi:random/insecure@0.3.0" (instance $insecure
+            (export "get-insecure-random-u64" (func (result u64)))))
+        (import "wasi:random/insecure-seed@0.3.0" (instance $seed
+            (export "get-insecure-seed" (func (result (tuple u64 u64))))))
+        (import "wasi:clocks/system-clock@0.3.0" (instance $clock
+            (type $time (record (field "seconds" s64) (field "nanoseconds" u32)))
+            (export "instant" (type $instant (eq $time)))
+            (export "now" (func (result $instant)))))
+        (import "wasi:cli/environment@0.3.0" (instance $env
+            (export "get-initial-cwd" (func (result (option string))))))
+        (import "wasi:cli/terminal-input@0.3.0" (instance $input
+            (export "terminal-input" (type (sub resource)))))
+        (import "wasi:cli/terminal-output@0.3.0" (instance $output
+            (export "terminal-output" (type (sub resource)))))
+        (alias export $input "terminal-input" (type $input))
+        (alias export $output "terminal-output" (type $output))
+        (import "wasi:cli/terminal-stdin@0.3.0" (instance $stdin
+            (export "get-terminal-stdin" (func (result (option (own $input)))))))
+        (import "wasi:cli/terminal-stdout@0.3.0" (instance $stdout
+            (export "get-terminal-stdout" (func (result (option (own $output)))))))
+        (import "wasi:cli/terminal-stderr@0.3.0" (instance $stderr
+            (export "get-terminal-stderr" (func (result (option (own $output)))))))
+        (core module $storage
+            (memory (export "memory") 1)
+            (func (export "allocate") (param i32 i32 i32 i32) (result i32) i32.const 128))
+        (core instance $storage (instantiate $storage))
+        (alias core export $storage "memory" (core memory $memory))
+        (alias core export $storage "allocate" (core func $allocate))
+        (core func $random (canon lower (func $random "get-random-u64")))
+        (core func $insecure (canon lower (func $insecure "get-insecure-random-u64")))
+        (core func $seed (canon lower (func $seed "get-insecure-seed") (memory $memory)))
+        (core func $now (canon lower (func $clock "now") (memory $memory)))
+        (core func $cwd (canon lower (func $env "get-initial-cwd")
+            (memory $memory) (realloc $allocate)))
+        (core func $stdin (canon lower (func $stdin "get-terminal-stdin") (memory $memory)))
+        (core func $stdout (canon lower (func $stdout "get-terminal-stdout") (memory $memory)))
+        (core func $stderr (canon lower (func $stderr "get-terminal-stderr") (memory $memory)))
+        (core module $m
+            (import "" "memory" (memory 1))
+            (import "" "random" (func $random (result i64)))
+            (import "" "insecure" (func $insecure (result i64)))
+            (import "" "seed" (func $seed (param i32)))
+            (import "" "now" (func $now (param i32)))
+            (import "" "cwd" (func $cwd (param i32)))
+            (import "" "stdin" (func $stdin (param i32)))
+            (import "" "stdout" (func $stdout (param i32)))
+            (import "" "stderr" (func $stderr (param i32)))
+            (func (export "read") (result i32)
+                (memory.fill (i32.const 0) (i32.const 255) (i32.const 128))
+                (i64.store (i32.const 0) (call $random))
+                (i64.store (i32.const 8) (call $insecure))
+                (call $seed (i32.const 16))
+                (call $now (i32.const 32))
+                (call $cwd (i32.const 48))
+                (call $stdin (i32.const 60))
+                (call $stdout (i32.const 68))
+                (call $stderr (i32.const 76))
+                (i32.store8 (i32.const 44) (i32.load8_u (i32.const 48)))
+                (i32.store8 (i32.const 45) (i32.load8_u (i32.const 60)))
+                (i32.store8 (i32.const 46) (i32.load8_u (i32.const 68)))
+                (i32.store8 (i32.const 47) (i32.load8_u (i32.const 76)))
+                i32.const 0))
+        (core instance $i (instantiate $m (with "" (instance
+            (export "memory" (memory $memory))
+            (export "random" (func $random))
+            (export "insecure" (func $insecure))
+            (export "seed" (func $seed))
+            (export "now" (func $now))
+            (export "cwd" (func $cwd))
+            (export "stdin" (func $stdin))
+            (export "stdout" (func $stdout))
+            (export "stderr" (func $stderr))))))
+        (func (export "read") (result (tuple u64 u64 (tuple u64 u64) s64 u32 u8 u8 u8 u8))
+            (canon lift (core func $i "read") (memory $memory))))"#,
+    );
+    let (host, reports) = open(&files);
+    let read = || {
+        let call = without_caller(Box::new(|cx, instance| {
+            Box::pin(async move {
+                let read = cx.with(|ctx| instance.get_typed_func::<(), (Reading,)>(ctx, "read"))?;
+                let (values,) = read.call_concurrent(cx, ()).await?;
+                Ok((values, 48))
+            })
+        }));
+        let before = SystemTime::now();
+        let values = wait(host.request(&id, Source::User, 0, call))
+            .unwrap_or_else(|error| panic!("{error}: {:?}", reports.recv_timeout(WAIT)));
+        let after = SystemTime::now();
+        let (secure, insecure, (low, high), seconds, nanos, cwd, stdin, stdout, stderr) = values;
+        assert_ne!(secure, 0);
+        assert_ne!(insecure, 0);
+        assert_ne!(low, 0);
+        assert_ne!(high, 0);
+        assert!(nanos < 1_000_000_000);
+        let now = SystemTime::UNIX_EPOCH + Duration::new(seconds.try_into().unwrap(), nanos);
+        assert!(
+            (before..=after).contains(&now),
+            "{before:?} {now:?} {after:?}"
+        );
+        assert_eq!((cwd, stdin, stdout, stderr), (0, 0, 0, 0));
+        (secure, insecure)
+    };
+    let (secure, insecure) = read();
+    let (next_secure, next_insecure) = read();
+    assert_ne!(secure, next_secure);
+    assert_ne!(insecure, next_insecure);
 }
 
 #[test]
