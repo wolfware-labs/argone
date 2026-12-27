@@ -67,6 +67,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 |---|---|
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
+| `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight module files without starting them |
@@ -101,8 +102,12 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.restart` | Restart an idle module, check the new answer and wait for the old report |
 | `host.stop.idle` | Stop an idle module and wait for its report |
 | `host.stop.computing` | Interrupt a WebAssembly loop and wait for its report |
+| `host.stop.sleeping` | Stop a module during a one-hour sleep and wait for its report |
 | `host.stop.waiting` | Stop a caller with one pending request, check the interrupted answer and wait for the report |
 | `host.tick` | Advance the tick number and engine epoch while a module computes |
+| `host.wasi.random` | Read 64 KiB of random bytes into a module |
+| `host.wasi.sleep` | Set a timer for one nanosecond and wait for it to wake the module |
+| `host.exit` | Run a loaded Rust program that exits with code 3 and wait for the report |
 
 The [cache](wasm-host.md#compiled-code) rows prepare the folders
 before timing. The cleanup row runs once per prepared folder so

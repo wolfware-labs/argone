@@ -25,6 +25,8 @@ use support::{
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../src/host/tests/support/guest.rs"]
+mod guest;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -72,6 +74,7 @@ fn main() -> io::Result<()> {
     })?;
 
     cached_starts(&engine)?;
+    system_interfaces(&engine)?;
     open(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
@@ -683,4 +686,107 @@ fn computation() -> io::Result<()> {
     bench::measure("host.tick", 10_000, || black_box(&tick)())?;
     stop(running);
     measure_stop("host.stop.computing", computing(&engine, u64::MAX))
+}
+
+fn system_interfaces(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ordinary = files.add_guest("ordinary");
+    let start = || {
+        let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        block_on(guest::run_guest(&host, &ordinary)).unwrap();
+    };
+    start();
+    bench::measure("host.start.rust", 20, start)?;
+
+    let mut files = Files::new();
+    let random = files.add("random", &guest::random_bytes(65_536));
+    let sleep = files.add("sleep", SLEEP);
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let bytes = || block_on(command(black_box(&host), &random)).unwrap();
+    assert_eq!(bytes(), 65_536);
+    bench::measure("host.wasi.random", 100, bytes)?;
+    let wait = || block_on(command(black_box(&host), &sleep)).unwrap();
+    assert_eq!(wait(), 42);
+    bench::measure("host.wasi.sleep", 1000, wait)?;
+
+    let (sleeping, pending) = sleeping_module(engine);
+    stop(sleeping);
+    assert_eq!(pending.now_or_never(), Some(Err(RequestError::Interrupted)));
+    let (sleeping, pending) = sleeping_module(engine);
+    measure_stop("host.stop.sleeping", sleeping)?;
+    assert_eq!(pending.now_or_never(), Some(Err(RequestError::Interrupted)));
+
+    let mut files = Files::new();
+    let id = files.add_guest("exit");
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let exit = || {
+        assert_eq!(
+            block_on(guest::run_guest(black_box(&host), &id)),
+            Err(RequestError::Interrupted)
+        );
+        assert_eq!(
+            reports.recv_timeout(WAIT),
+            Ok((id.clone(), Ended::Exited(3)))
+        );
+    };
+    source(&host, &id);
+    exit();
+    source(&host, &id);
+    bench::measure("host.exit", 1, exit)
+}
+
+const SLEEP: &str = r#"(component
+    (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
+        (export "wait-for" (func async (param "how-long" u64)))))
+    (alias export $clock "wait-for" (func $wait))
+    (core func $wait (canon lower (func $wait)))
+    (core func $return (canon task.return (result u32)))
+    (core module $m
+        (import "" "return" (func $return (param i32)))
+        (import "" "wait" (func $wait (param i64)))
+        (func (export "ping") (result i32)
+            (call $wait (i64.const 1))
+            i32.const 42 call $return i32.const 0)
+        (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+    (core instance $i (instantiate $m (with "" (instance
+        (export "return" (func $return)) (export "wait" (func $wait))))))
+    (func (export "ping") async (result u32)
+        (canon lift (core func $i "ping") async (callback (core func $i "callback")))))"#;
+
+fn sleeping_module(engine: &TimedEngine) -> (Running, host::Answer<u32>) {
+    let sleeper = ASYNC
+        .replace(
+            r#"(import "record" (func $record async))"#,
+            r#"
+            (import "wasi:clocks/monotonic-clock@0.3.0" (instance $clock
+                (export "wait-for" (func async (param "how-long" u64)))))
+            (alias export $clock "wait-for" (func $record))
+            (import "started" (func $started))
+            (core func $started (canon lower (func $started)))"#,
+        )
+        .replace(
+            r#"(import "" "record" (func $record"#,
+            r#"(import "" "started" (func $started))
+            (import "" "record" (func $record (param i64)"#,
+        )
+        .replace("(call $record)", "(call $record (i64.const 3600000000000))")
+        .replace("(global.set $set", "call $started (global.set $set")
+        .replace(
+            r#"(export "record" (func $record))"#,
+            r#"(export "record" (func $record))
+            (export "started" (func $started))"#,
+        );
+    let mut files = Files::new();
+    let id = files.add("sleep", &sleeper);
+    let (send, started) = mpsc::channel();
+    let (host, reports) = files.open(engine.clone(), Limits::default(), move |linker| {
+        let send = send.clone();
+        linker.root().func_wrap("started", move |_, ()| {
+            send.send(()).unwrap();
+            Ok(())
+        })
+    });
+    let answer = command(&host, &id);
+    started.recv_timeout(WAIT).unwrap();
+    ((host, id, reports), answer)
 }
