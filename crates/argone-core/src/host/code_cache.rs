@@ -4,7 +4,7 @@ use argone_policy::folder::{self, Contents};
 use argone_policy::store::read_bytes;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,7 @@ type ReportFailure = Box<dyn FnOnce(io::Error) + Send>;
 /// Compiled WebAssembly components shared by project windows.
 pub struct CodeCache {
     folder: PathBuf,
+    saving: Mutex<()>,
     report: Mutex<Option<ReportFailure>>,
 }
 
@@ -74,6 +75,7 @@ impl CodeCache {
     pub fn new(folder: PathBuf, report: impl FnOnce(io::Error) + Send + 'static) -> Self {
         Self {
             folder,
+            saving: Mutex::new(()),
             report: Mutex::new(Some(Box::new(report))),
         }
     }
@@ -121,10 +123,8 @@ impl CodeCache {
     fn read(&self, engine: &Engine, key: &Key, limit: u64) -> io::Result<Option<Component>> {
         let path = self.folder.join(key.name());
         let opened = folder::check(&self.folder, Contents::Rebuilt).and_then(|_| File::open(&path));
-        let file = match opened {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(file) = unless_missing(opened.map(Some))? else {
+            return Ok(None);
         };
         let bytes = read_bytes(file, limit)?;
         let Some((digest, code)) = bytes.split_at_checked(32) else {
@@ -147,13 +147,7 @@ impl CodeCache {
         let Ok(component) = loaded else {
             return Ok(None);
         };
-        let renewed = File::options()
-            .write(true)
-            .open(path)
-            .and_then(|file| file.set_modified(SystemTime::now()));
-        if let Err(error) = renewed
-            && error.kind() != ErrorKind::NotFound
-        {
+        if let Err(error) = renew(&path) {
             self.report(error);
         }
         Ok(Some(component))
@@ -176,17 +170,40 @@ impl CodeCache {
         space: u64,
         remove: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        unless_missing(self.save_alone(key, code, space, remove))
+    }
+
+    fn save_alone(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let _turn = self.saving.lock().unwrap();
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.folder.join("lock"))?;
+        if !acquired(lock.try_lock())? {
+            return Ok(());
+        }
+        let saved = self.replace(key, code, space, remove);
+        // Windows can release a lock late on close. Unlock before the next module takes its turn.
+        saved.and(lock.unlock())
+    }
+
+    fn replace(
+        &self,
+        key: &Key,
+        code: &[u8],
+        space: u64,
+        remove: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let path = self.folder.join(key.name());
-        let (draft, mut file) = match create_draft(&path) {
-            Ok(draft) => draft,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let written = file
-            .write_all(&key.digest(code))
-            .and_then(|_| file.write_all(code));
-        drop(file);
-        if let Err(error) = written.and_then(|_| replace(&draft, &path)) {
+        let draft = self.folder.join("draft");
+        if let Err(error) = write_draft(&draft, key, code).and_then(|_| fs::rename(&draft, &path)) {
             let _ = fs::remove_file(draft);
             return Err(error);
         }
@@ -237,6 +254,30 @@ impl CodeCache {
     }
 }
 
+fn acquired(tried: Result<(), TryLockError>) -> io::Result<bool> {
+    match tried {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn unless_missing<T: Default>(result: io::Result<T>) -> io::Result<T> {
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(T::default()),
+        other => other,
+    }
+}
+
+fn renew(path: &Path) -> io::Result<()> {
+    unless_missing(
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(SystemTime::now())),
+    )
+}
+
 fn record_scan_error(first_error: &mut Option<io::Error>, error: io::Error) {
     if error.kind() == ErrorKind::NotFound {
         return;
@@ -269,39 +310,15 @@ fn candidate(entry: fs::DirEntry, keep: &Path) -> io::Result<Option<CacheEntry>>
     }))
 }
 
-fn replace(draft: &Path, path: &Path) -> io::Result<()> {
-    match fs::rename(draft, path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-fn create_draft(path: &Path) -> io::Result<(PathBuf, File)> {
-    for number in 0..=u64::MAX {
-        let draft = path.with_added_extension(format!("{number}.new"));
-        match File::create_new(&draft) {
-            Ok(file) => return Ok((draft, file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(ErrorKind::AlreadyExists.into())
+fn write_draft(draft: &Path, key: &Key, code: &[u8]) -> io::Result<()> {
+    unless_missing(fs::remove_file(draft))?;
+    let mut file = File::create_new(draft)?;
+    file.write_all(&key.digest(code))?;
+    file.write_all(code)
 }
 
 fn cache_name(name: &str) -> bool {
-    let key = match name.split_once('.') {
-        Some((key, suffix)) => {
-            let Some(number) = suffix.strip_suffix(".new") else {
-                return false;
-            };
-            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            key
-        }
-        None => name,
-    };
-    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]

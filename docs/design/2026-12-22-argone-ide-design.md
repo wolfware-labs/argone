@@ -330,8 +330,9 @@ file or an earlier version of a file, is written once under a new name and never
 not alter a file another window is using.
 
 Only the core writes [compiled modules](../wasm-host.md#compiled-code). No file grant reaches them.
-The module file and build determine each entry's name. Each window writes a complete draft and
-renames it over the old entry. The code never changes in place, so no lock is needed.
+The module file and build determine each entry's name. A window locks a separate file before saving
+and skips the save if another window holds the lock. Readers need no lock because the writer renames
+a complete draft over the old entry.
 
 Before reading or updating a store, Argone checks that the
 [store folder](../settings.md#choosing-a-folder-and-file) keeps other users out, except for system administrators.

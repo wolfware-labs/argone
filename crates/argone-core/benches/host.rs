@@ -113,8 +113,9 @@ fn cached_starts(engine: &TimedEngine) -> io::Result<()> {
 
     files.code = Some(prepare("stored")?);
     let mut expected = check(&files)?;
-    assert_eq!(expected.len(), 1);
+    assert_eq!(expected.len(), 2);
     assert_eq!(expected.first().unwrap().len(), 64);
+    assert_eq!(expected.last().unwrap(), "lock");
     let mut folders = (0..20)
         .map(|n| prepare(&format!("stored-{n}")))
         .collect::<io::Result<Vec<_>>>()?
