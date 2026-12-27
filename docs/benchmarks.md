@@ -74,7 +74,7 @@ event from one update cannot satisfy the next wait.
 
 Run the [host benchmark](../crates/argone-core/benches/host.rs) from
 the workspace root. It uses small components written as WebAssembly
-text and checks each operation before timing it.
+text and checks the result of each operation.
 
 ```sh
 cargo bench --locked -p argone-core --bench host --profile release
@@ -86,6 +86,8 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
+| `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
+| `host.start.locked` | Compile a component while another writer holds the lock, skip the save and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight module files without starting them |
 | `host.open.refused` | Open a workbench with one file above its size limit |
@@ -227,10 +229,10 @@ each return value through the same function and drops it before the next
 iteration. Its total includes that drop. Divide by the count for a mean
 cost per operation.
 
-Call `snapshot()` only when `cfg!(target_os = "linux")` is true. Write
-the sample with `sample.write_record(output, name)`. The name follows
-the same rules as `measure`. Keep the workload and its checks on every
-system.
+`snapshot()` returns no sample outside Linux and an error if the
+Linux probe fails. Write a sample with
+`sample.write_record(output, name)`. The name follows the same rules
+as `measure`. Keep the workload and its checks on every system.
 
 For event latency, include the [latency writer](../tools/bench/latency.rs)
 and call `latency::write_record(output, name, id, start, end)` once per
@@ -324,9 +326,9 @@ passes or fails. The launcher currently exits without opening a window.
 
 | Measure | Reference point | What we still need |
 |---|---|---|
-| Warm startup | 200 ms | A project window that accepts typing. Time from launch until the editor accepts input. |
+| Warm startup | 200 ms | A project window that accepts typing (#42). Time from launch until the editor accepts input. |
 | Editor keypress to frame submission | 8 ms | A way to pair each keystroke with the submitted frame showing its edit in the drawing spike (#17). |
-| Memory with a Rust project of about 50,000 lines | 150 MB | A window that opens a project. Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
+| Memory with a Rust project of about 50,000 lines | 150 MB | A window that opens a project (#47). Call `snapshot()` in that process once it settles. Exclude rust-analyzer and all other children. |
 | Terminal keypress to echoed frame | 8 ms | A terminal that passes input through the WebAssembly module and draws the echo (#19). |
 | Terminal output | 100 MB/s without freezing | A terminal renderer that counts bytes drawn and a way to verify continued response to input during the stream (#19). |
 

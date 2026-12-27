@@ -98,13 +98,19 @@ leaves the entry valid. **A release that takes a Cranelift fix must
 raise Argone's version.** For a development build, delete the cache.
 
 A missing, damaged or incompatible entry makes Argone compile the
-checked module again. The core writes a draft and renames it over
-the old entry. Each cache reports its first failure on a module thread.
-The module can still start.
+checked module again. One window at a time saves compiled code.
+If another window holds the lock, the module starts without saving.
+Argone may have to compile it again at the next start. Readers never
+wait for the lock. They see a complete entry because the core writes
+a draft and renames it over the old entry.
+
+On a disk without file locks, Argone saves no compiled code. Each
+cache reports its first failure on a module thread. The module can
+still start.
 
 A hit updates the entry's modification time. After a write, Argone
-removes entries and drafts unused for more than 30 days, then the
-least recently used until the folder holds at most 512 MiB of them.
+removes entries unused for more than 30 days, then the least recently
+used until the folder holds at most 512 MiB of them.
 It skips entries larger than that limit.
 
 ## Calls between modules

@@ -11,8 +11,8 @@ mod bench;
 mod memory;
 
 fn record_memory(name: &str) -> io::Result<()> {
-    if cfg!(target_os = "linux") {
-        memory::snapshot()?.write_record(io::stdout(), name)?;
+    if let Some(sample) = memory::snapshot()? {
+        sample.write_record(io::stdout(), name)?;
     }
     Ok(())
 }

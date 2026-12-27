@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wasmtime::component::{Accessor, Instance, Linker};
 
 /// Leave room for several failed waits before the mutation runner stops the suite.
@@ -114,6 +114,22 @@ impl Drop for Files {
 
 pub fn command(host: &Host, id: &ModuleId) -> Answer<u32> {
     host.request(id, Source::User, 0, ping_call())
+}
+
+/// Keep a manual clock going until a module reports, since a stop can wait for the next tick.
+pub fn report_while_ticking(
+    reports: &Reports,
+    limit: Duration,
+    tick: impl Fn(),
+) -> Result<(ModuleId, Ended), RecvTimeoutError> {
+    let start = Instant::now();
+    loop {
+        tick();
+        let report = reports.recv_timeout(Duration::from_millis(1));
+        if report != Err(RecvTimeoutError::Timeout) || start.elapsed() >= limit {
+            return report;
+        }
+    }
 }
 
 pub type PlainCall<T> = Box<

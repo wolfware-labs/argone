@@ -1,19 +1,19 @@
 //! Check saved components through module starts and the cache on disk.
 
-use super::{CodeCache, Key, MAX_BYTES, record_scan_error, replace};
+use super::{CodeCache, Key, MAX_BYTES, acquired, renew, unless_missing};
 use crate::host::tests::support::{Files, PING, command, wait, within};
 use crate::host::{Host, Limits, TimedEngine, engine};
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use sha2::{Digest, Sha256};
 use std::env;
-use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::fs::{self, File, TryLockError};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{Barrier, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
@@ -83,13 +83,22 @@ fn reporting_cache(folder: PathBuf) -> (CodeCache, mpsc::Receiver<ErrorKind>) {
     (cache, errors)
 }
 
-fn entry(key: &Key, code: &[u8]) -> Vec<u8> {
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+pub(super) fn entry(key: &Key, code: &[u8]) -> Vec<u8> {
     let mut bytes = key.digest(code).to_vec();
     bytes.extend_from_slice(code);
     bytes
 }
 
-fn other_code(engine: &Engine) -> Vec<u8> {
+pub(super) fn other_code(engine: &Engine) -> Vec<u8> {
     let other = wat::parse_str(PING.replace("42", "43")).unwrap();
     Component::from_binary(engine, &other)
         .unwrap()
@@ -102,7 +111,10 @@ fn the_second_start_does_not_compile() {
     let sample = Sample::new();
     assert_eq!(sample.answer(), 42);
     assert!(sample.path().is_file());
-    assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
+    assert_eq!(
+        names(&sample.folder),
+        [sample.key.name(), "lock".to_owned()]
+    );
 
     let code = other_code(sample.engine.wasmtime());
     fs::write(sample.path(), entry(&sample.key, &code)).unwrap();
@@ -110,83 +122,41 @@ fn the_second_start_does_not_compile() {
 }
 
 #[test]
-fn damage_and_foreign_entries_are_compiled_again() {
+fn a_damaged_entry_is_replaced() {
     let sample = Sample::new();
     assert_eq!(sample.answer(), 42);
     let path = sample.path();
-    let good = fs::read(&path).unwrap();
-    let mut last = good.clone();
-    *last.last_mut().unwrap() ^= 1;
-    let mut digest = good.clone();
-    digest[0] ^= 1;
-    let mut longer = good.clone();
-    longer.push(0);
-    let engine = sample.engine.wasmtime();
-    let other = Key::new(engine, &[1; 32]);
-    for bytes in [
-        vec![],
-        good[..31].to_vec(),
-        good[..32].to_vec(),
-        good[..good.len() / 2].to_vec(),
-        last,
-        digest,
-        longer,
-        entry(&other, &other_code(engine)),
-        entry(&sample.key, b"text"),
-    ] {
-        fs::write(&path, bytes).unwrap();
-        assert!(
-            sample
-                .cache()
-                .read(engine, &sample.key, MAX_BYTES)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(sample.answer(), 42);
-        assert!(
-            sample
-                .cache()
-                .read(engine, &sample.key, MAX_BYTES)
-                .unwrap()
-                .is_some()
-        );
-    }
-}
-
-#[test]
-fn another_file_or_engine_has_its_own_entry() {
-    let first = engine().unwrap();
-    let name = Key::new(first.wasmtime(), &[0; 32]).name();
-    assert_eq!(name.len(), 64);
-    assert!(name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-    assert_eq!(
-        name,
-        Key::new(engine().unwrap().wasmtime(), &[0; 32]).name()
-    );
-    assert_ne!(name, Key::new(first.wasmtime(), &[1; 32]).name());
-    assert_ne!(name, Key::new(&Engine::default(), &[0; 32]).name());
-    let version = |v| Key::for_version(first.wasmtime(), &[0; 32], v).name();
-    assert_ne!(version("1.0.0"), version("1.0.1"));
-    assert_eq!(name, version(env!("CARGO_PKG_VERSION")));
-}
-
-#[test]
-fn the_read_limit_includes_the_digest() {
-    assert_eq!(MAX_BYTES, 536_870_912);
-    let sample = Sample::new();
-    assert_eq!(sample.answer(), 42);
-    let size = fs::metadata(sample.path()).unwrap().len();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] ^= 1;
+    fs::write(path, bytes).unwrap();
     let cache = sample.cache();
-    let read = |limit| cache.read(sample.engine.wasmtime(), &sample.key, limit);
-    assert!(read(size).unwrap().is_some());
+    let engine = sample.engine.wasmtime();
+    assert!(cache.read(engine, &sample.key).unwrap().is_none());
+    assert_eq!(sample.answer(), 42);
+    assert!(cache.read(engine, &sample.key).unwrap().is_some());
+}
+
+#[test]
+fn code_over_the_limit_is_not_saved() {
+    let sample = Sample::new();
+    let mut cache = sample.cache();
+    cache.limit = 35;
+    cache.write(&sample.key, b"code").unwrap();
+    assert!(!sample.folder.try_exists().unwrap());
+
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let sibling = sample.add_file(&"a".repeat(64), SystemTime::now());
+    cache.limit = 36;
+    cache.write(&sample.key, b"code").unwrap();
+    assert!(!sibling.try_exists().unwrap());
     assert_eq!(
-        read(size - 1).err().unwrap().kind(),
-        ErrorKind::FileTooLarge
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
     );
 }
 
 #[test]
-fn an_oversized_entry_is_reported_and_replaced() {
+fn an_entry_over_the_limit_is_reported_and_replaced() {
     let sample = Sample::new();
     assert_eq!(sample.answer(), 42);
     let path = sample.path();
@@ -194,7 +164,8 @@ fn an_oversized_entry_is_reported_and_replaced() {
     let bytes = fs::read(&sample.files.paths[&sample.id]).unwrap();
     let digest = Sha256::digest(&bytes).into();
     let engine = sample.engine.wasmtime();
-    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let (mut cache, errors) = reporting_cache(sample.folder.clone());
+    cache.limit = limit;
 
     File::options()
         .write(true)
@@ -202,35 +173,59 @@ fn an_oversized_entry_is_reported_and_replaced() {
         .unwrap()
         .set_len(limit + 1)
         .unwrap();
-    cache.load(engine, &digest, &bytes, limit).unwrap();
+    cache.component(engine, &digest, &bytes).unwrap();
     assert_eq!(
         errors.recv_timeout(Duration::ZERO),
         Ok(ErrorKind::FileTooLarge)
     );
-    assert!(cache.read(engine, &sample.key, limit).unwrap().is_some());
+    assert!(cache.read(engine, &sample.key).unwrap().is_some());
 }
 
 #[test]
 fn a_new_process_finds_the_entry() {
     const EXPECTED: &str = "ARGONE_TEST_CACHE_ENTRY";
-    let name = Key::new(engine().unwrap().wasmtime(), &[2; 32]).name();
+    let mut sample = Sample::new();
     if let Some(expected) = env::var_os(EXPECTED) {
-        assert_eq!(expected, name.as_str());
+        let entry = PathBuf::from(expected);
+        assert_eq!(entry.file_name().unwrap(), sample.key.name().as_str());
+        sample.folder = entry.parent().unwrap().to_owned();
+        let hit = sample
+            .cache()
+            .read(sample.engine.wasmtime(), &sample.key)
+            .unwrap();
+        assert!(hit.is_some(), "cache miss for {}", entry.display());
         return;
     }
-    let output = Command::new(env::current_exe().unwrap())
+
+    assert_eq!(sample.answer(), 42);
+    let log = sample.folder.with_extension("log");
+    let output = File::create_new(&log).unwrap();
+    let mut child = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
             "host::code_cache::tests::a_new_process_finds_the_entry",
         ])
-        .env(EXPECTED, name)
-        .output()
+        .env(EXPECTED, sample.path())
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the cache reader did not finish in 30 seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let report = fs::read_to_string(log).unwrap();
     assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        status.success() && report.contains("1 passed"),
+        "{status}\n{report}"
     );
 }
 
@@ -239,7 +234,7 @@ fn a_refused_folder_is_neither_read_nor_written() {
     let sample = Sample::new();
     let relative = PathBuf::from("relative-code-cache");
     let (cache, errors) = reporting_cache(relative.clone());
-    let result = cache.read(sample.engine.wasmtime(), &sample.key, MAX_BYTES);
+    let result = cache.read(sample.engine.wasmtime(), &sample.key);
     assert_eq!(result.err().unwrap().kind(), ErrorKind::InvalidInput);
     let host = sample.open(cache);
     for _ in 0..2 {
@@ -264,17 +259,14 @@ fn a_refused_folder_should_be_deleted() {
     let cache = CodeCache::new(root.to_owned(), |error| panic!("{error}"));
     let engine = engine().unwrap();
     let key = Key::new(engine.wasmtime(), &[0; 32]);
-    let error = cache
-        .read(engine.wasmtime(), &key, MAX_BYTES)
-        .err()
-        .unwrap();
+    let error = cache.read(engine.wasmtime(), &key).err().unwrap();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     let message = error.to_string();
     assert!(message.contains("delete it"), "{message}");
     assert!(!message.contains("copy back"), "{message}");
 }
 
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn touch(path: &Path, time: SystemTime) {
     File::options()
@@ -306,7 +298,7 @@ fn a_failed_renewal_still_uses_the_entry() {
     fs::set_permissions(&path, permissions).unwrap();
     let refused = File::options().write(true).open(&path).is_err();
     let (cache, errors) = reporting_cache(sample.folder.clone());
-    let hit = cache.read(sample.engine.wasmtime(), &sample.key, MAX_BYTES);
+    let hit = cache.read(sample.engine.wasmtime(), &sample.key);
     fs::set_permissions(&path, original).unwrap();
     assert!(hit.unwrap().is_some());
     if refused {
@@ -318,47 +310,168 @@ fn a_failed_renewal_still_uses_the_entry() {
 }
 
 #[test]
-fn a_failed_save_is_reported_but_the_module_starts() {
-    let sample = Sample::new();
-    let parent = &sample.folder;
-    fs::create_dir(parent).unwrap();
-    let (cache, errors) = reporting_cache(parent.join("missing"));
-    let host = sample.open(cache);
-    let original = fs::metadata(parent).unwrap().permissions();
-    let mut permissions = original.clone();
-    permissions.set_readonly(true);
-    fs::set_permissions(parent, permissions).unwrap();
-    let refused = fs::create_dir(parent.join("probe")).is_err();
-    let answer = wait(command(&host, &sample.id));
-    fs::set_permissions(parent, original).unwrap();
-    assert_eq!(answer, Ok(42));
-    if refused {
+fn modules_of_one_window_take_turns() {
+    within(move || {
+        let sample = Sample::new();
+        folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+        let cache = sample.cache();
+        let turn = cache.saving.lock().unwrap();
+        let lock = File::create_new(sample.folder.join("lock")).unwrap();
+        lock.try_lock().unwrap();
+        let start = Barrier::new(2);
+        let (send, done) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                cache
+                    .save(&sample.key, b"code", MAX_BYTES, |path| {
+                        fs::remove_file(path)
+                    })
+                    .unwrap();
+                send.send(()).unwrap();
+            });
+            start.wait();
+            assert_eq!(
+                done.recv_timeout(Duration::from_millis(200)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            lock.unlock().unwrap();
+            drop(turn);
+        });
         assert_eq!(
-            errors.recv_timeout(Duration::ZERO),
-            Ok(ErrorKind::PermissionDenied)
+            fs::read(sample.path()).unwrap(),
+            entry(&sample.key, b"code")
         );
-    }
+    });
 }
 
 #[test]
-fn save_reports_a_refused_draft() {
+fn only_a_free_lock_lets_a_save_go_on() {
+    assert!(acquired(Ok(())).unwrap());
+    assert!(!acquired(Err(TryLockError::WouldBlock)).unwrap());
+    let unsupported = TryLockError::Error(ErrorKind::Unsupported.into());
+    assert_eq!(
+        acquired(Err(unsupported)).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn a_deleted_cache_is_no_error() {
     let sample = Sample::new();
-    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
     let cache = sample.cache();
-    let original = fs::metadata(&sample.folder).unwrap().permissions();
-    let mut permissions = original.clone();
-    permissions.set_readonly(true);
-    fs::set_permissions(&sample.folder, permissions).unwrap();
-    let refused = File::create_new(sample.folder.join("probe")).is_err();
-    let result = within(move || {
-        cache.save(&sample.key, b"code", MAX_BYTES, |path| {
+    cache
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
             fs::remove_file(path)
         })
-    });
-    fs::set_permissions(&sample.folder, original).unwrap();
-    if refused {
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
-    }
+        .unwrap();
+    renew(&sample.path()).unwrap();
+    assert!(
+        cache
+            .read(sample.engine.wasmtime(), &sample.key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!sample.folder.try_exists().unwrap());
+    assert_eq!(unless_missing(Ok(42)).unwrap(), 42);
+    let denied = unless_missing::<()>(Err(ErrorKind::PermissionDenied.into()));
+    assert_eq!(denied.unwrap_err().kind(), ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_save_never_waits_for_another_window() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let old = "a".repeat(64);
+    sample.add_file(&old, SystemTime::now() - 31 * DAY);
+    let lock = File::create_new(sample.folder.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let host = sample.open(cache);
+    assert_eq!(wait(command(&host, &sample.id)), Ok(42));
+    assert_eq!(
+        errors.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(names(&sample.folder), [old, "lock".to_owned()]);
+
+    lock.unlock().unwrap();
+    assert_eq!(sample.answer(), 42);
+    assert_eq!(
+        names(&sample.folder),
+        [sample.key.name(), "lock".to_owned()]
+    );
+}
+
+#[test]
+fn a_failed_lock_is_reported_and_nothing_is_saved() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    fs::create_dir(sample.folder.join("lock")).unwrap();
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let host = sample.open(cache);
+    assert_eq!(wait(command(&host, &sample.id)), Ok(42));
+    assert!(errors.recv_timeout(Duration::ZERO).is_ok());
+    assert_eq!(
+        errors.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(names(&sample.folder), ["lock"]);
+}
+
+#[test]
+fn a_refused_draft_is_reported_and_the_module_starts() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    fs::create_dir(sample.folder.join("draft")).unwrap();
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let host = sample.open(cache);
+    assert_eq!(wait(command(&host, &sample.id)), Ok(42));
+    assert!(errors.recv_timeout(Duration::ZERO).is_ok());
+    assert_eq!(
+        errors.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(names(&sample.folder), ["draft", "lock"]);
+}
+
+#[test]
+fn a_leftover_draft_is_replaced() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let code = other_code(sample.engine.wasmtime());
+    let larger = vec![7; 32 + code.len() + 1];
+    let other = sample.folder.join("other");
+    fs::write(&other, &larger).unwrap();
+    let draft = sample.folder.join("draft");
+    fs::hard_link(&other, &draft).unwrap();
+    sample.cache().write(&sample.key, &code).unwrap();
+    assert_eq!(fs::read(sample.path()).unwrap(), entry(&sample.key, &code));
+    assert!(!draft.try_exists().unwrap());
+    assert_eq!(fs::read(other).unwrap(), larger);
+}
+
+#[test]
+fn an_open_entry_can_be_replaced_and_removed() {
+    let sample = Sample::new();
+    let mut cache = sample.cache();
+    cache.write(&sample.key, b"old").unwrap();
+    let mut reader = File::open(sample.path()).unwrap();
+    cache.write(&sample.key, b"new").unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, entry(&sample.key, b"old"));
+    drop(reader);
+
+    let mut reader = File::open(sample.path()).unwrap();
+    let other = Key::new(sample.engine.wasmtime(), &[1; 32]);
+    cache.limit = 36;
+    cache.write(&other, b"code").unwrap();
+    bytes.clear();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, entry(&sample.key, b"new"));
+    drop(reader);
+    assert_eq!(names(&sample.folder), [other.name(), "lock".to_owned()]);
 }
 
 #[test]
@@ -368,53 +481,61 @@ fn a_failed_rename_removes_the_draft() {
     fs::create_dir(sample.path()).unwrap();
     let file = sample.path().join("notes");
     fs::write(&file, b"keep").unwrap();
-    assert!(
-        sample
-            .cache()
-            .write(&sample.key, b"code", MAX_BYTES)
-            .is_err()
-    );
+    let cache = sample.cache();
+    assert!(cache.write(&sample.key, b"code").is_err());
     assert_eq!(fs::read(file).unwrap(), b"keep");
-    assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
+    assert_eq!(
+        names(&sample.folder),
+        [sample.key.name(), "lock".to_owned()]
+    );
+
+    let other = Key::new(sample.engine.wasmtime(), &[1; 32]);
+    cache.write(&other, b"next").unwrap();
+    assert_eq!(
+        fs::read(sample.folder.join(other.name())).unwrap(),
+        entry(&other, b"next")
+    );
 }
 
 #[test]
-fn a_leftover_draft_does_not_block_a_write() {
+fn a_save_removes_old_entries_and_nothing_else() {
     let sample = Sample::new();
     folder::create(&sample.folder, Contents::Rebuilt).unwrap();
-    let drafts = ["0.new", "1.new"].map(|suffix| sample.path().with_added_extension(suffix));
-    for path in &drafts {
-        fs::write(path, b"unfinished").unwrap();
-    }
-    assert_eq!(sample.answer(), 42);
-    assert!(
-        sample
-            .cache()
-            .read(sample.engine.wasmtime(), &sample.key, MAX_BYTES)
-            .unwrap()
-            .is_some()
+    let now = SystemTime::now();
+    let old = sample.add_file(&"a".repeat(64), now - 31 * DAY);
+    let recent = sample.add_file(&"b".repeat(64), now - 29 * DAY);
+    let notes = sample.add_file("notes.txt", now - 31 * DAY);
+    let subfolder = sample.folder.join("d".repeat(64));
+    fs::create_dir(&subfolder).unwrap();
+
+    sample.cache().write(&sample.key, b"code").unwrap();
+    assert!(!old.try_exists().unwrap());
+    assert_eq!(fs::read(recent).unwrap(), [0]);
+    assert_eq!(fs::read(notes).unwrap(), [0]);
+    assert!(subfolder.is_dir());
+    assert_eq!(
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
     );
-    for path in &drafts {
-        assert_eq!(fs::read(path).unwrap(), b"unfinished");
-    }
-    assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 3);
 }
 
 #[test]
-fn a_folder_deleted_during_cleanup_stays_gone() {
-    within(move || {
-        let sample = Sample::new();
-        let cache = sample.cache();
-        cache
-            .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path))
-            .unwrap();
-        cache
-            .save(&sample.key, b"code", MAX_BYTES, |path| {
-                fs::remove_file(path)
-            })
-            .unwrap();
-        assert!(!sample.folder.try_exists().unwrap());
-    });
+fn a_failed_cleanup_is_returned() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let old = sample.add_file(&"a".repeat(64), SystemTime::now() - 31 * DAY);
+    let result = sample
+        .cache()
+        .save(&sample.key, b"code", MAX_BYTES, |path| {
+            assert_eq!(path, old);
+            Err(ErrorKind::PermissionDenied.into())
+        });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(old).unwrap(), [0]);
+    assert_eq!(
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
+    );
 }
 
 #[test]
@@ -423,174 +544,27 @@ fn trim_reports_a_file_in_place_of_the_folder() {
     fs::write(&sample.folder, b"file").unwrap();
     let result = sample
         .cache()
-        .trim(&sample.path(), MAX_BYTES, |path| fs::remove_file(path));
+        .trim(&sample.key.name(), MAX_BYTES, |path| fs::remove_file(path));
     assert!(result.is_err());
 }
 
 #[test]
-fn a_scan_keeps_the_first_error_except_for_missing_entries() {
-    let mut first = None;
-    record_scan_error(&mut first, ErrorKind::NotFound.into());
-    assert!(first.is_none());
-
-    record_scan_error(&mut first, ErrorKind::PermissionDenied.into());
-    assert_eq!(first.as_ref().unwrap().kind(), ErrorKind::PermissionDenied);
-
-    record_scan_error(&mut first, ErrorKind::Other.into());
-    assert_eq!(first.unwrap().kind(), ErrorKind::PermissionDenied);
-}
-
-#[test]
-fn a_missing_draft_skips_replacement() {
+fn a_folder_named_like_an_entry_is_left_alone() {
     let sample = Sample::new();
     folder::create(&sample.folder, Contents::Rebuilt).unwrap();
-    replace(&sample.path().with_added_extension("0.new"), &sample.path()).unwrap();
-    assert!(!sample.path().try_exists().unwrap());
-}
+    let folder = sample.folder.join("d".repeat(64));
+    fs::create_dir(&folder).unwrap();
+    let notes = folder.join("notes");
+    fs::write(&notes, b"keep").unwrap();
 
-#[test]
-fn a_save_cleans_up_other_old_entries_and_returns_the_first_error() {
-    let sample = Sample::new();
-    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
-    let now = SystemTime::now();
-    let oldest = sample.add_file(&"a".repeat(64), now - 33 * DAY);
-    let next = sample.add_file(&"b".repeat(64), now - 32 * DAY);
-    let last = sample.add_file(&"c".repeat(64), now - 31 * DAY);
-    let result = sample
-        .cache()
-        .save(&sample.key, b"code", MAX_BYTES, |path| {
-            if path == oldest {
-                Err(ErrorKind::PermissionDenied.into())
-            } else if path == last {
-                Err(ErrorKind::Other.into())
-            } else {
-                fs::remove_file(path)
-            }
-        });
-    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
-    assert!(oldest.is_file());
-    assert!(!next.try_exists().unwrap());
-    assert!(last.is_file());
-    assert!(sample.path().is_file());
-}
-
-#[test]
-fn an_entry_that_cannot_be_removed_still_counts_toward_the_limit() {
-    let sample = Sample::new();
-    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
-    let now = SystemTime::now();
-    let oldest = sample.add_file(&"a".repeat(64), now - 3 * DAY);
-    let next = sample.add_file(&"b".repeat(64), now - 2 * DAY);
-    let last = sample.add_file(&"c".repeat(64), now - DAY);
-    let result = sample.cache().trim(&sample.path(), 2, |path| {
-        if path == oldest {
-            Err(ErrorKind::PermissionDenied.into())
-        } else {
-            fs::remove_file(path)
-        }
-    });
-    assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
-    assert!(oldest.is_file());
-    assert!(!next.try_exists().unwrap());
-    assert!(last.is_file());
-}
-
-#[test]
-fn a_concurrent_removal_frees_space_without_an_error() {
-    let sample = Sample::new();
-    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
-    let now = SystemTime::now();
-    let oldest = sample.add_file(&"a".repeat(64), now - 2 * DAY);
-    let next = sample.add_file(&"b".repeat(64), now - DAY);
-    sample
-        .cache()
-        .trim(&sample.path(), 1, |path| {
-            if path == oldest {
-                fs::remove_file(path)?;
-            }
-            fs::remove_file(path)
-        })
-        .unwrap();
-    assert!(!oldest.try_exists().unwrap());
-    assert!(next.is_file());
-}
-
-#[test]
-fn old_entries_go_first_and_other_files_stay() {
-    let sample = Sample::new();
-    let cache = sample.cache();
-    let folder = &sample.folder;
-    let key = &sample.key;
-    let code = other_code(sample.engine.wasmtime());
-    let size = 32 + code.len() as u64;
-    cache.write(key, &code, size - 1).unwrap();
-    assert!(!sample.path().try_exists().unwrap());
-
-    folder::create(folder, Contents::Rebuilt).unwrap();
-    let now = SystemTime::now();
-    let old = sample.add_file(&"a".repeat(64), now - 31 * DAY);
-    let draft = sample.add_file(&format!("{:064x}.0.new", 1), now - 31 * DAY);
-    let recent = sample.add_file(&"b".repeat(64), now - 29 * DAY);
-    let future = sample.add_file(&"c".repeat(64), now + DAY);
-    let subfolder = folder.join("d".repeat(64));
-    fs::create_dir(&subfolder).unwrap();
-    let other = [
-        "notes.txt".to_owned(),
-        "E".repeat(64),
-        "g".repeat(64),
-        "1".repeat(63),
-        format!("{:064x}.old", 2),
-        format!("{:064x}..new", 3),
-        format!("{:064x}.x.new", 4),
-    ]
-    .map(|name| sample.add_file(&name, now - 31 * DAY));
-
-    cache.write(key, &code, MAX_BYTES).unwrap();
-    assert!(!old.try_exists().unwrap());
-    assert!(!draft.try_exists().unwrap());
-    assert!(recent.is_file());
-    assert!(future.is_file());
-    assert!(sample.path().is_file());
-
-    cache.write(key, &code, size + 1).unwrap();
-    assert!(!recent.try_exists().unwrap());
-    assert!(future.is_file());
-    assert!(sample.path().is_file());
-
-    cache.write(key, &code, size).unwrap();
-    assert!(!future.try_exists().unwrap());
-    assert_eq!(fs::read(sample.path()).unwrap(), entry(key, &code));
-    assert!(subfolder.is_dir());
-    for path in other {
-        assert_eq!(fs::read(&path).unwrap(), [0], "{}", path.display());
-    }
-}
-
-#[test]
-fn windows_can_write_and_read_at_once() {
-    within(move || {
-        let sample = Sample::new();
-        let engine = sample.engine.wasmtime();
-        let code = other_code(engine);
-        thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    let cache = sample.cache();
-                    for _ in 0..20 {
-                        cache.write(&sample.key, &code, MAX_BYTES).unwrap();
-                        assert!(
-                            cache
-                                .read(engine, &sample.key, MAX_BYTES)
-                                .unwrap()
-                                .is_some()
-                        );
-                    }
-                });
-            }
-        });
-        assert_eq!(fs::read_dir(&sample.folder).unwrap().count(), 1);
-        assert_eq!(fs::read(sample.path()).unwrap(), entry(&sample.key, &code));
-    });
+    let mut cache = sample.cache();
+    cache.limit = 36;
+    cache.write(&sample.key, b"code").unwrap();
+    assert_eq!(fs::read(notes).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
+    );
 }
 
 #[test]

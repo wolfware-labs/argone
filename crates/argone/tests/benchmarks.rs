@@ -17,7 +17,7 @@ mod results;
 #[path = "../../../tools/bench/throughput.rs"]
 mod throughput;
 
-use memory::{Memory, parse_rollup, snapshot};
+use memory::{Memory, parse_rollup, snapshot, snapshot_from};
 use results::render;
 
 #[test]
@@ -454,12 +454,26 @@ fn rejects_invalid_rollups() {
 }
 
 #[test]
+fn reports_failed_probes() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (name, kind) in [
+        ("missing-rollup", ErrorKind::NotFound),
+        ("Cargo.toml", ErrorKind::InvalidData),
+    ] {
+        let result = snapshot_from(&folder.join(name));
+        if cfg!(target_os = "linux") {
+            assert_eq!(result.unwrap_err().kind(), kind, "{name}");
+        } else {
+            assert_eq!(result.unwrap(), None, "{name}");
+        }
+    }
+}
+
+#[test]
 fn samples_this_process() {
-    let result = snapshot();
-    if cfg!(target_os = "linux") {
-        let sample = result.unwrap();
+    let sample = snapshot().unwrap();
+    assert_eq!(sample.is_some(), cfg!(target_os = "linux"));
+    if let Some(sample) = sample {
         assert!(sample.pss > 0 && sample.pss <= sample.rss);
-    } else {
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
     }
 }
