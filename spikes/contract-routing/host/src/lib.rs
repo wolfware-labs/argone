@@ -11,6 +11,7 @@ use futures_executor::block_on;
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceType};
 use wasmtime::{Config, Engine, Error, Result, Store};
 
+mod native;
 mod route;
 mod stream;
 
@@ -19,6 +20,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct Caller(Vec<&'static str>);
+impl abi::Caller for Caller {}
+
 #[derive(Clone, Copy)]
 struct Document(u64);
 
@@ -33,6 +36,7 @@ struct State {
 struct Stats {
     documents: Mutex<Vec<u64>>,
     peak: AtomicUsize,
+    calls: AtomicUsize,
 }
 
 enum StreamEvent {
@@ -47,11 +51,10 @@ enum Request {
     Handles(mpsc::Sender<usize>),
 }
 
-struct Module {
+pub struct Module {
     send: queue::UnboundedSender<Request>,
     stats: Arc<Stats>,
     events: mpsc::Receiver<StreamEvent>,
-    calls: Arc<AtomicUsize>,
     exports: route::Exports,
 }
 
@@ -60,7 +63,7 @@ impl Module {
         engine: &Engine,
         component: &Component,
         id: &'static str,
-        provider: Option<&Module>,
+        provider: route::Provider<'_>,
     ) -> Result<Self> {
         route::check(engine, component)?;
         let mut linker = Linker::<State>::new(engine);
@@ -111,8 +114,6 @@ impl Module {
         let exports = route::exports(&mut store, instance, component, engine)?;
         let scenario = instance.get_typed_func::<(String,), (String,)>(&mut store, "scenario")?;
         let (send, mut receive) = queue::unbounded();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&calls);
         thread::spawn(move || {
             while let Ok(Ok(request)) =
                 block_on(store.run_concurrent(async |_| receive.recv().await))
@@ -132,7 +133,7 @@ impl Module {
                         let _ = reply.send(result);
                     }
                     Request::Call(call, reply) => {
-                        let Ok(answer) = call.deliver(&mut store, &count) else {
+                        let Ok(answer) = call.deliver(&mut store) else {
                             drop(receive);
                             break;
                         };
@@ -154,12 +155,15 @@ impl Module {
             send,
             stats,
             events,
-            calls,
             exports,
         })
     }
 
-    fn scenario(&self, name: &str) -> Result<String> {
+    pub fn calls(&self) -> usize {
+        self.stats.calls.load(Ordering::Relaxed)
+    }
+
+    pub fn scenario(&self, name: &str) -> Result<String> {
         let (send, receive) = mpsc::channel();
         self.send
             .unbounded_send(Request::Scenario(name.to_owned(), send))
@@ -191,21 +195,36 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn load(sender: &str, provider: &str) -> Result<Self> {
+    fn engine() -> Result<Engine> {
         let mut config = Config::new();
         config
             .wasm_component_model(true)
             .wasm_component_model_async(true)
             .concurrency_support(true);
-        let engine = Engine::new(&config)?;
+        Engine::new(&config)
+    }
+
+    pub fn native(sender: &str) -> Result<Module> {
+        let engine = Self::engine()?;
+        let source = Component::from_binary(&engine, &fs::read(sender)?)?;
+        Module::start(
+            &engine,
+            &source,
+            "sender",
+            route::Provider::Native(&native::Notes),
+        )
+    }
+
+    pub fn load(sender: &str, provider: &str) -> Result<Self> {
+        let engine = Self::engine()?;
         let source = Component::from_binary(&engine, &fs::read(sender)?)?;
         let target = if sender == provider {
             source.clone()
         } else {
             Component::from_binary(&engine, &fs::read(provider)?)?
         };
-        let provider = Module::start(&engine, &target, "provider", None)?;
-        let sender = Module::start(&engine, &source, "sender", Some(&provider))?;
+        let provider = Module::start(&engine, &target, "provider", route::Provider::None)?;
+        let sender = Module::start(&engine, &source, "sender", route::Provider::Wasm(&provider))?;
         Ok(Self { sender, provider })
     }
 
@@ -214,7 +233,7 @@ impl Core {
     }
 
     pub fn calls(&self) -> usize {
-        self.provider.calls.load(Ordering::Relaxed)
+        self.provider.calls()
     }
 
     pub fn handle_counts(&self) -> Result<(usize, usize)> {

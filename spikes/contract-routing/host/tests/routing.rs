@@ -94,6 +94,33 @@ fn carries_a_stream_of_core_items() {
     assert_eq!(core.calls(), 1);
 }
 
+#[test]
+fn a_native_provider_answers() {
+    let sender = Core::native(GUEST).unwrap();
+    assert_eq!(sender.scenario("find").unwrap(), "99:rust:native");
+    assert_eq!(sender.calls(), 1);
+}
+
+#[test]
+fn a_native_provider_streams_bytes() {
+    let sender = Core::native(GUEST).unwrap();
+    assert_eq!(sender.scenario("read").unwrap(), "131089 bytes");
+    assert_eq!(sender.calls(), 1);
+}
+
+#[test]
+fn a_wrong_native_answer_ends_nobody() {
+    let sender = Core::native(GUEST).unwrap();
+    let answer = sender.scenario("wrong").unwrap();
+    assert!(
+        answer.contains("Refused") && answer.contains("different-type"),
+        "{answer}"
+    );
+    assert_eq!(sender.scenario("ping").unwrap(), "alive");
+    assert_eq!(sender.scenario("find").unwrap(), "99:rust:native");
+    assert_eq!(sender.calls(), 2);
+}
+
 fn paused_stream() -> Core {
     let core = Core::load(GUEST, GUEST).unwrap();
     assert_eq!(core.scenario("hold").unwrap(), "holding");

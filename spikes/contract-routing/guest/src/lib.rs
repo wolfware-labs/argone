@@ -36,10 +36,10 @@ async fn count(data: StreamReader<u8>) -> u64 {
 impl Guest for Module {
     async fn scenario(name: String) -> String {
         match name.as_str() {
-            "find" | "empty" | "stop" | "defer" => {
+            "find" | "empty" | "stop" | "defer" | "wrong" => {
                 let prefix = match name.as_str() {
                     "empty" => "",
-                    "stop" | "defer" => &name,
+                    "stop" | "defer" | "wrong" => &name,
                     _ => "ru",
                 };
                 let found = match notes::find(host::begin(), prefix.into()).await {

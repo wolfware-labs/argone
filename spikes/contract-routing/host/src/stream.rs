@@ -46,6 +46,30 @@ pub(super) enum Pipe {
     Pieces(mpsc::Receiver<Packet<Piece>>),
 }
 
+pub(super) struct NativeBytes(pub(super) abi::ByteStream);
+
+impl StreamProducer<State> for NativeBytes {
+    type Item = u8;
+    type Buffer = VecBuffer<u8>;
+
+    fn poll_produce<'a>(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: StoreContextMut<'a, State>,
+        mut destination: Destination<'a, u8, Self::Buffer>,
+        finish: bool,
+    ) -> Poll<Result<StreamResult>> {
+        if finish {
+            return Poll::Ready(Ok(StreamResult::Cancelled));
+        }
+        let Some(bytes) = self.0.next() else {
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        };
+        destination.set_buffer(bytes.into());
+        Poll::Ready(Ok(StreamResult::Completed))
+    }
+}
+
 impl Pipe {
     pub(super) fn take(store: StoreContextMut<'_, State>, stream: StreamAny) -> Result<Self> {
         if let Ok(reader) = stream.clone().try_into_stream_reader::<u8>() {

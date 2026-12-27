@@ -104,6 +104,7 @@ dependencies = [
 name = "contract-routing-host"
 version = "0.1.0"
 dependencies = [
+ "contract-routing-abi",
  "futures-channel",
  "futures-executor",
  "wasmtime",

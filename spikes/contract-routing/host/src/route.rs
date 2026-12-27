@@ -1,13 +1,14 @@
 //! Link contract imports by interface and function name.
 
 use super::{CORE, Caller, Document, Module, Request, State, stream};
-use futures_channel::oneshot;
+use abi::Value;
+use futures_channel::{mpsc, oneshot};
 use futures_executor::block_on;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use wasmtime::component::types::{ComponentFunc, ComponentItem, Type};
 use wasmtime::component::{
-    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, Val,
+    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, StreamReader, Val,
 };
 use wasmtime::{AsContextMut, Engine, Error, Result, Store, StoreContextMut};
 
@@ -270,11 +271,104 @@ fn answer_supported(ty: Type) -> bool {
     matches!(ty, Type::Result(result) if result.ok().is_none_or(supported) && result.err().is_none_or(plain))
 }
 
+pub(super) enum Provider<'a> {
+    None,
+    Wasm(&'a Module),
+    Native(&'static dyn abi::Provider),
+}
+
+#[derive(Clone)]
+enum Target {
+    Wasm(mpsc::UnboundedSender<Request>, Func, ComponentFunc),
+    Native(&'static dyn abi::Provider, String),
+}
+
+impl Provider<'_> {
+    fn resolve(&self, interface: &str, name: &str) -> Option<Target> {
+        match self {
+            Self::Wasm(module) => {
+                let (func, ty) = module.exports.get(&(interface.into(), name.into()))?;
+                Some(Target::Wasm(module.send.clone(), *func, ty.clone()))
+            }
+            Self::Native(provider) if provider.exports(interface, name) => {
+                Some(Target::Native(*provider, name.into()))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn neutral(value: &Val) -> Option<Value> {
+    match value {
+        Val::String(text) => Some(Value::Text(text.clone())),
+        Val::U32(n) => Some(Value::U32(*n)),
+        Val::U64(n) => Some(Value::U64(*n)),
+        Val::List(items) => Some(Value::List(
+            items.iter().map(neutral).collect::<Option<_>>()?,
+        )),
+        _ => None,
+    }
+}
+
+fn checked(value: Value, ty: Type) -> Option<Val> {
+    match (value, ty) {
+        (Value::Text(text), Type::String) => Some(Val::String(text)),
+        (Value::U32(n), Type::U32) => Some(Val::U32(n)),
+        (Value::U64(n), Type::U64) => Some(Val::U64(n)),
+        (Value::List(items), Type::List(list)) => Some(Val::List(
+            items
+                .into_iter()
+                .map(|item| checked(item, list.ty()))
+                .collect::<Option<_>>()?,
+        )),
+        (Value::Record(fields), Type::Record(record)) if fields.len() == record.fields().len() => {
+            let mut values = Vec::with_capacity(fields.len());
+            for ((name, value), field) in fields.into_iter().zip(record.fields()) {
+                if name != field.name {
+                    return None;
+                }
+                values.push((name.into(), checked(value, field.ty)?));
+            }
+            Some(Val::Record(values))
+        }
+        _ => None,
+    }
+}
+
+fn native_answer(cx: &Accessor<State>, ty: &ComponentFunc, answer: Value) -> Result<Option<Val>> {
+    let Some(Type::Result(result)) = ty.results().next() else {
+        return Ok(None);
+    };
+    let Some(expected) = result.ok() else {
+        return Ok(None);
+    };
+    let value = match (answer, expected) {
+        (Value::Stream(bytes), Type::Stream(item)) if item.ty() == Some(Type::U8) => {
+            let reader = cx.with(|mut store| {
+                StreamReader::new(&mut store, stream::NativeBytes(bytes))?
+                    .try_into_stream_any(store)
+            })?;
+            Val::Stream(reader)
+        }
+        (answer, expected) => {
+            let Some(value) = checked(answer, expected) else {
+                return Ok(None);
+            };
+            value
+        }
+    };
+    Ok(Some(Val::Result(Ok(Some(Box::new(value))))))
+}
+
+fn dispatched(cx: &Accessor<State>) {
+    cx.with(|mut store| store.data_mut().stats.calls.fetch_add(1, Ordering::Relaxed));
+}
+
 pub(super) fn link(
     linker: &mut Linker<State>,
     engine: &Engine,
     component: &Component,
-    provider: Option<&Module>,
+    provider: Provider<'_>,
 ) -> Result<()> {
     for (interface, item) in component.component_type().imports(engine) {
         if interface == CORE || interface.starts_with("wasi:") {
@@ -288,11 +382,7 @@ pub(super) fn link(
             if !matches!(export.ty, ComponentItem::ComponentFunc(_)) {
                 continue;
             }
-            let key = (interface.to_owned(), name.to_owned());
-            let target = provider.and_then(|module| {
-                let (func, ty) = module.exports.get(&key)?;
-                Some((module.send.clone(), *func, ty.clone()))
-            });
+            let target = provider.resolve(interface, name);
             imports.func_new_concurrent(name, move |cx, ty, args, results| {
                 let target = target.clone();
                 Box::pin(async move {
@@ -311,11 +401,13 @@ pub(super) fn link(
                             .ok_or_else(|| Error::msg("invalid refusal type"))?;
                         Ok(())
                     };
-                    let Some((target, func, export)) = target else {
+                    let Some(target) = target else {
                         release(cx, rest).await?;
                         return refuse("unavailable");
                     };
-                    if !compatible(&ty, &export) {
+                    if let Target::Wasm(_, _, export) = &target
+                        && !compatible(&ty, export)
+                    {
                         release(cx, rest).await?;
                         return refuse("different-type");
                     }
@@ -326,6 +418,25 @@ pub(super) fn link(
                         return refuse("unsupported-type");
                     }
                     caller.0.push("provider");
+                    let (target, func) = match target {
+                        Target::Wasm(target, func, _) => (target, func),
+                        Target::Native(provider, name) => {
+                            let Some(values) = rest.iter().map(neutral).collect::<Option<Vec<_>>>()
+                            else {
+                                release(cx, rest).await?;
+                                return refuse("unsupported-type");
+                            };
+                            dispatched(cx);
+                            let Some(answer) = provider.call(&caller, &name, &values) else {
+                                return refuse("different-type");
+                            };
+                            let Some(answer) = native_answer(cx, &ty, answer)? else {
+                                return refuse("different-type");
+                            };
+                            results[0] = answer;
+                            return Ok(());
+                        }
+                    };
                     let (reply, receive) = oneshot::channel();
                     let call = Call {
                         func,
@@ -353,7 +464,7 @@ pub(super) fn link(
 }
 
 impl Call {
-    pub(super) fn deliver(self, store: &mut Store<State>, count: &AtomicUsize) -> Result<Transfer> {
+    pub(super) fn deliver(self, store: &mut Store<State>) -> Result<Transfer> {
         let Self {
             func,
             caller,
@@ -369,7 +480,7 @@ impl Call {
                 }
                 Ok(args)
             })?;
-            count.fetch_add(1, Ordering::Relaxed);
+            dispatched(cx);
             let mut answer = Val::Bool(false);
             func.call_concurrent(cx, &args, std::slice::from_mut(&mut answer))
                 .await?;
