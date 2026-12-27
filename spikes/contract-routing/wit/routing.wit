@@ -61,11 +61,13 @@ interface notes {
 interface broken {
     use core.{caller, refusal};
     variant other-error { other(u32), }
+    enum short-refusal { unavailable, }
     no-caller: async func(prefix: string) -> result<_, refusal>;
     caller-last: async func(prefix: string, caller: caller) -> result<_, refusal>;
     borrowed-caller: async func(caller: borrow<caller>) -> result<_, refusal>;
     not-async: func(caller: caller) -> result<_, refusal>;
     no-refusal: async func(caller: caller) -> u32;
+    own-refusal: async func(caller: caller) -> result<_, short-refusal>;
     no-refusal-case: async func(caller: caller) -> result<_, other-error>;
 }
 

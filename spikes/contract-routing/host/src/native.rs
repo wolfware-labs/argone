@@ -6,7 +6,7 @@ pub(super) struct Notes;
 
 impl Provider for Notes {
     fn exports(&self, interface: &str, function: &str) -> bool {
-        interface == "argone:routing/notes@0.1.0" && matches!(function, "find" | "read")
+        interface == "argone:routing/notes@0.1.0" && matches!(function, "find" | "read" | "pieces")
     }
 
     fn call(&self, _caller: &dyn Caller, function: &str, args: &[Value]) -> Option<Value> {
@@ -37,6 +37,7 @@ impl Provider for Notes {
                 });
                 Some(Value::Stream(Box::new(chunks)))
             }
+            ("pieces", [Value::U64(_)]) => Some(Value::Stream(Box::new(std::iter::once(vec![1])))),
             _ => None,
         }
     }

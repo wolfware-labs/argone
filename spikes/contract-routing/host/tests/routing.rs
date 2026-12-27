@@ -139,6 +139,15 @@ fn a_native_provider_streams_bytes() {
 }
 
 #[test]
+fn a_native_stream_of_another_type_is_refused() {
+    let sender = Core::native(GUEST).unwrap();
+    let answer = sender.scenario("pieces").unwrap();
+    assert!(answer.contains("different-type"), "{answer}");
+    assert_eq!(sender.calls(), 1);
+    assert_eq!(sender.scenario("ping").unwrap(), "alive");
+}
+
+#[test]
 fn a_native_answer_with_swapped_names_is_refused() {
     let sender = Core::native(GUEST).unwrap();
     let answer = sender.scenario("swapped").unwrap();
@@ -387,6 +396,9 @@ fn broken(name: &str, signature: &str, reason: &str) {
                 (type $error (enum "unavailable" "different-type" "unsupported-type" "interrupted"))
                 (export "refusal" (type $refusal (eq $error)))
                 (type $answer (result (error $refusal)))
+                (type $short (enum "unavailable"))
+                (export "short-refusal" (type $short-refusal (eq $short)))
+                (type $short-answer (result (error $short-refusal)))
                 (type $other (variant (case "other" u32)))
                 (export "other-error" (type $other-error (eq $other)))
                 (type $other-answer (result (error $other-error)))
@@ -440,6 +452,11 @@ fn refuses_an_answer_without_a_refusal() {
     broken(
         "no-refusal",
         r#"async (param "caller" $own) (result u32)"#,
+        "cannot carry a refusal",
+    );
+    broken(
+        "own-refusal",
+        r#"async (param "caller" $own) (result $short-answer)"#,
         "cannot carry a refusal",
     );
     broken(
