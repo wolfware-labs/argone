@@ -412,6 +412,22 @@ fn a_failed_lock_is_reported_and_nothing_is_saved() {
 }
 
 #[test]
+fn a_refused_draft_is_reported_and_the_module_starts() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    fs::create_dir(sample.folder.join("draft")).unwrap();
+    let (cache, errors) = reporting_cache(sample.folder.clone());
+    let host = sample.open(cache);
+    assert_eq!(wait(command(&host, &sample.id)), Ok(42));
+    assert!(errors.recv_timeout(Duration::ZERO).is_ok());
+    assert_eq!(
+        errors.recv_timeout(Duration::ZERO),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(names(&sample.folder), ["draft", "lock"]);
+}
+
+#[test]
 fn a_leftover_draft_is_replaced() {
     let sample = Sample::new();
     folder::create(&sample.folder, Contents::Rebuilt).unwrap();
@@ -489,6 +505,25 @@ fn a_save_removes_old_entries_and_nothing_else() {
     assert_eq!(fs::read(recent).unwrap(), [0]);
     assert_eq!(fs::read(notes).unwrap(), [0]);
     assert!(subfolder.is_dir());
+    assert_eq!(
+        fs::read(sample.path()).unwrap(),
+        entry(&sample.key, b"code")
+    );
+}
+
+#[test]
+fn a_folder_named_like_an_entry_is_left_alone() {
+    let sample = Sample::new();
+    folder::create(&sample.folder, Contents::Rebuilt).unwrap();
+    let folder = sample.folder.join("d".repeat(64));
+    fs::create_dir(&folder).unwrap();
+    let notes = folder.join("notes");
+    fs::write(&notes, b"keep").unwrap();
+
+    let mut cache = sample.cache();
+    cache.limit = 36;
+    cache.write(&sample.key, b"code").unwrap();
+    assert_eq!(fs::read(notes).unwrap(), b"keep");
     assert_eq!(
         fs::read(sample.path()).unwrap(),
         entry(&sample.key, b"code")
