@@ -21,6 +21,7 @@ impl Commands for Guest {
                 drop(kept.copy());
             }
             "copy" => drop(caller.copy()),
+            "begin" => drop(argone_plugin::begin()),
             _ => return Err(format!("unknown command {command}")),
         }
         Ok(())

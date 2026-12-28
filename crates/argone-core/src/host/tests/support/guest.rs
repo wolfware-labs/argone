@@ -26,6 +26,7 @@ commands = [
     { id = "keep", label = "Keep", requires = [], reveals = [] },
     { id = "use-kept", label = "Use kept", requires = [], reveals = [] },
     { id = "copy", label = "Copy", requires = [], reveals = [] },
+    { id = "begin", label = "Begin", requires = [], reveals = [] },
 ]
 "#;
 

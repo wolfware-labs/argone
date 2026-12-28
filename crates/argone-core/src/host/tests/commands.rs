@@ -74,6 +74,14 @@ fn a_kept_handle_works_in_a_later_command() {
 }
 
 #[test]
+fn a_plugin_can_begin_its_own_chain() {
+    let mut files = Files::new();
+    let id = files.add_plugin("argone_guests", COMMANDS);
+    let (host, _) = open(&files);
+    assert_eq!(wait(host.run_command(&id, "begin")), Ok(Ok(())));
+}
+
+#[test]
 fn a_panic_in_a_command_ends_the_module_until_the_next_command() {
     let mut files = Files::new();
     let id = files.add_plugin("argone_guests", COMMANDS);
