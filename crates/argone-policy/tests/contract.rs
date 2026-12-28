@@ -6,6 +6,8 @@ use argone_policy::contract::{ContractError, ContractName};
 fn short_names_round_trip() {
     for text in [
         "argone:text/changes@0.1",
+        "argone:core-text/window@0.1",
+        "argone:text/core@0.1",
         "argone:text-2/a-1b@12",
         "argone:a/b@1",
         "argone:a1-b-2/c3-4-d@0.18446744073709551615",
@@ -15,6 +17,18 @@ fn short_names_round_trip() {
         assert_eq!(name.as_str(), text);
         assert_eq!(name.to_string(), text);
     }
+}
+
+#[test]
+fn reserves_the_core_package() {
+    assert_eq!(
+        "argone:core/window@0.1".parse::<ContractName>(),
+        Err(ContractError::Invalid)
+    );
+    assert_eq!(
+        ContractName::from_interface("argone:core/window@0.1.0"),
+        Err(ContractError::Invalid)
+    );
 }
 
 #[test]

@@ -564,6 +564,7 @@ fn contract_lists_require_distinct_short_names() {
             "@@::",
             "a@1.0.0",
             "argone:a/b@0.0.3",
+            "argone:core/window@0.1",
             &format!("{longest}0"),
         ] {
             assert_eq!(

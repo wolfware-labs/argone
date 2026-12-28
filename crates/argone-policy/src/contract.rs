@@ -9,6 +9,7 @@ use crate::version::Version;
 const MAX_SHORT_BYTES: usize = 128;
 
 /// An Argone package and interface with their compatible version.
+/// The `argone:core` package is reserved for the core.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ContractName(String);
 
@@ -92,7 +93,7 @@ fn parts(text: &str) -> Result<(&str, &str), ContractError> {
         .strip_prefix("argone:")
         .and_then(|path| path.split_once('/'))
         .ok_or(ContractError::Invalid)?;
-    if !is_word(package) || !is_word(interface) {
+    if package == "core" || !is_word(package) || !is_word(interface) {
         return Err(ContractError::Invalid);
     }
     Ok((name, version))

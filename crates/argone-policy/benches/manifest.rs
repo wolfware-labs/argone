@@ -99,6 +99,7 @@ fn contracts() -> io::Result<()> {
         full[0],
         "argone:text/changes@1.2.3-rc",
         "other:text/changes@1",
+        "argone:core/window@0.1",
     ];
     let refuse =
         || black_box(invalid).map(|text| text.parse::<ContractName>().unwrap_err().to_string());
@@ -106,6 +107,7 @@ fn contracts() -> io::Result<()> {
     assert!(messages[0].contains(short[0]));
     assert_eq!(messages[1], "invalid contract name");
     assert_eq!(messages[2], "invalid contract name");
+    assert_eq!(messages[3], "invalid contract name");
     bench::measure("contract.refused", 100_000, refuse)
 }
 
