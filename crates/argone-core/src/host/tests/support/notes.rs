@@ -1,0 +1,233 @@
+//! Stand in for a second module at the other end of the notes contract.
+
+use crate::host::State;
+use argone_policy::chain::Chain;
+use futures_channel::oneshot;
+use std::pin::Pin;
+use std::sync::mpsc::Sender;
+use std::task::{Context, Poll};
+use wasmtime::StoreContextMut;
+use wasmtime::component::{
+    Accessor, FutureConsumer, FutureReader, Linker, Resource, Source, StreamConsumer, StreamReader,
+    StreamResult, Val,
+};
+
+wasmtime::component::bindgen!({
+    path: "../../wit/core",
+    inline: "package argone:fixture;
+        world fixture {
+            use argone:core/contracts@0.1.0.{refusal};
+        }",
+});
+
+pub const MANIFEST: &str = r#"
+id = "test.contracts"
+name = "Contracts"
+version = "1.0.0"
+interface = "0.1.0"
+services = [{name = "argone:test/notes@0.1", requires = [], reveals = []}]
+commands = [
+    { id = "count", label = "count", requires = [], reveals = [] },
+    { id = "too-many", label = "too many", requires = [], reveals = [] },
+    { id = "entries", label = "entries", requires = [], reveals = [] },
+    { id = "extra-entry", label = "extra entry", requires = [], reveals = [] },
+    { id = "size", label = "size", requires = [], reveals = [] },
+    { id = "use-kept", label = "use kept", requires = [], reveals = [] },
+    { id = "write", label = "write", requires = [], reveals = [] },
+    { id = "interrupt", label = "interrupt", requires = [], reveals = [] },
+    { id = "read", label = "read", requires = [], reveals = [] },
+    { id = "empty", label = "empty", requires = [], reveals = [] },
+    { id = "withheld", label = "withheld", requires = [], reveals = [] },
+    { id = "withheld-end", label = "withheld end", requires = [], reveals = [] },
+    { id = "at-limit", label = "at limit", requires = [], reveals = [] },
+    { id = "over-limit", label = "over limit", requires = [], reveals = [] },
+    { id = "large-read", label = "large read", requires = [], reveals = [] },
+    { id = "large-write", label = "large write", requires = [], reveals = [] },
+]
+"#;
+
+type Outcome = Result<(), Refusal>;
+pub type ByteStream = (StreamReader<u8>, FutureReader<Outcome>);
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Action {
+    Count(usize),
+    Entries(usize, Vec<(usize, usize)>),
+    Read(u32),
+    Write(Vec<u8>, Outcome),
+    Keep,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    pub withhold: bool,
+    pub drop_after_first: bool,
+}
+
+pub fn link_notes(
+    calls: Sender<(Chain, Action)>,
+    options: Options,
+) -> impl Fn(&mut Linker<State>) -> wasmtime::Result<()> {
+    move |linker| {
+        let mut notes = linker.instance("argone:test/notes@0.1.0")?;
+        for name in ["count", "entries"] {
+            let calls = calls.clone();
+            notes.func_new_concurrent(name, move |cx, _, args, results| {
+                let calls = calls.clone();
+                Box::pin(async move {
+                    let [Val::Resource(caller), Val::List(items)] = args else {
+                        wasmtime::bail!("expected a caller and a list");
+                    };
+                    let chain = cx.with(|mut store| {
+                        let caller = caller.try_into_resource(&mut store)?;
+                        store.data_mut().take_caller(caller)
+                    })?;
+                    let action = if name == "count" {
+                        Action::Count(items.len())
+                    } else {
+                        let Some(Val::Record(fields)) = items.first() else {
+                            wasmtime::bail!("expected an entry");
+                        };
+                        let lengths = fields
+                            .iter()
+                            .map(|(field, value)| {
+                                let Val::Enum(case) = value else {
+                                    panic!("expected a kind")
+                                };
+                                (field.len(), case.len())
+                            })
+                            .collect();
+                        Action::Entries(items.len(), lengths)
+                    };
+                    calls.send((chain, action)).unwrap();
+                    results[0] = Val::Result(Ok(None));
+                    Ok(())
+                })
+            })?;
+        }
+
+        let read = calls.clone();
+        notes.func_wrap_concurrent("read", move |cx, (caller, size): (Resource<Chain>, u32)| {
+            let read = read.clone();
+            Box::pin(async move {
+                cx.with(|mut store| {
+                    let chain = store.data_mut().take_caller(caller)?;
+                    read.send((chain, Action::Read(size))).unwrap();
+                    let bytes = StreamReader::new(&mut store, vec![7_u8; size as usize])?;
+                    let done = FutureReader::new(store, async move {
+                        wasmtime::error::Ok(if options.withhold {
+                            Err(Refusal::Withheld)
+                        } else {
+                            Ok(())
+                        })
+                    })?;
+                    Ok((Ok::<_, Refusal>((bytes, done)),))
+                })
+            })
+        })?;
+
+        let write = calls.clone();
+        notes.func_wrap_concurrent(
+            "write",
+            move |cx, (caller, stream): (Resource<Chain>, ByteStream)| {
+                let write = write.clone();
+                Box::pin(async move {
+                    let chain = cx.with(|mut store| store.data_mut().take_caller(caller))?;
+                    let (bytes, result) = collect(cx, stream, options.drop_after_first).await?;
+                    let count = bytes.len() as u32;
+                    write.send((chain, Action::Write(bytes, result))).unwrap();
+                    Ok((Ok::<_, Refusal>(count),))
+                })
+            },
+        )?;
+
+        let keep = calls.clone();
+        notes.func_wrap_concurrent("keep", move |cx, (caller,): (Resource<Chain>,)| {
+            let keep = keep.clone();
+            Box::pin(async move {
+                let chain = cx.with(|mut store| store.data_mut().take_caller(caller))?;
+                keep.send((chain, Action::Keep)).unwrap();
+                Ok((Outcome::Ok(()),))
+            })
+        })
+    }
+}
+
+struct Bytes {
+    data: Vec<u8>,
+    done: Option<oneshot::Sender<Vec<u8>>>,
+    drop_after_first: bool,
+}
+
+impl StreamConsumer<State> for Bytes {
+    type Item = u8;
+
+    fn poll_consume(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        store: StoreContextMut<State>,
+        source: Source<'_, u8>,
+        _: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        let mut source = source.as_direct(store);
+        let bytes = source.remaining()?;
+        self.data.extend_from_slice(bytes);
+        let count = bytes.len();
+        source.mark_read(count);
+        Poll::Ready(Ok(if self.drop_after_first && count > 0 {
+            StreamResult::Dropped
+        } else {
+            StreamResult::Completed
+        }))
+    }
+}
+
+impl Drop for Bytes {
+    fn drop(&mut self) {
+        let _ = self
+            .done
+            .take()
+            .unwrap()
+            .send(std::mem::take(&mut self.data));
+    }
+}
+
+struct Finish(Option<oneshot::Sender<Outcome>>);
+
+impl FutureConsumer<State> for Finish {
+    type Item = Outcome;
+
+    fn poll_consume(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        store: StoreContextMut<State>,
+        mut source: Source<'_, Outcome>,
+        _: bool,
+    ) -> Poll<wasmtime::Result<()>> {
+        let mut result = None;
+        source.read(store, &mut result)?;
+        let _ = self.0.take().unwrap().send(result.unwrap());
+        Poll::Ready(Ok(()))
+    }
+}
+
+pub async fn collect(
+    cx: &Accessor<State>,
+    (stream, done): ByteStream,
+    drop_after_first: bool,
+) -> wasmtime::Result<(Vec<u8>, Outcome)> {
+    let (send, bytes) = oneshot::channel();
+    let (finish, result) = oneshot::channel();
+    cx.with(|mut store| {
+        stream.pipe(
+            &mut store,
+            Bytes {
+                data: Vec::new(),
+                done: Some(send),
+                drop_after_first,
+            },
+        )?;
+        done.pipe(store, Finish(Some(finish)))
+    })?;
+    Ok((bytes.await?, result.await?))
+}

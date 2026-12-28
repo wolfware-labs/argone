@@ -37,7 +37,7 @@ fn guest(name: &str) -> Vec<u8> {
         let mut cargo = Command::new(env!("CARGO"))
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["build", "--release", "--locked", "-p", "argone-guests"])
-            .args(["-p", "argone-sample"])
+            .args(["-p", "argone-sample", "--lib", "--bins", "--examples"])
             .args(["--target", TARGET, "--target-dir"])
             .arg(&target)
             .env_remove("RUSTFLAGS")
@@ -61,7 +61,13 @@ fn guest(name: &str) -> Vec<u8> {
         }
         target.join(TARGET).join("release")
     });
-    fs::read(folder.join(format!("{name}.wasm"))).unwrap()
+    let file = format!("{name}.wasm");
+    match fs::read(folder.join(&file)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::read(folder.join("examples").join(file)).unwrap()
+        }
+        result => result.unwrap(),
+    }
 }
 
 pub fn has_saved_code(folder: &Path) -> bool {

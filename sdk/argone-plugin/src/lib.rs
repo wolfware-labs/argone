@@ -2,6 +2,7 @@
 
 mod size;
 mod state;
+mod stream;
 
 #[doc(hidden)]
 pub mod bindings {
@@ -31,6 +32,7 @@ pub use bindings::argone::core::contracts::{ByteStream, Refusal};
 pub use bindings::exports::argone::core::commands::Guest as Commands;
 pub use size::{Size, check_size};
 pub use state::State;
+pub use stream::{Reader, Stopped, Writer, send};
 
 /// Export a type's [`Commands`].
 #[macro_export]

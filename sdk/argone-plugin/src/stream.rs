@@ -1,0 +1,85 @@
+use crate::bindings::{wit_future, wit_stream};
+use crate::{ByteStream, Refusal};
+use wit_bindgen::{StreamResult, StreamWriter, spawn_local};
+
+/// Start a byte stream inside an exported async call. The writer can keep
+/// running after the call answers. Returning [`Stopped`] interrupts the stream.
+pub fn send<F>(write: impl FnOnce(Writer) -> F + 'static) -> ByteStream
+where
+    F: Future<Output = Result<(), Stopped>> + 'static,
+{
+    let (writer, reader) = wit_stream::new();
+    let (finish, result) = wit_future::new(|| Err(Refusal::Interrupted));
+    drop(spawn_local(async move {
+        let status = write(Writer(writer))
+            .await
+            .map_err(|Stopped| Refusal::Interrupted);
+        let _ = finish.write(status).await;
+    }));
+    (reader, result)
+}
+
+/// The write end of a stream created by [`send`].
+pub struct Writer(StreamWriter<u8>);
+
+/// The reader left or the writer could not finish.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Stopped;
+
+impl Writer {
+    /// Wait until the reader takes all the bytes or leaves.
+    pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), Stopped> {
+        if self.0.write_all(bytes).await.is_empty() {
+            Ok(())
+        } else {
+            Err(Stopped)
+        }
+    }
+}
+
+/// Read bytes and check their final result.
+pub struct Reader {
+    stream: Option<ByteStream>,
+    result: Result<(), Refusal>,
+}
+
+impl From<ByteStream> for Reader {
+    fn from(stream: ByteStream) -> Self {
+        Self {
+            stream: Some(stream),
+            result: Err(Refusal::Interrupted),
+        }
+    }
+}
+
+impl Reader {
+    /// Read up to 64 KiB. Only `Ok(None)` confirms that all the bytes arrived.
+    /// Later calls repeat the final result. Dropping a pending read can lose bytes.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
+        if let Some((reader, _)) = &mut self.stream {
+            loop {
+                let (status, bytes) = reader.read(Vec::with_capacity(64 << 10)).await;
+                match status {
+                    StreamResult::Complete(_) if !bytes.is_empty() => return Ok(Some(bytes)),
+                    StreamResult::Complete(_) | StreamResult::Cancelled => continue,
+                    StreamResult::Dropped => break,
+                }
+            }
+            let (_, finish) = self.stream.take().unwrap();
+            self.result = finish.await;
+        }
+        self.result.map(|()| None)
+    }
+
+    /// Return all remaining bytes only if they fit and the writer finished.
+    pub async fn read_to_end(mut self, limit: usize) -> Result<Vec<u8>, Refusal> {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.next().await? {
+            if chunk.len() > limit - bytes.len() {
+                return Err(Refusal::TooLarge);
+            }
+            bytes.extend(chunk);
+        }
+        Ok(bytes)
+    }
+}

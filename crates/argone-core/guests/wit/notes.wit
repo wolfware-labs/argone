@@ -1,0 +1,32 @@
+package argone:test@0.1.0;
+
+interface notes {
+    use argone:core/callers@0.1.0.{caller};
+    use argone:core/contracts@0.1.0.{byte-stream, refusal};
+
+    enum kind {
+        nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn,
+    }
+
+    record entry {
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: kind,
+        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: kind,
+        cccccccccccccccccccccccccccccccccccccccc: kind,
+        dddddddddddddddddddddddddddddddddddddddd: kind,
+        eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee: kind,
+        ffffffffffffffffffffffffffffffffffffffff: kind,
+        gggggggggggggggggggggggggggggggggggggggg: kind,
+        hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh: kind,
+    }
+
+    count: async func(who: caller, numbers: list<u32>) -> result<_, refusal>;
+    entries: async func(who: caller, items: list<entry>) -> result<_, refusal>;
+    read: async func(who: caller, size: u32) -> result<byte-stream, refusal>;
+    write: async func(who: caller, bytes: byte-stream) -> result<u32, refusal>;
+    keep: async func(who: caller) -> result<_, refusal>;
+}
+
+world contracts {
+    import notes;
+    export notes;
+}
