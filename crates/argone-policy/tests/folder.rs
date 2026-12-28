@@ -1,4 +1,4 @@
-//! Check private folders and the settings path in each environment.
+//! Check private folders and the paths for settings and grants.
 
 use std::env;
 use std::io::{self, ErrorKind};
@@ -44,15 +44,23 @@ fn create_makes_a_private_folder_and_refuses_others() -> io::Result<()> {
 #[test]
 fn selects_the_settings_folder() -> io::Result<()> {
     const EXPECTED: &str = "ARGONE_TEST_EXPECTED_SETTINGS_FOLDER";
+    const ACCESS: &str = "ARGONE_TEST_EXPECTED_ACCESS_FOLDER";
     if let Some(expected) = env::var_os(EXPECTED) {
         assert_eq!(folder::settings()?, PathBuf::from(expected));
+        assert_eq!(
+            folder::access()?,
+            PathBuf::from(env::var_os(ACCESS).unwrap())
+        );
         return Ok(());
     }
 
     let mut child = Command::new(env::current_exe()?);
     child.args(["--exact", "selects_the_settings_folder", "--nocapture"]);
-    let check = |command: &mut Command, expected: &str| -> io::Result<()> {
-        let output = command.env(EXPECTED, expected).output()?;
+    let check = |command: &mut Command, expected: &str, access: &str| -> io::Result<()> {
+        let output = command
+            .env(EXPECTED, expected)
+            .env(ACCESS, access)
+            .output()?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -66,28 +74,44 @@ fn selects_the_settings_folder() -> io::Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         child.env("HOME", "/home/you");
-        check(child.env("XDG_CONFIG_HOME", "/config"), "/config/argone")?;
         check(
-            child.env("XDG_CONFIG_HOME", "config"),
-            "/home/you/.config/argone",
+            child
+                .env("XDG_CONFIG_HOME", "/config")
+                .env("XDG_STATE_HOME", "/state"),
+            "/config/argone",
+            "/state/argone",
         )?;
         check(
-            child.env_remove("XDG_CONFIG_HOME"),
+            child
+                .env("XDG_CONFIG_HOME", "config")
+                .env_remove("XDG_STATE_HOME"),
             "/home/you/.config/argone",
+            "/home/you/.local/state/argone",
+        )?;
+        check(
+            child
+                .env_remove("XDG_CONFIG_HOME")
+                .env("XDG_STATE_HOME", "state"),
+            "/home/you/.config/argone",
+            "/home/you/.local/state/argone",
         )?;
     }
     #[cfg(target_os = "macos")]
     check(
         child
             .env("HOME", "/Users/you")
+            .env("XDG_STATE_HOME", "/state")
             .env("XDG_CONFIG_HOME", "/config"),
+        "/Users/you/Library/Application Support/argone",
         "/Users/you/Library/Application Support/argone",
     )?;
     #[cfg(windows)]
     check(
         child
             .env("LOCALAPPDATA", r"C:\local")
+            .env("XDG_STATE_HOME", r"C:\state")
             .env("APPDATA", r"C:\roaming"),
+        r"C:\local\argone",
         r"C:\local\argone",
     )?;
     Ok(())
