@@ -16,7 +16,7 @@ import tomllib
 ALLOWED = {
     "native": {"crates/argone-abi"},
     "features": {"sdk/argone-plugin"},
-    "crates/argone-core": {"crates/argone-abi", "crates/argone-policy"},
+    "crates/argone-core": {"crates/argone-abi", "crates/argone-os", "crates/argone-policy"},
     "crates/argone-policy": {"crates/argone-os"},
     "crates/argone-os": set(),
     "crates/argone-abi": set(),

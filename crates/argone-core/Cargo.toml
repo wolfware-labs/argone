@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 argone-abi.workspace = true
+argone-os.workspace = true
 argone-policy.workspace = true
 artic.workspace = true
 futures-channel.workspace = true

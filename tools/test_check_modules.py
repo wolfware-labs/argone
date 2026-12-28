@@ -65,6 +65,7 @@ class BoundaryTests(unittest.TestCase):
             ),
             CORE: (
                 '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
+                'argone-os = { path = "../argone-os" }\n'
                 'argone-policy = { path = "../argone-policy" }\n'
             ),
             POLICY: '[dependencies]\nargone-os = { path = "../argone-os" }\n',

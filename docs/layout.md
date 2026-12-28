@@ -75,11 +75,14 @@ The table lists the other paths each crate can use.
 |---|---|
 | Modules under `native/` | `crates/argone-abi` |
 | Modules under `features/` | `sdk/argone-plugin` |
-| `crates/argone-core` | `crates/argone-abi`, `crates/argone-policy` |
+| `crates/argone-core` | `crates/argone-abi`, `crates/argone-os`, `crates/argone-policy` |
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
 | `crates/argone-abi` | None |
 | `sdk/argone-plugin` | None |
+
+`argone-core` uses `argone-os` only to read the clocks' steps. Folder checks
+and private folders go through `argone-policy`.
 
 The launcher, `crates/argone`, has no row because it links the core and
 will also link the editor in #42.

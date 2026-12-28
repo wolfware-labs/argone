@@ -222,6 +222,36 @@ fn system_values_come_from_the_host() {
     assert_ne!(insecure, next_insecure);
 }
 
+fn resolution_component(clock: &str) -> String {
+    format!(
+        r#"(component
+            (import "wasi:clocks/{clock}-clock@0.3.0" (instance $clock
+                (export "get-resolution" (func (result u64)))))
+            (core func $step (canon lower (func $clock "get-resolution")))
+            (core module $m
+                (import "" "step" (func $step (result i64)))
+                (func (export "ping") (result i32) (i32.wrap_i64 (call $step))))
+            (core instance $i (instantiate $m (with "" (instance
+                (export "step" (func $step))))))
+            (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#
+    )
+}
+
+#[test]
+fn clocks_report_their_steps() {
+    let mut files = Files::new();
+    let system = files.add("system", &resolution_component("system"));
+    let monotonic = files.add("monotonic", &resolution_component("monotonic"));
+    let (host, _) = open(&files);
+    for (id, step) in [
+        (system, argone_os::system_resolution()),
+        (monotonic, argone_os::monotonic_resolution()),
+    ] {
+        let expected = u32::try_from(step.unwrap().as_nanos()).unwrap();
+        assert_eq!(wait(command(&host, &id)), Ok(expected), "{id}");
+    }
+}
+
 #[test]
 fn random_bytes_are_limited() {
     for (requested, expected) in [(u64::MAX, 65_536), (0, 0), (127, 127)] {

@@ -126,7 +126,8 @@ wit/                     the interfaces every WASM module uses, plugins included
 
 `argone-core` depends on `argone-policy`, which uses neither artic nor wasmtime and forbids unsafe code. The
 code that reads files from outside, and decides what a module may do, is tested without a window or a WASM
-runtime. `argone-policy` depends on `argone-os` to check folder permissions and create private folders.
+runtime. `argone-core` uses `argone-os` directly only to read the clocks' steps. It goes through `argone-policy`
+to check folder permissions and create private folders. `argone-policy` uses `argone-os` for both.
 
 With no WASM module enabled, Argone is a basic notepad. You can edit a buffer in memory.
 Open, Save and local history belong to the [files module](#files-and-views).

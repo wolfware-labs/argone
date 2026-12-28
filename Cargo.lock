@@ -54,6 +54,7 @@ name = "argone-core"
 version = "0.1.0"
 dependencies = [
  "argone-abi",
+ "argone-os",
  "argone-policy",
  "artic",
  "futures-channel",
