@@ -203,6 +203,12 @@ processes, because those calls would carry no caller chain. A module uses the
 [host services](#host-services-and-manifests) for them.
 A module that imports any other WASI interface does not load, and the report names the import.
 
+Each contract function takes an owned caller handle first and returns a `result` whose error can carry a
+refusal from the core. The [routing prototype](../spikes/C1.7.md) checked grants and passed plain values
+and an opaque caller handle to a native provider, which decoded its own contract and streamed bytes back.
+Streams between modules carry bytes or items the core defines, so a contract returns its own records in batches.
+Each stream comes with a final result so a reader can tell a cut stream from a complete one.
+
 ### Host services and manifests
 
 **Host services** offered to modules, each behind a capability: files and watching, search, processes, shell
@@ -219,14 +225,16 @@ the exact stored name of each. Modules can create or rename files and folders on
 
 A plugin is one WASM file that carries its manifest in a custom section, so the file alone is enough to
 install it. The manifest holds the id, name, version, interface version and the capabilities the plugin
-asks for. It also declares what the plugin adds: its services, commands and events, each with the
-capabilities it needs and the data it reveals, the events it subscribes to, the slots it fills, the file
-types its views open, its settings, and its themes. A theme is data, so using one starts no module.
+asks for. Each service, command and published event lists the capabilities its work needs in
+`requires` and those a receiver needs for the result or event in `reveals`. Both lists are required
+even when empty. Services, events and subscriptions use [short contract names](../manifest.md#contract-names).
+The manifest also lists the slots the plugin fills, its views, settings and themes. Each view
+lists the file name endings or whole file names it accepts. A theme is data, so using one starts no module.
 Every text the core draws from a manifest follows the rules of a workbench's name or description.
 A name or label is one line of at most 60 characters and also needs at least one letter or digit.
 A description is plain text of at most 200 characters. Neither has a control, line-break or
 text-direction character. The [manifest](../manifest.md) holds at most 64 KiB of TOML and 256 items
-across all its lists. A file outside these limits is refused. #29 sets the remaining details,
+across its top-level lists. A file outside these limits is refused. #29 sets the remaining details,
 with the start costs measured in M0. A file with no manifest section, more than one, or one
 that does not parse is refused. A publisher signature is optional.
 It is one custom section, the last in the file, and covers the exact bytes of everything before it; a
@@ -286,8 +294,11 @@ Settings resolve in this order, later wins:
 3. **your layer** for that workbench (every change you make in the IDE lands here)
 4. project settings (`.argone/` in the project)
 
-A workbench can set any setting that allows it. Each setting declares which layers may set it, whether it is
-inert, whether other modules may read it, and its lowest and highest values when it is a limit. A setting
+A workbench can set any setting that allows it. A setting has a label, a default and one of four
+kinds (bounded number, free text, switch or choice). It declares which layers may set it, its
+[effect](../settings.md#trust-and-approval) and whether other modules may read it. A number needs
+both bounds and a choice needs a list of allowed values. For signed and unsigned plugins, free
+text counts as `access` and the other kinds count as at least `ordinary`. A setting
 belongs to the one module that declares it. Its key is the module's ID, a dot and the setting's name.
 The name is one ID part of at most 64 bytes. It starts with a lowercase ASCII letter and continues
 with lowercase ASCII letters, digits or hyphens. A settings file has one table for each module, named
@@ -397,8 +408,11 @@ publisher changes.
   and a module cannot set environment variables that inject code.
 - **Reading and writing files** are separate grants, under the project root with symlinks resolved. Writing
   project files is shown as full access too, because build files and settings in a trusted project name code
-  that later runs. Writing to `.git` or `.argone` is a grant of its own.
-- **Network** grants name their hosts.
+  that later runs. Writes to `.git` and `.argone` need separate grants,
+  `write-git` and `write-argone` respectively.
+- **Network** grants name one host each with `network:<host>`.
+- **Storage** belongs to the module alone. It can request `storage` in its manifest but cannot
+  list it in `requires` or `reveals`.
 
 Importing a workbench shows what it would install and run, with every setting and run configuration template
 that names a program, its arguments, its environment or a network host, and asks first. An update to a workbench

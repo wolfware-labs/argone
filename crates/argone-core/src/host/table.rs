@@ -69,7 +69,7 @@ struct Workbench {
     code: Option<Arc<CodeCache>>,
     link: Arc<Link>,
     report: Arc<Report>,
-    core: Permits<ModuleId>,
+    core: Permits,
     table: Mutex<Table>,
 }
 
@@ -86,7 +86,7 @@ impl Table {
                 .manifest()
                 .subscriptions
                 .iter()
-                .any(|name| name == event)
+                .any(|name| name.as_str() == event)
         })
     }
 
@@ -108,8 +108,8 @@ impl Table {
 
 struct Entry {
     file: Arc<ModuleFile>,
-    account: Permits<ModuleId>,
-    inbox: Permits<ModuleId>,
+    account: Permits,
+    inbox: Permits,
     missed: Arc<AtomicBool>,
     log: Arc<Log>,
     run: Option<Run>,
@@ -238,7 +238,11 @@ impl Host {
                 Ok(file) => {
                     catalog.insert(
                         id.clone(),
-                        file.manifest().services.iter().cloned().collect(),
+                        file.manifest()
+                            .services
+                            .iter()
+                            .map(|service| service.name.to_string())
+                            .collect(),
                     );
                     entries.insert(
                         id,

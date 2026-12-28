@@ -5,6 +5,8 @@ use std::hint::black_box;
 use std::io;
 use std::path::Path;
 
+use argone_policy::capability::Capability;
+use argone_policy::contract::ContractName;
 use argone_policy::manifest::{self, MAX_BYTES, MAX_ITEMS};
 use argone_policy::module::{Identity, ModuleId, Owner};
 use argone_policy::module_file::{FileError, ModuleFile};
@@ -82,7 +84,41 @@ fn refused(dir: &Path, id: &ModuleId, signed: &[u8]) -> io::Result<()> {
     })
 }
 
+fn contracts() -> io::Result<()> {
+    let short = ["argone:text/changes@0.1", "argone:text/changes@1"];
+    let parse = || black_box(short).map(|text| text.parse::<ContractName>().unwrap());
+    assert_eq!(parse().each_ref().map(ContractName::as_str), short);
+    bench::measure("contract.parse", 100_000, parse)?;
+
+    let full = ["argone:text/changes@0.1.3", "argone:text/changes@1.2.3"];
+    let convert = || black_box(full).map(|text| ContractName::from_interface(text).unwrap());
+    assert_eq!(convert(), parse());
+    bench::measure("contract.from_interface", 100_000, convert)?;
+
+    let invalid = [
+        full[0],
+        "argone:text/changes@1.2.3-rc",
+        "other:text/changes@1",
+    ];
+    let refuse =
+        || black_box(invalid).map(|text| text.parse::<ContractName>().unwrap_err().to_string());
+    let messages = refuse();
+    assert!(messages[0].contains(short[0]));
+    assert_eq!(messages[1], "invalid contract name");
+    assert_eq!(messages[2], "invalid contract name");
+    bench::measure("contract.refused", 100_000, refuse)
+}
+
 fn main() -> io::Result<()> {
+    contracts()?;
+    let label = "a".repeat(63);
+    let host = format!("{label}.{label}.{label}.{}", "b".repeat(61));
+    assert_eq!(host.len(), 253);
+    let network = format!("network:{host}");
+    let parse =
+        || black_box(["read-files", &network]).map(|name| name.parse::<Capability>().unwrap());
+    assert_eq!(parse(), [Capability::ReadFiles, Capability::Network(host)]);
+    bench::measure("capability.parse", 100_000, parse)?;
     let text = "dev.example.hello";
     let parse = || black_box(text).parse::<ModuleId>().expect("valid ID");
     let id = parse();
@@ -102,6 +138,15 @@ fn main() -> io::Result<()> {
     let read = || manifest::read(black_box(&small)).expect("small manifest");
     assert_eq!(read(), expected);
     bench::measure("manifest.read.small", 10_000, read)?;
+
+    let malformed = format!("{SMALL}\"{}\" = 1", "a".repeat(60_000));
+    let refuse = || manifest::parse(black_box(malformed.as_bytes())).unwrap_err();
+    let manifest::ManifestError::Malformed(reason) = refuse() else {
+        panic!("expected an unknown field");
+    };
+    assert_eq!(reason.chars().count(), 403);
+    assert!(reason.ends_with("..."));
+    bench::measure("manifest.parse.refused", 100, refuse)?;
 
     let unsigned = || manifest::identify(black_box(&small), black_box(Signer::Unsigned)).unwrap();
     let (identity, manifest) = unsigned();
@@ -148,8 +193,33 @@ fn main() -> io::Result<()> {
     refused(&dir, &id, &signed)?;
     fs::remove_dir_all(dir)?;
 
-    let mut largest = SMALL.to_owned();
-    let count = MAX_ITEMS / 2;
+    largest_manifest(&id)?;
+
+    let sections = [COMPONENT, &b"\0\x01\0".repeat(1_048_576)].concat();
+    let file = manifest::embed(&sections, SMALL.as_bytes()).unwrap();
+    let read = || manifest::read(black_box(&file)).expect("many sections");
+    assert_eq!(read(), expected);
+    bench::measure("manifest.read.sections", 10, read)
+}
+
+fn largest_manifest(id: &ModuleId) -> io::Result<()> {
+    let mut largest = format!(
+        "{SMALL}\
+        capabilities=['read-files','network:example.org','storage']\n\
+        services=[{{name='argone:text/changes@0.1',requires=['read-files'],reveals=[]}}]\n\
+        events=[{{name='argone:text/changed@0.1',requires=[],reveals=['read-files']}}]\n\
+        subscriptions=['argone:text/saved@0.1']\n\
+        settings=[\
+          {{name='max',label='Max',effect='inert',default=1,min=0,max=2,project=true}},\
+          {{name='host',label='Host',effect='access',default='example.org',workbench=true}},\
+          {{name='enabled',label='Enabled',effect='ordinary',default=true,readable=true}},\
+          {{name='tone',label='Tone',effect='ordinary',default='dry',choices=['warm','dry']}}]\n\
+        tool-windows=[{{id='log',label='Log'}}]\n\
+        views=[{{id='table',label='Table',file-types=['.csv','.tsv']}},\
+               {{id='build',label='Build',file-types=['makefile']}}]\n\
+        toolbar=['{id}.cmd0']\n"
+    );
+    let count = (MAX_ITEMS - 14) / 2;
     largest.push_str("menu=[");
     for index in 0..count {
         largest.push_str(&format!("'{id}.cmd{index}',"));
@@ -157,20 +227,31 @@ fn main() -> io::Result<()> {
     largest.push_str("]\n");
     let label = "a".repeat(60);
     for index in 0..count {
-        largest.push_str(&format!("[[commands]]\nid='cmd{index}'\nlabel='{label}'\n"));
+        largest.push_str(&format!(
+            "[[commands]]\nid='cmd{index}'\nlabel='{label}'\n\
+             requires=['network:example.org']\nreveals=[]\n"
+        ));
     }
     let mut text = largest.into_bytes();
+    assert!(text.len() <= MAX_BYTES);
     text.resize(MAX_BYTES, b' ');
     let file = component(&text);
     let read = || manifest::read(black_box(&file)).expect("largest manifest");
     let manifest = read();
     assert_eq!(manifest.commands.len(), count);
     assert_eq!(manifest.menu.len(), count);
-    bench::measure("manifest.read.largest", 100, read)?;
-
-    let sections = [COMPONENT, &b"\0\x01\0".repeat(1_048_576)].concat();
-    let file = manifest::embed(&sections, SMALL.as_bytes()).unwrap();
-    let read = || manifest::read(black_box(&file)).expect("many sections");
-    assert_eq!(read(), expected);
-    bench::measure("manifest.read.sections", 10, read)
+    assert_eq!(
+        manifest.capabilities.len()
+            + manifest.services.len()
+            + manifest.events.len()
+            + manifest.subscriptions.len()
+            + manifest.commands.len()
+            + manifest.settings.len()
+            + manifest.views.len()
+            + manifest.tool_windows.len()
+            + manifest.menu.len()
+            + manifest.toolbar.len(),
+        MAX_ITEMS
+    );
+    bench::measure("manifest.read.largest", 100, read)
 }

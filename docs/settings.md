@@ -45,17 +45,24 @@ TOML creates a nested table that has no effect on this setting.
 A key consists of the module ID, a dot and the setting name. The name
 starts with a lowercase ASCII letter. The rest may contain lowercase
 ASCII letters, digits or hyphens. The whole name can be at most 64 bytes.
-Both constructors reject any other name, including one with dots.
-Pass the module ID once per batch to `Declarations::add`.
+All four constructors reject any other name, including one with dots.
+A [manifest](manifest.md#settings) also gives each setting a display label.
 
-Argone checks each setting when it is created. `Setting::limit` rejects
-an empty range, including one with reversed bounds. The default must
-fall within the range and may equal either bound. Only values from
-the workbench, your changes and the project are clamped.
+- `Setting::limit` checks that the default falls between the inclusive
+  bounds. It rejects reversed bounds. Only values from the workbench,
+  your changes and the project are clamped.
+- `Setting::text` rejects an inert declaration because free text could
+  name a program or a host.
+- `Setting::switch` takes a boolean default.
+- `Setting::choice` takes distinct strings that each follow the setting
+  name rules. The default must appear in the list. Argone skips a layer
+  value outside the list just as it skips a value of the wrong type.
 
-`Setting::text` rejects an inert declaration because text could name a
-program or a host. Both constructors return a `SettingError` with the
-setting name if the declaration is invalid.
+Pass the module's [identity](manifest.md#loading-order) to
+`Declarations::add` once per batch. `Declarations::can_read` lets the
+declaring module read its own keys. A reader with the same ID but a
+different owner needs `readable = true`, just like any other module.
+An unknown key always returns `false`.
 
 Argone looks up only declared keys. Each key can be declared only once.
 If a batch repeats a key from an earlier batch or uses the same key twice,
@@ -69,9 +76,14 @@ those two layers can do.
 
 | Effect | What it can change | Workbench | Project |
 |---|---|---|---|
-| Inert | Only a bounded number that starts nothing and affects only the editor | Allowed | Allowed even before trust |
+| Inert | A limit, switch or choice that starts nothing and affects only the editor | Allowed | Allowed even before trust |
 | Ordinary | Any behavior outside the other two categories | Allowed | Requires trust |
 | Access | A program, its arguments, its environment or a network host | Requires approval | Never allowed |
+
+For both signed and unsigned plugins, `Declarations::add` treats free
+text as Access. It raises an inert limit, switch or choice to Ordinary
+and keeps any stricter effect. For example, a plugin cannot let an
+untrusted project set a limit by calling it inert.
 
 Argone compares the workbench value with your approval before applying bounds.
 If an update changes that value, it needs your approval again. Approval

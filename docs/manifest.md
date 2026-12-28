@@ -10,14 +10,39 @@ name = 'Hello'
 version = '1.2.3'
 interface = '0.1.0'
 description = 'Says hello.'
-services = ['argone:text/changes@0.1.0']
-subscriptions = ['argone:text/saved@0.1.0']
+capabilities = ['read-files', 'storage']
+subscriptions = ['argone:text/saved@0.1']
 menu = ['dev.example.hello.greet', 'git.commit']
 toolbar = ['dev.example.hello.greet']
+
+[[services]]
+name = 'argone:text/changes@0.1'
+requires = ['read-files']
+reveals = ['read-files']
+
+[[events]]
+name = 'argone:text/changed@0.1'
+requires = []
+reveals = ['read-files']
 
 [[commands]]
 id = 'greet'
 label = 'Say hello'
+requires = []
+reveals = []
+
+[[settings]]
+name = 'tone'
+label = 'Greeting style'
+default = 'warm'
+choices = ['warm', 'formal']
+effect = 'ordinary'
+workbench = true
+
+[[views]]
+id = 'preview'
+label = 'Greeting preview'
+file-types = ['.hello', 'greeting']
 
 [[tool-windows]]
 id = 'log'
@@ -53,7 +78,9 @@ between systems.
 The [reader](../crates/argone-policy/src/manifest.rs) accepts at most
 64 KiB (65,536 bytes) of TOML, including comments and whitespace.
 Keys are case sensitive. The reader rejects unknown or repeated keys
-and values of the wrong type.
+and values of the wrong type. A bad entry rejects the whole file.
+For TOML errors, the reader keeps up to 400 characters of the escaped
+parser message and appends `...` if it cuts the message short.
 
 | Key | Value |
 |---|---|
@@ -62,14 +89,18 @@ and values of the wrong type.
 | `version` | Required string. The module's version. |
 | `interface` | Required string. The version of the Argone interface the module expects. |
 | `description` | Optional string. One line of plain text up to 200 characters. Defaults to an empty string. |
-| `services` | List of service names the module provides. |
-| `subscriptions` | List of event names the module subscribes to. |
-| `commands` | List of tables, each with a command's `id` and `label`. |
+| `capabilities` | List of [capability names](#capabilities) the module requests. |
+| `services` | One table per service the module provides, with `name`, `requires` and `reveals`. |
+| `events` | One table per event the module publishes, with `name`, `requires` and `reveals`. |
+| `subscriptions` | List of [contract names](#contract-names) for events the module listens for. |
+| `commands` | One table per command, with `id`, `label`, `requires` and `reveals`. |
+| `settings` | One table per [setting](#settings). |
+| `views` | One table per [view](#views), with `id`, `label` and `file-types`. |
 | `tool-windows` | List of tables, each with a tool window's `id` and `label`. |
 | `menu` | List of command references in menu order. |
 | `toolbar` | List of command references in toolbar order. |
 
-Write both versions as `major.minor.patch`. Each number is an unsigned
+Write `version` and `interface` as `major.minor.patch`. Each number is an unsigned
 64-bit decimal integer with no sign or leading zeros. No suffix is allowed.
 
 The module name and each label need at least one letter or digit and fit
@@ -80,20 +111,107 @@ and descriptions exclude control characters, line and paragraph separators
 (U+2028 and U+2029) and direction controls (U+061C, U+200E, U+200F,
 U+202A through U+202E and U+2066 through U+2069).
 
-All six lists default to empty and can hold at most 256 items **in total**.
-Each list must have distinct entries. For commands and tool windows the
-reader checks IDs for duplicates within each list.
+All ten top-level lists default to empty. Together they can hold at most
+**256 entries**. Nested lists count toward the 64 KiB size limit only.
+Each list must have distinct entries. Within a list of tables, the reader
+checks for duplicate names or IDs. You can use inline tables or the
+`[[commands]]` style shown above. A list of strings for `services` or a
+command without `requires` or `reveals` no longer loads. The reader
+rejects `themes` until #57 defines it.
 
-- Service and event names are strings of 1 to 128 ASCII bytes. Use lowercase
-  letters, digits, `-`, `.`, `:`, `/` or `@`. Until #29 sets their grammar,
-  the names are opaque. Compare each string in full, including any version.
-- Each command or tool window needs exactly two strings. Its `id` is one
-  ID part of at most 64 bytes. Its `label` is the text to display.
-- A command reference is a string with the module ID, a dot and the command
-  ID. Split at the last dot. A reference to this module's own command must
-  match an entry in `commands`. A reference to another module's command can
-  stand without that module present. Format 1 cannot place the core's own
-  commands in a menu or toolbar.
+## Contract names
+
+Services, published events and subscriptions use short contract names.
+For example, the WIT interface
+`argone:text/changes@0.1.3` becomes `argone:text/changes@0.1`.
+
+- Write `argone:<package>/<interface>@<version>` in at most 128 bytes.
+  Both the package and interface start with a lowercase ASCII letter.
+  Use lowercase ASCII letters and digits, with single hyphens between
+  groups. A trailing hyphen is invalid.
+- Below 1.0, keep the major and minor numbers (`0.1.3` becomes `0.1`).
+  From 1.0 on, keep only the major number (`1.2.3` becomes `1`).
+  In `0.N` or `N`, write a positive 64-bit unsigned decimal integer
+  for `N`, without leading zeros. Versions below 0.1.0 and versions
+  with suffixes have no short form.
+
+The reader checks the spelling. It does not yet compare declarations
+with the component's imports or exports.
+
+## Capabilities
+
+A declaration requests permission. It grants nothing. Argone does not
+yet check grants (#30). The reader accepts only these names.
+
+- `read-files`, `write-files`, `watch-files`, `search` and `read-sources`
+- `write-git` for writes to `.git` and `write-argone` for writes to `.argone`
+- `run-programs`, `terminal` and `storage`
+- `network:<host>` for one host, such as `network:example.org`
+
+Write a host as a lowercase ASCII DNS name of at most 253 bytes. Each
+dot-separated label has 1 to 63 letters, digits or hyphens. A hyphen
+cannot start or end a label. The last label starts with a letter.
+Use the `xn--` spelling for international names. Omit ports, paths and
+trailing dots. IP addresses and wildcards are invalid. `localhost` passes
+the spelling check. Whether a grant may reach a local or private address
+is a separate decision in #30.
+
+Every service, command and published event needs **both** lists, even
+when empty (`[]`). Use only names from the module's `capabilities`.
+
+- `requires` lists the capabilities needed to do the work.
+- `reveals` lists the capabilities a receiver needs to get the result
+  or event. For example, a service that returns text from project files
+  lists `read-files` here.
+
+Only the module can use its own storage. Request `storage` in
+`capabilities` alone. The reader rejects it in either list above.
+
+## Commands and tool windows
+
+Each command, tool window or view has an `id` of one [ID part](#module-ids)
+up to 64 bytes and a display `label`. Commands belong to the module and
+need no contract name.
+
+A menu or toolbar reference joins the module ID and command ID with a dot.
+Split at the last dot. A reference to this module's own command must match
+an entry in `commands`. A reference to another module's command can stand
+without that module present. Format 1 cannot place the core's own commands
+in a menu or toolbar.
+
+## Settings
+
+Each table needs a `name` (one ID part up to 64 bytes), a `label`, a
+`default` and an `effect` of `inert`, `ordinary` or `access`. The example
+declares `dev.example.hello.tone`. The module ID comes from the manifest.
+
+| Kind | Default | Other required fields |
+|---|---|---|
+| Number | Nonnegative TOML integer within the bounds | `min` and `max`, inclusive nonnegative TOML integers |
+| Text | String subject to the same 200-character, single-line rules as `description` | None |
+| Switch | `true` or `false` | None |
+| Choice | String from the list | `choices`, a list of distinct ID parts up to 64 bytes each |
+
+Use bounds only for numbers and `choices` only for a choice. TOML integers
+go up to 9,223,372,036,854,775,807. Free text cannot be inert.
+
+The optional booleans `workbench`, `project` and `readable` default to
+`false`. The first two let those layers supply a value. The third lets
+other modules read it. [Trust and approval](settings.md#trust-and-approval)
+still apply. For signed and unsigned plugins, free text counts as
+`access` and the other kinds count as at least `ordinary`.
+
+## Views
+
+Each view needs a nonempty `file-types` list. A leading dot denotes an
+ending, so `.hello` covers `welcome.HELLO`. Other entries name a whole
+file, so `greeting` covers `Greeting` but excludes `greeting.txt`.
+Both comparisons ignore ASCII case.
+
+Use distinct entries of 1 to 64 bytes. Each needs at least one lowercase
+ASCII letter or digit. The only other characters allowed are `.`, `-`,
+`_` and `+`. A trailing dot is invalid. Several views can list the same
+type. The reader checks declarations only. Choosing a view comes later.
 
 ## Section bytes
 

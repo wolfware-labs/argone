@@ -5,8 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod capability;
 pub mod chain;
 mod component;
+pub mod contract;
 pub mod folder;
 pub mod manifest;
 pub mod module;
@@ -18,3 +20,4 @@ pub mod signature;
 pub mod signer;
 pub mod store;
 pub mod text;
+pub mod version;

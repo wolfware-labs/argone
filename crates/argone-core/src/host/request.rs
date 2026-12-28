@@ -92,6 +92,7 @@ impl<T> Drop for Ticket<T> {
     }
 }
 
+/// Holds only counts and an ID, so growing or dropping it runs no outside code and cannot panic.
 pub(super) struct Request {
     available: Arc<AtomicUsize>,
     permit: Mutex<Permit>,
@@ -146,7 +147,7 @@ impl Requests {
         let mut groups = self.groups.lock().unwrap();
         if groups.closed {
             drop(groups);
-            end.discard(request);
+            drop(request);
             return (None, Box::pin(async { Err(RequestError::Unavailable) }));
         }
         let id = groups.next;
@@ -206,19 +207,17 @@ impl Requests {
 
     pub fn refuse<T>(&self, ticket: Ticket<T>, error: RequestError) {
         let waiting = self.remove(ticket.id);
-        ticket.end.discard(waiting.request);
+        drop(waiting.request);
         ticket.send(Err(error));
     }
 
     pub fn answer<T>(&self, ticket: Ticket<T>, answer: (T, usize)) {
         let waiting = self.remove(ticket.id);
         let (value, bytes) = answer;
-        // Borrow the request so a panic in grow cannot free it while unwinding.
-        let grown = ticket.end.attempt(|| Ok(waiting.request.grow(bytes)));
-        let outcome = match grown.unwrap_or(Err(RequestError::Interrupted)) {
+        let outcome = match waiting.request.grow(bytes) {
             Ok(()) => Ok((value, waiting.request)),
             Err(error) => {
-                ticket.end.discard(waiting.request);
+                drop(waiting.request);
                 ticket.end.discard(value);
                 Err(error)
             }
@@ -237,11 +236,10 @@ impl Requests {
                 groups.polling.take(),
             )
         };
-        for request in active.into_values().chain(polling) {
-            end.discard(request);
-        }
+        drop(active);
+        drop(polling);
         for entry in waiting.into_values() {
-            end.discard(entry.request);
+            drop(entry.request);
             drop(entry.work);
             let error = if entry.started {
                 RequestError::Interrupted
@@ -315,7 +313,7 @@ impl Drop for Request {
 mod tests {
     use super::{Caller, Requests};
     use crate::host::end::End;
-    use crate::host::tests::support::test_permits;
+    use crate::host::tests::support::{peer, test_permits};
     use crate::host::{Ended, Limits, RequestError, engine_with_manual_ticks};
     use futures_util::FutureExt;
     use std::sync::Arc;
@@ -329,7 +327,7 @@ mod tests {
         ] {
             let end = Arc::new(End::default());
             let requests = Requests::new(1);
-            let permit = test_permits(Limits::default()).take(0, 0).unwrap();
+            let permit = test_permits(Limits::default()).take(peer(0), 0).unwrap();
             let request = requests.reserve(permit).unwrap();
             let (ticket, mut answer) = requests.wait::<()>(
                 request,

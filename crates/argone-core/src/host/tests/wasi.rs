@@ -1,8 +1,8 @@
 //! Run components against the host's system interfaces.
 
 use super::support::{
-    Files, Reports, WAIT, command, module, open, random_component, report_while_ticking, run_guest,
-    simple_request, test_permits, wait, without_caller,
+    Files, Reports, WAIT, command, module, open, peer, random_component, report_while_ticking,
+    run_guest, simple_request, test_permits, wait, without_caller,
 };
 use crate::host::{
     Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
@@ -352,7 +352,7 @@ fn load(imports: &str) -> Ended {
     let (module, reports) = module(imports, |_| Ok(()));
     let answer = simple_request(
         &module,
-        test_permits(Limits::default()).take(0, 0).unwrap(),
+        test_permits(Limits::default()).take(peer(0), 0).unwrap(),
         Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
     );
     if wait(answer).is_ok() {

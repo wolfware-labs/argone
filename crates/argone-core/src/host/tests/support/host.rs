@@ -31,6 +31,10 @@ pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
 
+pub fn contract(name: &str) -> String {
+    format!("argone:test/{name}@0.1")
+}
+
 pub struct Files {
     directory: PathBuf,
     pub paths: BTreeMap<ModuleId, PathBuf>,
@@ -73,8 +77,11 @@ impl Files {
     pub fn add_bytes(&mut self, name: &str, bytes: &[u8], events: &[&str]) -> ModuleId {
         let id: ModuleId = format!("test.{name}").parse().unwrap();
         let path = self.directory.join(format!("{id}.wasm"));
+        let events: Vec<_> = events.iter().map(|name| contract(name)).collect();
+        let ping = contract("ping");
         let text = format!(
-            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nservices=['ping']\nsubscriptions={events:?}\n"
+            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nsubscriptions={events:?}\n\
+             [[services]]\nname='{ping}'\nrequires=[]\nreveals=[]\n"
         );
         fs::write(&path, manifest::embed(bytes, text.as_bytes()).unwrap()).unwrap();
         self.paths.insert(id.clone(), path);

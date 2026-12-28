@@ -1,12 +1,10 @@
 //! Test loading, running and stopping a module on its own thread.
 
-use super::answers_first;
 use super::loop_wait::LOOP_WAIT;
 use super::support::simple_request;
 use super::support::{
-    self, ASYNC, PING, WAIT, module, ping, ping_with, start_module, test_permits, wait,
+    self, ASYNC, PING, WAIT, module, peer, ping, ping_with, start_module, test_permits, wait,
 };
-use crate::host::permit::Budget;
 use crate::host::{
     Allowance, Ended, Limits, Module, Permits, RequestError, State, TimedEngine, engine,
     engine_with_manual_ticks,
@@ -14,7 +12,7 @@ use crate::host::{
 use futures_util::FutureExt;
 use std::future::poll_fn;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -127,7 +125,7 @@ fn a_failure_is_reported_even_if_its_caller_stops_the_module() {
             },
             |_| Ok(()),
         );
-        let permit = test_permits(Limits::default()).take(0, 0).unwrap();
+        let permit = test_permits(Limits::default()).take(peer(0), 0).unwrap();
         let answer = simple_request(
             &module,
             permit,
@@ -168,63 +166,25 @@ impl Wake for PanicOnWake {
     }
 }
 
-#[derive(Clone, Copy)]
-enum KeyFault {
-    Drop,
-    Compare,
+struct CheckPermit {
+    permits: Permits,
+    send: mpsc::Sender<bool>,
 }
 
-#[derive(Clone)]
-struct Key {
-    armed: Arc<AtomicBool>,
-    fault: KeyFault,
-}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        if matches!(self.fault, KeyFault::Drop) && self.armed.swap(false, Ordering::Relaxed) {
-            panic!("permit cleanup failed");
-        }
+impl Wake for CheckPermit {
+    fn wake(self: Arc<Self>) {
+        let free = self.permits.take(peer(0), 0).is_ok();
+        self.send.send(free).unwrap();
     }
 }
 
-impl PartialEq for Key {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Key {}
-
-impl PartialOrd for Key {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Key {
-    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
-        if matches!(self.fault, KeyFault::Compare) && self.armed.swap(false, Ordering::Relaxed) {
-            panic!("key comparison failed");
-        }
-        std::cmp::Ordering::Equal
-    }
-}
-
-fn pending_record(
-    text: &str,
-    panic_on_drop: bool,
-) -> (Module, mpsc::Receiver<Ended>, mpsc::Receiver<()>) {
+fn pending_record() -> (Module, mpsc::Receiver<Ended>, mpsc::Receiver<()>) {
     let (send, started) = mpsc::channel();
-    let (module, reports) = module(text, move |linker| {
+    let (module, reports) = module(ASYNC, move |linker| {
         linker.root().func_wrap_concurrent("record", move |_, ()| {
             let send = send.clone();
             Box::pin(async move {
-                let _guard = if panic_on_drop {
-                    Some(PanicOnDrop)
-                } else {
-                    None
-                };
+                let _guard = PanicOnDrop;
                 send.send(()).unwrap();
                 std::future::pending::<wasmtime::Result<()>>().await
             })
@@ -233,10 +193,10 @@ fn pending_record(
     (module, reports, started)
 }
 
-fn available_permits(account: &Permits<u32>) -> usize {
+fn available_permits(account: &Permits) -> usize {
     let mut held = Vec::new();
     for _ in 0..=Limits::default().requests.requests_per_peer {
-        let Ok(permit) = account.take(0, 0) else {
+        let Ok(permit) = account.take(peer(0), 0) else {
             break;
         };
         held.push(permit);
@@ -246,9 +206,9 @@ fn available_permits(account: &Permits<u32>) -> usize {
 
 #[test]
 fn a_fault_in_the_store_still_frees_every_caller() {
-    let (module, reports, started) = pending_record(ASYNC, true);
+    let (module, reports, started) = pending_record();
     let account = test_permits(Limits::default());
-    let answers = [(); 3].map(|()| ping_with(&module, account.take(0, 0).unwrap()));
+    let answers = [(); 3].map(|()| ping_with(&module, account.take(peer(0), 0).unwrap()));
     for _ in &answers {
         started.recv_timeout(WAIT).unwrap();
     }
@@ -266,115 +226,6 @@ fn a_fault_in_the_store_still_frees_every_caller() {
 }
 
 #[test]
-fn a_permit_that_panics_keeps_the_report() {
-    for answered in [false, true] {
-        let text = if answered {
-            answers_first::component()
-        } else {
-            ASYNC.to_owned()
-        };
-        let (module, reports, started) = pending_record(&text, answered);
-        let armed = Arc::new(AtomicBool::new(false));
-        let faulty = test_permits(Limits::default());
-        let ordinary = test_permits(Limits::default());
-        let key = Key {
-            armed: armed.clone(),
-            fault: KeyFault::Drop,
-        };
-        let first = ping_with(&module, faulty.take(key, 0).unwrap());
-        let second = ping_with(&module, ordinary.take(0, 0).unwrap());
-        started.recv_timeout(WAIT).unwrap();
-        started.recv_timeout(WAIT).unwrap();
-        if answered {
-            assert_eq!(wait(first), Ok(42));
-        }
-        armed.store(true, Ordering::Relaxed);
-        module.stop();
-        let report = reports.recv_timeout(WAIT);
-        let told = second.now_or_never().is_some();
-        let free = available_permits(&ordinary);
-        assert_eq!(
-            (report, told, free, armed.load(Ordering::Relaxed)),
-            (Ok(Ended::Stopped), true, 64, false),
-            "answered = {answered}"
-        );
-    }
-}
-
-fn check_key_panic(fault: KeyFault, expected: RequestError) {
-    let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
-    let limits = Limits::default();
-    let ordinary = test_permits(limits);
-    let budget = Budget::new(8, 2);
-    let faulty = Permits::new(limits.requests, &budget);
-    let pending = simple_request::<()>(
-        &module,
-        ordinary.take(0, 0).unwrap(),
-        Box::new(|_, _| Box::pin(std::future::pending())),
-    );
-    let armed = Arc::new(AtomicBool::new(false));
-    let key = Key {
-        armed: armed.clone(),
-        fault,
-    };
-    let arm = armed.clone();
-    let mut answer = simple_request(
-        &module,
-        faulty.take(key, 3).unwrap(),
-        Box::new(move |_, _| {
-            Box::pin(async move {
-                arm.store(true, Ordering::Relaxed);
-                Ok(((), limits.requests.bytes_per_peer + 1))
-            })
-        }),
-    );
-    let stop = stop_on_wake(module, &mut answer);
-    resume.send(()).unwrap();
-    let report = reports.recv_timeout(WAIT);
-    assert_eq!(
-        (
-            report,
-            answer.now_or_never(),
-            pending.now_or_never(),
-            available_permits(&ordinary),
-            armed.load(Ordering::Relaxed),
-            stop.0.lock().unwrap().is_none(),
-        ),
-        (
-            Ok(Ended::Failed("A host function panicked.".into())),
-            Some(Err(expected)),
-            Some(Err(RequestError::Interrupted)),
-            64,
-            false,
-            true,
-        )
-    );
-    assert_eq!(budget.remaining(), 4);
-}
-
-#[test]
-fn a_key_that_panics_when_dropped_keeps_the_report() {
-    check_key_panic(KeyFault::Drop, RequestError::AnswerDropped);
-}
-
-#[test]
-fn a_key_that_panics_when_compared_keeps_the_report() {
-    check_key_panic(KeyFault::Compare, RequestError::Interrupted);
-
-    let budget = Budget::new(8, 2);
-    let account = Permits::new(Limits::default().requests, &budget);
-    let armed = Arc::new(AtomicBool::new(false));
-    let key = Key {
-        armed: armed.clone(),
-        fault: KeyFault::Compare,
-    };
-    let permit = account.take(key, 3).unwrap();
-    armed.store(true, Ordering::Relaxed);
-    assert!(catch_unwind(AssertUnwindSafe(|| drop(permit))).is_err());
-    assert_eq!(budget.remaining(), 4);
-}
-
-#[test]
 fn a_faulty_call_does_not_keep_what_the_others_hold() {
     let (module, reports) = module(PING, |_| Ok(()));
     let account = test_permits(Limits::default());
@@ -387,12 +238,12 @@ fn a_faulty_call_does_not_keep_what_the_others_hold() {
     });
     let (send, started) = mpsc::channel();
     let answers = [0, 1, 2].map(|index| {
-        let held = (index != 1).then(|| other.take(0, 0).unwrap());
+        let held = (index != 1).then(|| other.take(peer(0), 0).unwrap());
         let guard = if index == 1 { Some(PanicOnDrop) } else { None };
         let send = send.clone();
         simple_request::<()>(
             &module,
-            account.take(0, 0).unwrap(),
+            account.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     let _held = (held, guard);
@@ -425,7 +276,7 @@ fn a_waker_that_panics_on_an_answer_frees_the_others() {
         let send = send.clone();
         simple_request(
             &module,
-            account.take(0, 0).unwrap(),
+            account.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
@@ -486,20 +337,33 @@ fn stop_on_wake<T>(module: Module, answer: &mut crate::host::Answer<T>) -> Arc<S
     stop
 }
 
+fn check_permit_on_wake(
+    permits: Permits,
+    answer: &mut (impl Future + Unpin),
+) -> mpsc::Receiver<bool> {
+    let (send, checked) = mpsc::channel();
+    let waker = Waker::from(Arc::new(CheckPermit { permits, send }));
+    assert!(
+        answer
+            .poll_unpin(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    checked
+}
+
+fn one_request() -> Limits {
+    Limits {
+        requests: Allowance {
+            requests: 1,
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    }
+}
+
 #[test]
 fn a_request_is_released_before_its_caller_is_told() {
-    struct CheckPermit {
-        permits: Permits<u32>,
-        send: mpsc::Sender<bool>,
-    }
-
-    impl Wake for CheckPermit {
-        fn wake(self: Arc<Self>) {
-            let free = self.permits.take(0, 0).is_ok();
-            self.send.send(free).unwrap();
-        }
-    }
-
     #[derive(Clone, Copy)]
     enum Case {
         Refused,
@@ -515,14 +379,7 @@ fn a_request_is_released_before_its_caller_is_told() {
         Case::Stopped,
     ];
     let results = cases.map(|case| {
-        let limits = Limits {
-            requests: Allowance {
-                requests: 1,
-                requests_per_peer: 1,
-                ..Limits::default().requests
-            },
-            ..Limits::default()
-        };
+        let limits = one_request();
         let permits = test_permits(limits);
         let (module, resume, _) = held_module(
             move |engine| {
@@ -537,7 +394,7 @@ fn a_request_is_released_before_its_caller_is_told() {
         // Start no WebAssembly task. It would keep the permit until it ended.
         let mut answer = simple_request(
             &module,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     match case {
@@ -552,19 +409,14 @@ fn a_request_is_released_before_its_caller_is_told() {
                 })
             }),
         );
-        let (send, checked) = mpsc::channel();
-        let waker = Waker::from(Arc::new(CheckPermit { permits, send }));
-        let pending = answer
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending();
+        let checked = check_permit_on_wake(permits, &mut answer);
         resume.send(()).unwrap();
         if matches!(case, Case::Stopped) {
             started.recv_timeout(WAIT).unwrap();
             module.stop();
         }
         let free = checked.recv_timeout(WAIT);
-        (pending, free, answer.now_or_never())
+        (free, answer.now_or_never())
     });
     let expected = [
         RequestError::AnswerDropped,
@@ -574,8 +426,48 @@ fn a_request_is_released_before_its_caller_is_told() {
     ];
     assert_eq!(
         results,
-        expected.map(|error| (true, Ok(true), Some(Err(error)))),
+        expected.map(|error| (Ok(true), Some(Err(error)))),
         "{results:?}"
+    );
+}
+
+#[test]
+fn a_caller_refused_by_a_full_table_finds_its_permit_free() {
+    let limits = Limits {
+        callers: 0,
+        ..one_request()
+    };
+    let (resume, loading) = mpsc::channel();
+    let (module, _) = start_module(
+        &engine().unwrap(),
+        limits,
+        move |engine| {
+            loading.recv_timeout(WAIT).unwrap();
+            load_ping(engine)
+        },
+        |_| Ok(()),
+    );
+    let permits = test_permits(limits);
+    let mut answer = ping_with(&module, permits.take(peer(0), 0).unwrap());
+    let checked = check_permit_on_wake(permits, &mut answer);
+    resume.send(()).unwrap();
+    assert_eq!(
+        (checked.recv_timeout(WAIT), answer.now_or_never()),
+        (Ok(true), Some(Err(RequestError::Busy)))
+    );
+}
+
+#[test]
+fn a_caller_stopped_during_its_call_finds_its_permit_free() {
+    let (module, _, started) = pending_record();
+    let permits = test_permits(one_request());
+    let mut answer = ping_with(&module, permits.take(peer(0), 0).unwrap());
+    let checked = check_permit_on_wake(permits, &mut answer);
+    started.recv_timeout(WAIT).unwrap();
+    module.stop();
+    assert_eq!(
+        (checked.recv_timeout(WAIT), answer.now_or_never()),
+        (Ok(true), Some(Err(RequestError::Interrupted)))
     );
 }
 
@@ -588,7 +480,7 @@ fn a_failed_call_is_reported_before_its_future_is_dropped() {
         let guard = if owns_module { None } else { Some(PanicOnDrop) };
         let answer = simple_request::<()>(
             &module,
-            test_permits(Limits::default()).take(0, 0).unwrap(),
+            test_permits(Limits::default()).take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 // An async block would drop its values inside the poll,
                 // before the host could record the error.
@@ -617,7 +509,7 @@ fn a_refused_answer_that_panics_is_still_reported() {
     let limits = Limits::default();
     let mut answer = simple_request(
         &module,
-        test_permits(limits).take(0, 0).unwrap(),
+        test_permits(limits).take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move { Ok((PanicOnDrop, limits.requests.bytes_per_peer + 1)) })
         }),
@@ -663,7 +555,7 @@ fn a_faulty_error_is_still_reported() {
     let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
     let mut answer = simple_request::<()>(
         &module,
-        test_permits(Limits::default()).take(0, 0).unwrap(),
+        test_permits(Limits::default()).take(peer(0), 0).unwrap(),
         Box::new(|_, _| Box::pin(async { Err(wasmtime::Error::new(FaultyError::Display)) })),
     );
     let stop = stop_on_wake(module, &mut answer);
@@ -702,7 +594,7 @@ fn a_failed_call_ends_the_run_at_once() {
     let (wake, woken) = futures_channel::oneshot::channel();
     let first = simple_request::<()>(
         &module,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
                 first_started.send(()).unwrap();
@@ -714,7 +606,7 @@ fn a_failed_call_ends_the_run_at_once() {
     );
     let second = simple_request(
         &module,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
                 started.send(()).unwrap();
@@ -776,7 +668,7 @@ fn a_panic_in_any_cleanup_step_is_still_reported() {
     let (send, started) = mpsc::channel();
     let answer = simple_request::<()>(
         &running,
-        test_permits(Limits::default()).take(0, 0).unwrap(),
+        test_permits(Limits::default()).take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             Box::pin(async move {
                 send.send(()).unwrap();
@@ -829,7 +721,7 @@ fn a_refused_call_that_panics_leaves_the_receiver_running() {
         },
         ..Limits::default()
     });
-    let permit = permits.take(0, 0).unwrap();
+    let permit = permits.take(peer(0), 0).unwrap();
     let guard = PanicOnDrop;
     let call: support::PlainCall<()> = Box::new(move |_, _| {
         let _guard = guard;
@@ -842,7 +734,7 @@ fn a_refused_call_that_panics_leaves_the_receiver_running() {
     let first = wait(first);
     module.stop();
     let report = reports.recv_timeout(WAIT);
-    let permit_back = permits.take(0, 0).is_ok();
+    let permit_back = permits.take(peer(0), 0).is_ok();
     assert!(
         second.is_err() && first == Ok(42) && report == Ok(Ended::Stopped) && permit_back,
         "{second:?}, {first:?}, {report:?}, {permit_back:?}"
@@ -859,7 +751,7 @@ fn a_cleanup_panic_after_caller_table_refusal_ends_the_module() {
     let guard = PanicOnDrop;
     let answer = simple_request(
         &module,
-        test_permits(limits).take(0, 0).unwrap(),
+        test_permits(limits).take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             let _guard = guard;
             Box::pin(async { Ok(((), 0)) })
@@ -894,14 +786,14 @@ fn a_late_request_that_panics_when_dropped_is_unavailable() {
     let guard = PanicOnDrop;
     let answer = simple_request(
         &module,
-        permits.take(0, 0).unwrap(),
+        permits.take(peer(0), 0).unwrap(),
         Box::new(move |_, _| {
             let _guard = guard;
             Box::pin(async { Ok(((), 0)) })
         }),
     );
     assert_eq!(answer.now_or_never(), Some(Err(RequestError::Unavailable)));
-    assert!(permits.take(0, 0).is_ok());
+    assert!(permits.take(peer(0), 0).is_ok());
 }
 
 #[derive(Clone, Copy)]
@@ -956,7 +848,7 @@ fn cleanup(case: Cleanup) -> AfterCleanup {
         };
         answers.push(simple_request::<()>(
             &module,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     let _guard = guard;
@@ -979,7 +871,7 @@ fn cleanup(case: Cleanup) -> AfterCleanup {
     let report = reports.recv_timeout(WAIT);
     let answers = answers.into_iter().map(FutureExt::now_or_never).collect();
     let permits_free = (0..count)
-        .map(|_| permits.take(0, 0))
+        .map(|_| permits.take(peer(0), 0))
         .collect::<Result<Vec<_>, _>>()
         .is_ok();
     AfterCleanup {
@@ -1010,7 +902,7 @@ fn a_waker_that_panics_leaves_the_others_their_results() {
         let send = send.clone();
         simple_request::<()>(
             &module,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
@@ -1094,7 +986,7 @@ fn a_panicking_call_is_reported_even_if_its_caller_stops_the_module() {
         let (module, resume, reports) = held_module(load_ping, |_| Ok(()));
         let mut answer = simple_request(
             &module,
-            test_permits(Limits::default()).take(0, 0).unwrap(),
+            test_permits(Limits::default()).take(peer(0), 0).unwrap(),
             Box::new(move |_, _| match fault {
                 Fault::Call => panic!("call failed"),
                 Fault::Poll => Box::pin(async { panic!("poll failed") }),
@@ -1455,7 +1347,7 @@ fn many_short_calls_are_not_counted_together() {
         ..Limits::default()
     });
     let answers: Vec<_> = (0..300)
-        .map(|_| support::ping_with(&module, permits.take(0, 0).unwrap()))
+        .map(|_| support::ping_with(&module, permits.take(peer(0), 0).unwrap()))
         .collect();
     resume.send(()).unwrap();
     let results = wait(futures_util::future::join_all(answers));

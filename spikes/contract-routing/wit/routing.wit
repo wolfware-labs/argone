@@ -1,0 +1,95 @@
+package argone:routing@0.1.0;
+
+/// Defined by the core, so the host compiles these types in.
+interface core {
+    resource caller {
+        copy: func() -> caller;
+    }
+    begin: func() -> caller;
+    resource document;
+    /// Only for the tests: a document the host made up.
+    test-document: func() -> document;
+    /// One stream item that names its content's owner.
+    record piece {
+        document: u64,
+        bytes: list<u8>,
+    }
+    /// Why the core has no answer to a call.
+    enum refusal {
+        /// No provider, or it lacks this function. It never started.
+        unavailable,
+        /// The provider's function, or its answer, has another type.
+        different-type,
+        /// The call uses a type that cannot cross between modules.
+        unsupported-type,
+        /// The provider stopped after the call started.
+        interrupted,
+    }
+}
+
+/// The only shapes in which a stream crosses. The host compares whole types with them.
+interface streams {
+    use core.{piece, refusal};
+    shapes: func(
+        bytes: tuple<stream<u8>, future<result<_, refusal>>>,
+        pieces: tuple<stream<piece>, future<result<_, refusal>>>,
+        refusal: refusal,
+    );
+}
+
+/// Only the host's build script uses this world.
+world reference {
+    import streams;
+}
+
+/// A contract the host does not know.
+interface notes {
+    use core.{caller, document, piece, refusal};
+    record note {
+        id: u32,
+        title: string,
+        tags: list<string>,
+    }
+    /// An error type of the contract's own, with one case for the core.
+    variant find-error {
+        refused(refusal),
+        empty-prefix,
+    }
+    find: async func(caller: caller, prefix: string) -> result<list<note>, find-error>;
+    read: async func(caller: caller, size: u64) -> result<tuple<stream<u8>, future<result<_, refusal>>>, refusal>;
+    write: async func(caller: caller, data: tuple<stream<u8>, future<result<_, refusal>>>) -> result<u64, refusal>;
+    pieces: async func(caller: caller, document: u64) -> result<tuple<stream<piece>, future<result<_, refusal>>>, refusal>;
+    watch: async func(caller: caller) -> result<tuple<stream<note>, future<result<_, refusal>>>, refusal>;
+    /// A stream with no final result, in each direction. The core refuses the call.
+    bare-answer: async func(caller: caller) -> result<stream<u8>, refusal>;
+    bare-argument: async func(caller: caller, data: stream<u8>) -> result<_, refusal>;
+    /// A stream whose future holds something else. The core refuses the call.
+    other-result: async func(caller: caller) -> result<tuple<stream<u8>, future<u32>>, refusal>;
+    /// A final result with a string error instead of the core's refusal.
+    string-error: async func(caller: caller) -> result<tuple<stream<u8>, future<result<_, string>>>, refusal>;
+    /// A final result that carries a value on success.
+    success-value: async func(caller: caller) -> result<tuple<stream<u8>, future<result<u32, refusal>>>, refusal>;
+    attach: async func(caller: caller, items: list<tuple<string, borrow<document>>>) -> result<u32, refusal>;
+}
+
+/// Contracts the host must refuse.
+interface broken {
+    use core.{caller, refusal};
+    variant other-error { other(u32), }
+    enum short-refusal { unavailable, }
+    no-caller: async func(prefix: string) -> result<_, refusal>;
+    caller-last: async func(prefix: string, caller: caller) -> result<_, refusal>;
+    borrowed-caller: async func(caller: borrow<caller>) -> result<_, refusal>;
+    not-async: func(caller: caller) -> result<_, refusal>;
+    no-refusal: async func(caller: caller) -> u32;
+    own-refusal: async func(caller: caller) -> result<_, short-refusal>;
+    no-refusal-case: async func(caller: caller) -> result<_, other-error>;
+}
+
+world module {
+    import core;
+    import notes;
+    export notes;
+    /// Run one test scenario by name and return what it saw.
+    export scenario: async func(name: string) -> string;
+}

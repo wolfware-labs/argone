@@ -1,0 +1,29 @@
+[package]
+name = "contract-routing-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bench]]
+name = "routing"
+path = "benches/routing.rs"
+harness = false
+
+[dependencies]
+abi = { package = "contract-routing-abi", path = "../abi" }
+wasmtime = { version = "=51.0.2", default-features = false, features = ["cranelift", "component-model-async"] }
+futures-executor = "=0.3.34"
+futures-channel = "=0.3.34"
+
+[build-dependencies]
+wasm-encoder = "=0.263.0"
+wit-component = "=0.263.0"
+wit-parser = "=0.263.0"

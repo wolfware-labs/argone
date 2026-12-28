@@ -63,9 +63,13 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |
-| `settings.construct.rejected` | Reject a dotted name, reversed bounds, an out-of-range default and inert text, then format the four errors |
-| `settings.declare.1000` | Add one batch of 1,000 text settings to an empty set of declarations |
-| `settings.resolve.1000` | Resolve 1,000 text settings set in every layer with a trusted project |
+| `settings.construct.switch` | Check the name and create a switch with a boolean default |
+| `settings.construct.choice` | Check the name, two choices and the default, then create the setting |
+| `settings.can_read` | Check the owner's key, a shared key, another module's private key and an unknown key |
+| `settings.construct.rejected` | Reject a dotted name, reversed bounds, an invalid default, inert text and three invalid choice lists, then format all seven errors |
+| `settings.declare.1000` | Add 250 settings of each kind in one batch for the editor |
+| `settings.declare.plugin.1000` | Add the same batch for a plugin, raising the effects of limits and free text |
+| `settings.resolve.1000` | Resolve all four kinds for the editor with trusted project values and workbench values that pass or fail approval or choice checks |
 
 The wake benchmark prepares a separate watch for each sample so a late
 event from one update cannot satisfy the next wait.
@@ -89,11 +93,11 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
 | `host.start.locked` | Compile a component while another writer holds the lock, skip the save and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
-| `host.open.8` | Read, check and hash eight module files without starting them |
+| `host.open.8` | Read, check and hash eight module files and index their services without starting the modules |
 | `host.open.refused` | Open a workbench with one file above its size limit |
 | `host.manifests.8` | Copy the manifests of eight enabled modules |
-| `host.providers.8` | List eight available providers before any of them runs |
-| `host.subscriptions.8` | Build the initial caller chains for eight subscribers |
+| `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
+| `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
@@ -268,12 +272,17 @@ The small [manifest](manifest.md) contains just the four required keys.
 
 | Row | One operation |
 |---|---|
+| `contract.parse` | Parse two short contract names with versions `0.1` and `1`. |
+| `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
+| `contract.refused` | Reject a full version, a prerelease and a different namespace, then format the three errors. |
+| `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |
 | `manifest.read.small` | Read the small manifest from a 3 MiB component. |
 | `manifest.identify.unsigned.3mib` | Read the small manifest and hash the entire 3 MiB file to identify its owner. |
 | `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
-| `manifest.read.largest` | Read 64 KiB of TOML with 128 commands, each with a 60-character label, and 128 menu entries. |
+| `manifest.read.largest` | Read 64 KiB of TOML with 256 entries across all ten lists, including 121 commands with 60-character labels and 121 menu entries. |
+| `manifest.parse.refused` | Reject an unknown 60,000-byte key and truncate the escaped parser message. |
 | `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
 | `module_file.unsigned.3mib` | Read and check an unsigned 3 MiB file and keep its identity and digest. |
 | `module_file.read.3mib` | Read and check a signed file, including its signature, manifest, ID, interface and digest. |

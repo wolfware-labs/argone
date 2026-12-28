@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
-    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, ping_call, wait, without_caller,
+    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, contract, ping_call, wait,
+    without_caller,
 };
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -190,6 +191,7 @@ fn full_cache(folder: PathBuf) -> io::Result<PathBuf> {
 }
 
 fn open(engine: &TimedEngine) -> io::Result<()> {
+    let ping = contract("ping");
     let mut files = Files::new();
     for i in 0..8 {
         files.add(&format!("module{i}"), PING);
@@ -197,11 +199,11 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     let open = || files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (host, _) = open();
     assert_eq!(host.manifests().len(), 8);
-    assert_eq!(host.providers("ping").len(), 8);
+    assert_eq!(host.providers(&ping).len(), 8);
     bench::measure("host.open.8", 100, open)?;
     bench::measure("host.manifests.8", 1000, || black_box(&host).manifests())?;
     bench::measure("host.providers.8", 1000, || {
-        black_box(&host).providers("ping")
+        black_box(&host).providers(&ping)
     })?;
     let id = files.paths.keys().next().unwrap();
     let first = |host: Host| block_on(host.request(id, Source::Core, 0, ping_call())).unwrap();
@@ -294,6 +296,7 @@ fn full_budget(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
+    let changed = contract("changed");
     let mut files = Files::new();
     let publisher = files.add("publisher", PING);
     let id = files.add_with_subscriptions("listener", PING, &["changed"]);
@@ -310,7 +313,7 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
         let (host, _) = files.open(engine.clone(), limits, |_| Ok(()));
         let (load, chain) = source(&host, &publisher);
         let (started, running) = mpsc::channel();
-        host.publish("changed", &publisher, load, &chain, 1, move |missed| {
+        host.publish(&changed, &publisher, load, &chain, 1, move |missed| {
             assert!(!missed);
             let started = started.clone();
             without_caller(Box::new(move |_, _| {
@@ -322,7 +325,7 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
         running.recv_timeout(WAIT).unwrap();
         let skip = || {
             black_box(&host)
-                .publish("changed", &publisher, load, &chain, 1, |_| {
+                .publish(&changed, &publisher, load, &chain, 1, |_| {
                     panic!("delivered to a full subscriber")
                 })
                 .unwrap()
@@ -355,7 +358,7 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
     let refuse = || {
         let (send, dropped) = mpsc::channel();
         black_box(&host)
-            .publish("changed", &publisher, load, &chain, 1, move |_| {
+            .publish(&changed, &publisher, load, &chain, 1, move |_| {
                 let _ = send.send(());
                 without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) })))
             })
@@ -369,7 +372,7 @@ fn full_subscriber(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.publish.caller", 1000, refuse)?;
 
     let skip = |size| {
-        black_box(&host).publish("changed", &publisher, load, &chain, size, |_| {
+        black_box(&host).publish(&changed, &publisher, load, &chain, size, |_| {
             panic!("delivered a refused event")
         })
     };
@@ -556,13 +559,14 @@ fn activity(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn publish(engine: &TimedEngine) -> io::Result<()> {
+    let changed = contract("changed");
     let mut files = Files::new();
     let publisher = files.add("publisher", PING);
     let subscribers: BTreeSet<_> = (0..8)
         .map(|i| files.add_with_subscriptions(&format!("listener{i}"), PING, &["changed"]))
         .collect();
     let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
-    let subscriptions = || black_box(&host).subscriptions("changed");
+    let subscriptions = || black_box(&host).subscriptions(&changed);
     let listed: BTreeSet<_> = subscriptions()
         .into_iter()
         .map(|chain| chain.modules()[0].id().clone())
@@ -575,7 +579,7 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     let deliver = || {
         let send = send.clone();
         black_box(&host)
-            .publish("changed", &publisher, load, &chain, 64, move |missed| {
+            .publish(&changed, &publisher, load, &chain, 64, move |missed| {
                 assert!(!missed);
                 let send = send.clone();
                 without_caller(Box::new(move |cx, _| {

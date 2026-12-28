@@ -241,7 +241,7 @@ async fn serve(
 mod tests {
     use super::*;
     use crate::host::engine_with_manual_ticks;
-    use crate::host::tests::support::{WAIT, simple_request, test_permits};
+    use crate::host::tests::support::{WAIT, peer, simple_request, test_permits};
     use futures_util::FutureExt;
     use std::sync::mpsc::channel;
 
@@ -269,7 +269,7 @@ mod tests {
         let guard = PanicOnDrop;
         let answer = simple_request(
             &module,
-            test_permits(limits).take(0, 0).unwrap(),
+            test_permits(limits).take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 drop(guard);
                 Box::pin(async { Ok(((), 0)) })
@@ -306,7 +306,7 @@ mod tests {
         let last = module.clone();
         let first = simple_request(
             &module,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(move |_, _| {
                 Box::pin(async move {
                     drop(last);
@@ -316,7 +316,7 @@ mod tests {
         );
         let second = simple_request(
             &module,
-            permits.take(0, 0).unwrap(),
+            permits.take(peer(0), 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok(((), 0)) })),
         );
         drop(module);
@@ -350,7 +350,7 @@ mod tests {
         .unwrap();
         let answer = simple_request(
             &module,
-            test_permits(limits).take(0, 0).unwrap(),
+            test_permits(limits).take(peer(0), 0).unwrap(),
             Box::new(|_, _| Box::pin(async { Ok((42, 4)) })),
         );
         let work = starts.recv_timeout(LOOP_WAIT).unwrap();

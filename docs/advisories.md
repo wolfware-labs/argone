@@ -31,7 +31,10 @@ change, or if Git cannot compare the merge with its first parent.
 1. Open **Check the locked crates**. A vulnerable or unsound crate
    fails the check. Find the crate, locked version, advisory ID and
    suggested upgrade. If a fix exists, update the crate and rerun the
-   check on the new lock.
+   check on the new lock. If the fix changes a `cranelift` crate but
+   not Wasmtime, also follow [Compiled code](wasm-host.md#compiled-code).
+   A release must raise Argone's version. For a development build,
+   delete the cache.
 2. If the check could not read the lock, exceptions or advisory database,
    fix the file or connection and rerun it. An empty lock also fails.
 3. If **Test the check** fails, open that step. The tests rely on live
