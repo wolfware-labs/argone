@@ -139,6 +139,49 @@ fn a_direct_function_does_not_hide_a_nested_interface() {
 }
 
 #[test]
+fn a_core_module_or_type_is_not_an_interface() {
+    for (kind, export) in [
+        (
+            "module",
+            r#"(export "argone:test/ping@0.1.0" (core module $m))"#,
+        ),
+        (
+            "type",
+            r#"(type $number u32)
+            (export "argone:test/ping@0.1.0" (type $number))"#,
+        ),
+    ] {
+        eprintln!("Checking the {kind} export");
+        let mut files = Files::new();
+        let id = files.add(kind, &ping_with_exports(export));
+        let (host, reports) = open(&files);
+        assert_eq!(
+            refused(&host, &reports, &id),
+            "the module exports argone:test/ping@0.1.0, which is not an interface",
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_core_module_in_an_interface_is_refused() {
+    let mut files = Files::new();
+    let component = ping_with_exports(
+        r#"
+        (instance $contract
+            (export "ping" (func $ping))
+            (export "inner" (core module $m)))
+        (export "argone:test/ping@0.1.0" (instance $contract))"#,
+    );
+    let id = files.add("inner", &component);
+    let (host, reports) = open(&files);
+    assert_eq!(
+        refused(&host, &reports, &id),
+        "the module exports argone:test/ping@0.1.0, where inner is not a function or a type"
+    );
+}
+
+#[test]
 fn other_namespaces_need_no_declaration() {
     let mut files = Files::new();
     let id = files.add(
