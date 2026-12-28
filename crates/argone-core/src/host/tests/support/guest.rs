@@ -5,7 +5,7 @@ use crate::host::{Answer, Host, Limits, Source, engine};
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
@@ -47,6 +47,17 @@ fn guest(name: &str) -> Vec<u8> {
     fs::read(folder.join(format!("{name}.wasm"))).unwrap()
 }
 
+pub fn has_saved_code(folder: &Path) -> bool {
+    fs::read_dir(folder).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        bytes.len() == 64
+            && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && entry.file_type().unwrap().is_file()
+    })
+}
+
 impl Files {
     pub fn add_guest(&mut self, name: &str) -> ModuleId {
         let id = self.add_bytes(name, &guest(name), &[]);
@@ -60,16 +71,7 @@ impl Files {
     fn warm_guest(&mut self, id: &ModuleId, folder: PathBuf) {
         self.code = Some(folder);
         self.compile_guest(id);
-        let saved = fs::read_dir(self.code.as_ref().unwrap())
-            .unwrap()
-            .any(|entry| {
-                let entry = entry.unwrap();
-                let name = entry.file_name();
-                let bytes = name.as_encoded_bytes();
-                bytes.len() == 64
-                    && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && entry.file_type().unwrap().is_file()
-            });
+        let saved = has_saved_code(self.code.as_ref().unwrap());
         assert!(saved, "no compiled code for {id}");
     }
 

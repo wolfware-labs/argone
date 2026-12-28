@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use argone_policy::capability::Capability;
 use argone_policy::manifest::{
-    Command, CommandRef, Contract, Entry, ManifestError, SettingEntry, View, embed, identify,
-    parse, read,
+    Command, CommandRef, Contract, Entry, ExportError, ManifestError, SettingEntry, View, embed,
+    identify, parse, read,
 };
 use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::settings::{
@@ -564,6 +564,7 @@ fn contract_lists_require_distinct_short_names() {
             "@@::",
             "a@1.0.0",
             "argone:a/b@0.0.3",
+            "argone:core/window@0.1",
             &format!("{longest}0"),
         ] {
             assert_eq!(
@@ -587,6 +588,144 @@ fn contract_lists_require_distinct_short_names() {
         assert!(error.to_string().contains(key));
         assert!(error.to_string().contains("argone:text/changes@0.1"));
     }
+}
+
+#[test]
+fn services_accept_any_patch_of_the_declared_version() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    for name in ["argone:text/changes@0.1.0", "argone:text/changes@0.1.3"] {
+        assert_eq!(manifest.check_exports([name]), Ok(()), "{name}");
+    }
+    let empty = parse(HEAD.as_bytes()).unwrap();
+    assert_eq!(empty.check_exports([]), Ok(()));
+}
+
+#[test]
+fn two_exports_cannot_share_a_short_name() {
+    let first = "argone:text/changes@0.1.3";
+    let second = "argone:text/changes@0.1.0";
+    for text in [FULL, HEAD] {
+        let manifest = parse(text.as_bytes()).unwrap();
+        let error = manifest.check_exports([first, second]).unwrap_err();
+        assert_eq!(
+            error,
+            ExportError::Repeated {
+                first: first.into(),
+                second: second.into(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "the module exports both argone:text/changes@0.1.3 and argone:text/changes@0.1.0"
+        );
+    }
+}
+
+#[test]
+fn a_service_needs_an_export_of_the_right_version() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    for error in [
+        manifest.check_exports([]).unwrap_err(),
+        manifest
+            .check_exports(["argone:text/changes@0.2.0"])
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            error,
+            ExportError::Missing("argone:text/changes@0.1".parse().unwrap())
+        );
+        assert_eq!(
+            error.to_string(),
+            "the module declares argone:text/changes@0.1 but does not export it"
+        );
+    }
+}
+
+#[test]
+fn exports_need_full_interface_names() {
+    let manifest = parse(HEAD.as_bytes()).unwrap();
+    for name in [
+        "argone:test/ping",
+        "argone:test/PING@0.1.0",
+        "argone:test/ping@0.1.0-rc.1",
+        "argone:core/window@0.1.0",
+        "other:test/ping@0.1.0",
+    ] {
+        let error = manifest.check_exports([name]).unwrap_err();
+        assert_eq!(error, ExportError::Name(name.into()));
+        assert_eq!(
+            error.to_string(),
+            format!("the module exports {name}, which is not a contract name")
+        );
+    }
+}
+
+#[test]
+fn a_subscription_can_have_an_export_but_needs_none() {
+    let text = format!("{HEAD}subscriptions=['argone:test/changed@0.1']");
+    let manifest = parse(text.as_bytes()).unwrap();
+    assert_eq!(manifest.check_exports([]), Ok(()));
+    assert_eq!(
+        manifest.check_exports(["argone:test/changed@0.1.0"]),
+        Ok(())
+    );
+}
+
+#[test]
+fn publishing_an_event_does_not_declare_an_export() {
+    let event = format!("{HEAD}events=[{{name='argone:test/ping@0.1',requires=[],reveals=[]}}]");
+    for text in [HEAD, &event] {
+        let manifest = parse(text.as_bytes()).unwrap();
+        let error = manifest
+            .check_exports(["argone:test/ping@0.1.0"])
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ExportError::Undeclared("argone:test/ping@0.1".parse().unwrap())
+        );
+        assert_eq!(
+            error.to_string(),
+            "the module exports argone:test/ping@0.1 but does not declare it"
+        );
+    }
+}
+
+#[test]
+fn repeated_exports_come_before_missing_services_and_extra_exports() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    let first = "argone:test/ping@0.1.0";
+    let second = "argone:test/ping@0.1.3";
+    assert_eq!(
+        manifest.check_exports([first, second]),
+        Err(ExportError::Repeated {
+            first: first.into(),
+            second: second.into(),
+        })
+    );
+    assert_eq!(
+        manifest.check_exports([first]),
+        Err(ExportError::Missing(
+            "argone:text/changes@0.1".parse().unwrap()
+        ))
+    );
+}
+
+#[test]
+fn missing_services_follow_the_manifest_and_extra_exports_follow_name_order() {
+    let text = format!(
+        "{HEAD}services=[{{name='argone:test/z@1',requires=[],reveals=[]}},\
+                         {{name='argone:test/a@1',requires=[],reveals=[]}}]"
+    );
+    let manifest = parse(text.as_bytes()).unwrap();
+    assert_eq!(
+        manifest.check_exports([]),
+        Err(ExportError::Missing("argone:test/z@1".parse().unwrap()))
+    );
+    let empty = parse(HEAD.as_bytes()).unwrap();
+    assert_eq!(
+        empty.check_exports(["argone:test/z@1.0.0", "argone:test/a@1.0.0"]),
+        Err(ExportError::Undeclared("argone:test/a@1".parse().unwrap()))
+    );
 }
 
 #[test]

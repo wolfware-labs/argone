@@ -75,14 +75,21 @@ impl Files {
     }
 
     pub fn add_bytes(&mut self, name: &str, bytes: &[u8], events: &[&str]) -> ModuleId {
+        let events: Vec<_> = events.iter().map(|name| contract(name)).collect();
+        self.write(name, bytes, &format!("subscriptions={events:?}\n"))
+    }
+
+    pub fn add_provider(&mut self, name: &str, component: &str) -> ModuleId {
+        let ping = contract("ping");
+        let service = format!("[[services]]\nname='{ping}'\nrequires=[]\nreveals=[]\n");
+        self.write(name, &wat::parse_str(component).unwrap(), &service)
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8], declarations: &str) -> ModuleId {
         let id: ModuleId = format!("test.{name}").parse().unwrap();
         let path = self.directory.join(format!("{id}.wasm"));
-        let events: Vec<_> = events.iter().map(|name| contract(name)).collect();
-        let ping = contract("ping");
-        let text = format!(
-            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nsubscriptions={events:?}\n\
-             [[services]]\nname='{ping}'\nrequires=[]\nreveals=[]\n"
-        );
+        let text =
+            format!("id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\n{declarations}");
         fs::write(&path, manifest::embed(bytes, text.as_bytes()).unwrap()).unwrap();
         self.paths.insert(id.clone(), path);
         id
@@ -165,7 +172,35 @@ pub fn ping_call() -> Call<u32> {
 pub const PING: &str = r#"(component
     (core module $m (func (export "ping") (result i32) i32.const 42))
     (core instance $i (instantiate $m))
-    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+    (func $ping (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+pub fn ping_with_exports(exports: &str) -> String {
+    let ping = PING.strip_suffix(')').unwrap();
+    format!("{ping}\n{exports})")
+}
+
+pub fn provider(contracts: &[&str]) -> String {
+    let mut exports = String::from(r#"(instance $contract (export "ping" (func $ping)))"#);
+    for name in contracts {
+        exports.push_str(&format!(r#"(export "{name}" (instance $contract))"#));
+    }
+    ping_with_exports(&exports)
+}
+
+pub const PING_NAME: &str = "argone:test/ping@0.1.0";
+pub const BARE_PING: &str = r#"(export "argone:test/ping@0.1.0" (func $ping))"#;
+pub const NESTED_PING: &str = r#"
+    (instance $inner (export "ping" (func $ping)))
+    (instance $outer (export "inner" (instance $inner)))
+    (export "argone:test/ping@0.1.0" (instance $outer))"#;
+pub const PING_WITH_TYPES: &str = r#"
+    (type $number u32)
+    (type $handle (resource (rep i32)))
+    (instance $contract
+        (export "number" (type $number))
+        (export "handle" (type $handle))
+        (export "ping" (func $ping)))
+    (export "argone:test/ping@0.1.0" (instance $contract))"#;
 
 pub const ASYNC: &str = r#"(component
     (import "record" (func $record async))

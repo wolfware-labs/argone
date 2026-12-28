@@ -100,17 +100,19 @@ cargo bench --locked -p argone-core --bench host --profile release
 |---|---|
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
+| `host.start.contract` | Start a provider whose service exports a function, a type and a resource, then read its first answer |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
 | `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
 | `host.start.locked` | Compile a component while another writer holds the lock, skip the save and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
-| `host.open.8` | Read, check and hash eight module files and index their services without starting the modules |
+| `host.open.8` | Read, check and hash eight files that each export a service and index their declarations without starting the modules |
 | `host.open.refused` | Open a workbench with one file above its size limit |
 | `host.manifests.8` | Copy the manifests of eight enabled modules |
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
+| `host.load.contract` | Refuse three modules and wait for their reports. One repeats a short name, one exports a bare function and one nests an interface |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -286,7 +288,9 @@ The small [manifest](manifest.md) contains just the four required keys.
 |---|---|
 | `contract.parse` | Parse two short contract names with versions `0.1` and `1`. |
 | `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
-| `contract.refused` | Reject a full version, a prerelease and a different namespace, then format the three errors. |
+| `contract.refused` | Reject a full version, a prerelease, a different namespace and the reserved `argone:core` package, then format the four errors. |
+| `manifest.exports` | Match 256 full interface names to 256 declared services. |
+| `manifest.exports.refused` | Detect an invalid name, a repeated short name, a missing service and an undeclared export, then format the four errors. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |

@@ -7,7 +7,7 @@ use super::permit::Budget;
 use super::request::{Caller, Request};
 use super::{
     Answer, Call, CodeCache, Ended, Limits, Module, Permit, Permits, RequestError, State,
-    TimedEngine, start,
+    TimedEngine, contract, start,
 };
 use argone_policy::chain::Chain;
 use argone_policy::manifest::Manifest;
@@ -605,10 +605,12 @@ impl Host {
             origin,
             move |engine| {
                 let bytes = file.read_again(limits.file)?;
-                match code {
+                let component = match code {
                     Some(cache) => cache.component(engine, file.digest(), &bytes),
                     None => Component::from_binary(engine, &bytes),
-                }
+                }?;
+                contract::check(&component, file.manifest())?;
+                Ok(component)
             },
             move |linker| link(linker),
             move || {
