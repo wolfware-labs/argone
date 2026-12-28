@@ -128,15 +128,30 @@ For example, the WIT interface
 - Write `argone:<package>/<interface>@<version>` in at most 128 bytes.
   Both the package and interface start with a lowercase ASCII letter.
   Use lowercase ASCII letters and digits, with single hyphens between
-  groups. A trailing hyphen is invalid.
+  groups. A trailing hyphen is invalid. The package `argone:core` is
+  reserved for the core.
 - Below 1.0, keep the major and minor numbers (`0.1.3` becomes `0.1`).
   From 1.0 on, keep only the major number (`1.2.3` becomes `1`).
   In `0.N` or `N`, write a positive 64-bit unsigned decimal integer
   for `N`, without leading zeros. Versions below 0.1.0 and versions
   with suffixes have no short form.
 
-The reader checks the spelling. It does not yet compare declarations
-with the component's imports or exports.
+The manifest reader checks the spelling. At each start, the host compares
+the component's `argone:` exports with the manifest. This check skips
+imports, plain export names and exports in other namespaces.
+
+Each export whose name starts with `argone:` must be an interface that
+contains only functions, types and resources. The host refuses a bare
+function or a nested interface. An interface with no functions needs
+no declaration and cannot provide a service.
+
+When you export an `argone:` interface with functions, use its full WIT
+name and declare its short name in `services` or `subscriptions`.
+Publishing an event in `events` does not declare an export. Every service
+needs a matching export. For a subscription, the export is optional.
+Two exported contracts cannot share a short name. For example, the
+module above can export `argone:text/changes@0.1.0` or
+`argone:text/changes@0.1.3`, but it cannot export both.
 
 ## Capabilities
 
@@ -258,11 +273,13 @@ does not establish the ID. The default file limit is 64 MiB.
    0.1.9 passes and 0.2.0 fails.
 
 The host keeps the checked manifest, identity, path and SHA-256 digest.
-On first use, `ModuleFile::read_again` reads the file under the same size
+On each start, `ModuleFile::read_again` reads the file under the same size
 limit and compares its digest. A change fails that load. If the host
 has a usable [saved entry](wasm-host.md#compiled-code) for those exact
 bytes, it loads the entry. Otherwise, Wasmtime validates and compiles
-the bytes from the second read.
+the bytes from the second read. In both cases the host checks the
+[exported contracts](#contract-names) before linking imports. A mismatch
+fails the load.
 
 For inspection alone, `manifest::read(file)` reads the declarations without
 checking the signer or the right to use the ID.

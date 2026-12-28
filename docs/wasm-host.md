@@ -18,15 +18,21 @@ so the shell can draw menus and buttons before any module runs.
 Changing a file on disk cannot change that list. Open a new host to
 pick up added or replaced files.
 
-`Host::providers` includes an enabled module before it starts. Opening
-a view, running a command, calling a service or delivering a subscribed
-event starts the module on first use. The thread rereads the file and
-checks its digest. A [saved entry](#compiled-code) lets the thread
-skip only the compilation step. The linker supplies all imports,
-including the [system interfaces](#system-interfaces).
-A changed file or missing import fails the load. Calls that arrive
-during loading share the same queue. If loading fails, they all get
-`Unavailable`.
+`Host::providers` uses the services declared in the manifest. Before
+first use, it can list a module that lacks a matching export.
+
+Opening a view, running a command, calling a service or delivering a
+subscribed event starts the module on first use. The thread rereads
+the file and checks its digest. A [saved entry](#compiled-code) lets
+the thread skip only the compilation step. The host checks the
+[exported contracts](manifest.md#contract-names) on every start.
+The linker supplies all imports, including the
+[system interfaces](#system-interfaces).
+
+A changed file, a mismatch between exports and declarations or a missing
+import fails the load. The module then drops out of `Host::providers`.
+Calls that arrive during loading share the same queue. If loading fails,
+they all get `Unavailable`.
 
 A module that has ended provides no services. Only a user action
 can start it again. Background calls and events skip it. Turning a
