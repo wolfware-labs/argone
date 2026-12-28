@@ -53,6 +53,129 @@ fn entry(names: &str) -> String {
 }
 
 #[test]
+fn a_withdrawal_reaches_the_other_window() {
+    let path = store_path("withdraw");
+    let first = network("one.example");
+    let second = network("two.example");
+    let needed = BTreeSet::from([first.clone(), second.clone()]);
+    let writer = window(&path, &needed);
+    let reader = window(&path, &needed);
+    let chain = Chain::begin(&plugin());
+    writer.grant(&plugin(), &needed).unwrap();
+    reader.check(&chain, &needed).unwrap();
+    writer.withdraw(&plugin(), &first).unwrap();
+    assert!(
+        matches!(reader.check(&chain, &needed), Err(AccessError::Missing(id, name)) if id == plugin() && name == first)
+    );
+    reader.check(&chain, &BTreeSet::from([second])).unwrap();
+}
+
+#[test]
+fn withdraws_from_every_entry_of_the_identity() {
+    let path = store_path("duplicates");
+    let needed = BTreeSet::from([Capability::Storage, Capability::Terminal]);
+    let access = window(&path, &needed);
+    let both = entry("['storage', 'terminal', 'terminal']");
+    let one = entry("['terminal']");
+    let another = one.replace("key:", "file:");
+    fs::write(&path, format!("{one}{both}{another}")).unwrap();
+    let chain = Chain::begin(&plugin());
+    access.check(&chain, &needed).unwrap();
+    access.withdraw(&plugin(), &Capability::Terminal).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{}{another}", entry("['storage']"))
+    );
+    assert!(matches!(
+        access.check(&chain, &needed),
+        Err(AccessError::Missing(_, Capability::Terminal))
+    ));
+    access.withdraw(&plugin(), &Capability::Storage).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), another);
+}
+
+#[test]
+fn distinct_grants_for_the_same_owner_add_up() {
+    let path = store_path("union");
+    let needed = BTreeSet::from([Capability::Storage, Capability::Terminal]);
+    let access = window(&path, &needed);
+    let first = entry("['terminal']");
+    let second = entry("['storage']");
+    fs::write(&path, format!("{first}{second}")).unwrap();
+    access.check(&Chain::begin(&plugin()), &needed).unwrap();
+    access.withdraw(&plugin(), &Capability::Terminal).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), second);
+}
+
+#[test]
+fn removing_a_module_clears_every_owner() {
+    let path = store_path("remove");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let mut access = window(&path, &needed);
+    access.grant(&plugin(), &needed).unwrap();
+    let old = module("dev.example.hello", Owner::Content([1; 32]));
+    access.add(&old, needed.clone());
+    access.grant(&old, &needed).unwrap();
+    let other = module("dev.other", plugin().owner());
+    access.add(&other, needed.clone());
+    access.grant(&other, &needed).unwrap();
+    access.remove(plugin().id()).unwrap();
+    access.check(&Chain::begin(&other), &needed).unwrap();
+    assert!(matches!(
+        access.check(&Chain::begin(&old), &needed),
+        Err(AccessError::Missing(..))
+    ));
+    access.add(&plugin(), needed.clone());
+    assert!(matches!(
+        access.check(&Chain::begin(&plugin()), &needed),
+        Err(AccessError::Missing(..))
+    ));
+    access.remove(other.id()).unwrap();
+    assert!(fs::read_to_string(path).unwrap().is_empty());
+}
+
+#[test]
+fn takes_access_from_entries_with_other_keys() {
+    let path = store_path("other-keys");
+    let access = Access::new(path.clone());
+    let future = format!("{}project = 'other'\n", entry("['storage', 'terminal']"));
+    let broken = entry("'terminal'");
+    let unknown = broken.replace("dev.example.hello", "dev.other");
+    fs::write(&path, format!("{future}{broken}{unknown}")).unwrap();
+    access.withdraw(&plugin(), &Capability::Terminal).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{}{unknown}", future.replace(", 'terminal'", ""))
+    );
+    access.remove(plugin().id()).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), unknown);
+}
+
+#[test]
+fn a_failed_withdrawal_is_reported() {
+    let path = store_path("failed-withdrawal");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let access = window(&path, &needed);
+    access.grant(&plugin(), &needed).unwrap();
+    fs::write(&path, "[").unwrap();
+    assert!(matches!(
+        access.withdraw(&plugin(), &Capability::Terminal),
+        Err(AccessError::Store(_))
+    ));
+    assert!(matches!(
+        access.check(&Chain::begin(&plugin()), &needed),
+        Err(AccessError::Store(_))
+    ));
+    assert!(matches!(
+        access.remove(plugin().id()),
+        Err(AccessError::Store(_))
+    ));
+    access
+        .withdraw(&module("files", Owner::Argone), &Capability::Terminal)
+        .unwrap();
+}
+
+#[test]
 fn one_of_two_hosts() {
     let path = store_path("hosts");
     let one = network("api.example.org");

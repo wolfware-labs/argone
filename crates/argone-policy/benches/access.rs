@@ -68,18 +68,42 @@ fn main() -> io::Result<()> {
         check(readers.next().unwrap()).unwrap()
     })?;
 
+    let both = BTreeSet::from([Capability::Storage, Capability::Terminal]);
     let mut writers = Vec::new();
     for i in 0..20 {
         let id = Identity::new(format!("dev.writer{i}").parse().unwrap(), owner).unwrap();
-        access.add(&id, needed.clone());
+        access.add(&id, both.clone());
         writers.push(id);
     }
     let mut modules = writers.iter();
     bench::measure("access.grant", 20, || {
         access
-            .grant(black_box(modules.next().unwrap()), &needed)
+            .grant(black_box(modules.next().unwrap()), &both)
             .unwrap();
     })?;
-    access.check(&Chain::begin(&writers[19]), &needed).unwrap();
+    let last = Chain::begin(writers.last().unwrap());
+    access.check(&last, &both).unwrap();
+    let mut modules = writers.iter();
+    bench::measure("access.withdraw", 20, || {
+        access
+            .withdraw(black_box(modules.next().unwrap()), &Capability::Terminal)
+            .unwrap();
+    })?;
+    assert!(matches!(
+        access.check(&last, &needed),
+        Err(AccessError::Missing(..))
+    ));
+    let storage = BTreeSet::from([Capability::Storage]);
+    access.check(&last, &storage).unwrap();
+    let mut modules = writers.iter();
+    bench::measure("access.remove", 20, || {
+        access
+            .remove(black_box(modules.next().unwrap().id()))
+            .unwrap();
+    })?;
+    assert!(matches!(
+        access.check(&last, &storage),
+        Err(AccessError::Missing(..))
+    ));
     Ok(())
 }

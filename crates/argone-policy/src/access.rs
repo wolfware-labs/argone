@@ -166,6 +166,51 @@ impl Access {
             .map_err(AccessError::Store)?;
         Ok(())
     }
+
+    /// Withdraw a capability from every entry for this identity, even
+    /// entries with fields this version does not know. Run off the UI thread.
+    ///
+    /// # Errors
+    /// Report a store error to the user. The grant may still be in effect.
+    pub fn withdraw(&self, module: &Identity, capability: &Capability) -> Result<(), AccessError> {
+        let Some(owner) = owner_text(module.owner()) else {
+            return Ok(());
+        };
+        let name = capability.to_string();
+        self.revoke(|entry| {
+            if !matches_owner(entry, module.id(), &owner) {
+                return false;
+            }
+            let Some(names) = entry.get_mut("capabilities").and_then(Item::as_array_mut) else {
+                return true;
+            };
+            names.retain(|item| item.as_str() != Some(&name));
+            names.is_empty()
+        })
+    }
+
+    /// Clear every owner's grants for this module ID. Run off the UI thread.
+    ///
+    /// # Errors
+    /// Report a store error to the user. Grants may still be in effect.
+    pub fn remove(&self, id: &ModuleId) -> Result<(), AccessError> {
+        self.revoke(|entry| entry.get("module").and_then(Item::as_str) == Some(id.as_str()))
+    }
+
+    fn revoke(&self, remove: impl Fn(&mut Table) -> bool) -> Result<(), AccessError> {
+        Store::new(self.path.clone())
+            .update(|doc| {
+                if let Some(entries) = doc.get_mut("grants").and_then(Item::as_array_of_tables_mut)
+                {
+                    *entries = std::mem::take(entries)
+                        .into_iter()
+                        .filter_map(|mut entry| (!remove(&mut entry)).then_some(entry))
+                        .collect();
+                }
+            })
+            .map_err(AccessError::Store)?;
+        Ok(())
+    }
 }
 
 fn owner_text(owner: Owner) -> Option<String> {
