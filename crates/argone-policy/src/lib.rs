@@ -1,7 +1,7 @@
 //! Rules for what Argone loads, how modules spell project paths, which
 //! settings apply, how windows share stores, which modules are behind
-//! a request and which characters the core can draw, with no UI and no
-//! WebAssembly runtime.
+//! a request, what their grants allow and which characters the core can
+//! draw, with no UI and no WebAssembly runtime.
 
 #![forbid(unsafe_code)]
 

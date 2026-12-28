@@ -1,0 +1,78 @@
+# How Argone checks grants
+
+[`Access::check`](../crates/argone-policy/src/access.rs) answers one question.
+May every module behind this request use all the capabilities it needs?
+The policy crate can make this decision. The WASM host does not yet call
+it, and there is no permission prompt yet.
+
+## Who needs a grant
+
+The core needs no module grant. Register a linked module such as the
+editor with `add_built_in`. For a module file, pass the checked identity
+and its [declared capabilities](manifest.md#capabilities) to `add`.
+Adding the same ID again replaces its owner and declaration.
+
+| Module | What a check requires |
+|---|---|
+| Built-in editor | Its registered ID and Argone as the owner |
+| WASM module signed by Argone | Its registered identity and a declaration for each capability |
+| Plugin | Its registered identity, a declaration and a grant for each capability |
+
+The check follows the [caller chain](spikes/C1.20.md) in order. Even
+when the request needs no capabilities, every identity must be known.
+The first refusal identifies the module and, when applicable, the
+capability. For a module's own storage or settings, pass a chain that
+contains only that module.
+
+For example, a plugin can declare both `network:api.example.org` and
+`network:docs.example.org`. Granting the first leaves the second out.
+If another plugin asks it to contact the first host, both plugins need
+the declaration and the grant for that host.
+
+Project file access needs a grant for that particular project. Until
+the policy can identify the project, it refuses those grants for
+plugins. See the [capability list](design/2026-12-22-argone-ide-design.md#module-identity-and-capabilities).
+
+## What the file holds
+
+Pass the absolute path of `access.toml` in the
+[grants folder](settings.md#choosing-a-folder-and-file) to `Access::new`.
+Each window reads the same private file. A grant belongs to the module
+ID and the publisher's public key, or to the ID and the hash of the
+entire unsigned plugin file.
+
+```toml
+[[grants]]
+module = "dev.example.hello"
+owner = "key:0101010101010101010101010101010101010101010101010101010101010101"
+capabilities = ["network:api.example.org"]
+```
+
+The prefix is `key:` for a public key and `file:` for a SHA-256 hash.
+Both use 64 lowercase hexadecimal digits. A different publisher or a
+change to an unsigned file starts with no grants from the old identity.
+
+Only tables in `[[grants]]` with exactly these three keys count. Matching
+lists add up. Unknown names and project capabilities give no access.
+`grant` adds names to the first matching table and keeps unfamiliar
+names. It refuses a capability the module did not declare. Dropping a
+declaration blocks access immediately but leaves the stored grant in
+place. An update must withdraw dropped grants to prevent a later
+declaration from using them again.
+
+## When a change takes effect
+
+When a plugin needs a capability, the check refreshes the
+[shared store](settings.md#checking-for-changes) once for the
+whole chain. A missing file gives no grants. A read error, invalid TOML
+or a file over 1 MiB blocks the request. A check of Argone's modules
+alone reads no file.
+
+`withdraw` removes one capability from every entry for that identity.
+It also reaches tables with extra keys. It deletes a matching entry
+if its list becomes empty or if it has no readable list. `remove`
+clears every entry for an ID, including those of earlier owners.
+
+The next check in each window sees the change. A withdrawal does not
+yet stop work in progress. If a write fails, tell the user that the
+grant may still be in effect.

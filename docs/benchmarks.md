@@ -40,12 +40,14 @@ CI neither compares nor publishes the times.
 
 ## Settings and shared stores
 
-Run the [store](../crates/argone-policy/benches/store.rs) and
+Run the [store](../crates/argone-policy/benches/store.rs),
+[access](../crates/argone-policy/benches/access.rs) and
 [settings](../crates/argone-policy/benches/settings.rs) benchmarks in
 release mode. Measurements are pending a quiet machine.
 
 ```sh
 cargo bench --locked -p argone-policy --bench store --profile release
+cargo bench --locked -p argone-policy --bench access --profile release
 cargo bench --locked -p argone-policy --bench settings --profile release
 ```
 
@@ -60,6 +62,14 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `folder.settings` | Look up the path to your settings folder |
+| `folder.access` | Look up the path to your grants folder |
+| `access.check.argone` | Check a declared read in a chain of two Argone modules |
+| `access.check.refused` | Refuse a write the second module did not declare |
+| `access.check.plugin` | Check a plugin against an unchanged file with 200 identities |
+| `access.check.changed` | Refresh one of 20 windows and check a plugin after another window replaces the file |
+| `access.grant` | Grant a plugin two capabilities and save the file |
+| `access.withdraw` | Withdraw one of the two grants and save the file |
+| `access.remove` | Remove the remaining grant for a module ID and save the file |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |
