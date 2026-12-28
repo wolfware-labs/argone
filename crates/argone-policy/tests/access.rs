@@ -284,7 +284,12 @@ fn refuses_to_grant_what_was_not_requested() {
     access.add(&files, project.clone());
     access.grant(&files, &project).unwrap();
     access.add_built_in(files.id().clone());
-    access.grant(&files, &mixed).unwrap();
+    assert!(
+        matches!(access.grant(&files, &mixed), Err(AccessError::Undeclared(id, Capability::Terminal)) if id == files)
+    );
+    let editor = module("editor", Owner::Argone);
+    access.add_built_in(editor.id().clone());
+    access.grant(&editor, &mixed).unwrap();
     access.grant(&plugin(), &BTreeSet::new()).unwrap();
     assert!(!path.exists());
 }
@@ -506,6 +511,38 @@ fn the_editor_needs_no_declaration() {
         )
         .unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn a_built_in_cannot_override_the_declarations_of_an_argone_module() {
+    let files = module("files", Owner::Argone);
+    let mut access = Access::new(store_path("built-in-declarations"));
+    let read = BTreeSet::from([Capability::ReadFiles]);
+    access.add(&files, read.clone());
+    access.add_built_in(files.id().clone());
+
+    let chain = Chain::begin(&files);
+    access.check(&chain, &read).unwrap();
+    let write = BTreeSet::from([Capability::WriteFiles]);
+    let request = access.check(&chain, &write);
+    assert!(
+        matches!(request, Err(AccessError::Undeclared(id, Capability::WriteFiles)) if id == files)
+    );
+}
+
+#[test]
+fn a_built_in_cannot_replace_a_plugin() {
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let mut access = window(&store_path("built-in-owner"), &needed);
+    let built_in = module(plugin().id().as_str(), Owner::Argone);
+    access.add_built_in(built_in.id().clone());
+
+    let request = access.check(&Chain::begin(&built_in), &needed);
+    assert!(matches!(request, Err(AccessError::Unknown(id)) if id == built_in));
+    let request = access.check(&Chain::begin(&plugin()), &needed);
+    assert!(
+        matches!(request, Err(AccessError::Missing(id, Capability::Terminal)) if id == plugin())
+    );
 }
 
 #[test]

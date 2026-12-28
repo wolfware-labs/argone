@@ -8,9 +8,13 @@ it, and there is no permission prompt yet.
 ## Who needs a grant
 
 The core needs no module grant. Register a linked module such as the
-editor with `add_built_in`. For a module file, pass the checked identity
-and its [declared capabilities](manifest.md#capabilities) to `add`.
-Adding the same ID again replaces its owner and declaration.
+editor with `add_built_in`. If the ID is already registered, this call
+leaves its owner and capabilities unchanged. A module signed by Argone
+still needs to declare each capability, and a plugin still needs grants.
+
+For a module file, pass the checked identity and its
+[declared capabilities](manifest.md#capabilities) to `add`. This call
+replaces any previous owner and declarations for the same ID.
 
 | Module | What a check requires |
 |---|---|

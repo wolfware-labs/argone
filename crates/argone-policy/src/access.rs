@@ -72,8 +72,11 @@ impl Access {
     }
 
     /// Register a module linked into Argone, such as the editor.
+    /// If the ID is already registered, keep its owner and capabilities.
     pub fn add_built_in(&mut self, id: ModuleId) {
-        self.modules.insert(id, (Owner::Argone, Rights::BuiltIn));
+        self.modules
+            .entry(id)
+            .or_insert((Owner::Argone, Rights::BuiltIn));
     }
 
     /// Register the identity and capabilities from a checked module file,

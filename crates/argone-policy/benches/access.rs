@@ -24,6 +24,22 @@ fn main() -> io::Result<()> {
     let chain = Chain::begin(&git).pass_to(&files);
     let read = BTreeSet::from([Capability::ReadFiles]);
     let write = BTreeSet::from([Capability::WriteFiles]);
+    let editor = Identity::new("editor".parse().unwrap(), Owner::Argone).unwrap();
+    let register = || {
+        let mut window = Access::new(path.clone());
+        window.add(&files, read.clone());
+        window.add_built_in(black_box(editor.id().clone()));
+        window.add_built_in(black_box(files.id().clone()));
+        window
+    };
+    let registered = register();
+    registered.check(&Chain::begin(&editor), &write).unwrap();
+    let request = registered.check(&Chain::begin(&files), &write);
+    assert!(
+        matches!(request, Err(AccessError::Undeclared(id, Capability::WriteFiles)) if id == files)
+    );
+    bench::measure("access.add_built_in", 100_000, register)?;
+
     access.add(&git, read.union(&write).cloned().collect());
     access.add(&files, read.clone());
     let check = |needed| black_box(&access).check(black_box(&chain), black_box(needed));

@@ -63,6 +63,7 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `folder.settings` | Look up the path to your settings folder |
 | `folder.access` | Look up the path to your grants folder |
+| `access.add_built_in` | Register a module with declarations, then try built-ins with a new ID and the registered ID |
 | `access.check.argone` | Check a declared read in a chain of two Argone modules |
 | `access.check.refused` | Refuse a write the second module did not declare |
 | `access.check.unknown` | Refuse an unknown second caller before reading a malformed grants file |
