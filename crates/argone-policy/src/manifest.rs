@@ -75,21 +75,28 @@ impl Manifest {
         self.interface.major == INTERFACE.major && self.interface.minor == INTERFACE.minor
     }
 
-    /// Compare declared services with the full WIT names of exported contracts.
+    /// Compare services and commands with the full WIT names of exported interfaces.
     /// A subscription may have an export but does not require one.
     ///
     /// # Errors
     /// Reports invalid or repeated names in export order, then missing services
-    /// in manifest order, then the first undeclared export by short name.
+    /// in manifest order, then the first undeclared contract by short name.
+    /// Reports a missing or undeclared commands interface last.
     pub fn check_exports<'a>(
         &self,
         contracts: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), ExportError> {
         let mut exports = BTreeMap::new();
+        let mut commands = None;
         for name in contracts {
-            let short = ContractName::from_interface(name)
-                .map_err(|_| ExportError::Name(name.to_owned()))?;
-            if let Some(first) = exports.insert(short, name) {
+            let previous = if is_commands(name) {
+                commands.replace(name)
+            } else {
+                let short = ContractName::from_interface(name)
+                    .map_err(|_| ExportError::Name(name.to_owned()))?;
+                exports.insert(short, name)
+            };
+            if let Some(first) = previous {
                 return Err(ExportError::Repeated {
                     first: first.to_owned(),
                     second: name.to_owned(),
@@ -107,8 +114,18 @@ impl Manifest {
         if let Some((name, _)) = exports.pop_first() {
             return Err(ExportError::Undeclared(name));
         }
-        Ok(())
+        match (commands, self.commands.is_empty()) {
+            (None, false) => Err(ExportError::MissingCommands),
+            (Some(name), true) => Err(ExportError::UndeclaredCommands(name.to_owned())),
+            _ => Ok(()),
+        }
     }
+}
+
+fn is_commands(name: &str) -> bool {
+    name.strip_prefix("argone:core/commands@")
+        .and_then(|version| version.parse::<Version>().ok())
+        .is_some_and(|version| version.major == INTERFACE.major && version.minor == INTERFACE.minor)
 }
 
 /// Why a component's exported contracts do not match its manifest.
@@ -122,6 +139,10 @@ pub enum ExportError {
     Missing(ContractName),
     /// No service or subscription declares this export.
     Undeclared(ContractName),
+    /// The manifest declares commands but the component has no commands interface.
+    MissingCommands,
+    /// The component exports a commands interface without declaring any commands.
+    UndeclaredCommands(String),
 }
 
 impl fmt::Display for ExportError {
@@ -136,6 +157,14 @@ impl fmt::Display for ExportError {
             Self::Missing(name) => write!(f, "the module declares {name} but does not export it"),
             Self::Undeclared(name) => {
                 write!(f, "the module exports {name} but does not declare it")
+            }
+            Self::MissingCommands => write!(
+                f,
+                "the module declares commands but does not export argone:core/commands@{}.{}",
+                INTERFACE.major, INTERFACE.minor
+            ),
+            Self::UndeclaredCommands(name) => {
+                write!(f, "the module exports {name} but declares no commands")
             }
         }
     }

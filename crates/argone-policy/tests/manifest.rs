@@ -594,10 +594,80 @@ fn contract_lists_require_distinct_short_names() {
 fn services_accept_any_patch_of_the_declared_version() {
     let manifest = parse(FULL.as_bytes()).unwrap();
     for name in ["argone:text/changes@0.1.0", "argone:text/changes@0.1.3"] {
-        assert_eq!(manifest.check_exports([name]), Ok(()), "{name}");
+        assert_eq!(
+            manifest.check_exports([name, "argone:core/commands@0.1.0"]),
+            Ok(()),
+            "{name}"
+        );
     }
     let empty = parse(HEAD.as_bytes()).unwrap();
     assert_eq!(empty.check_exports([]), Ok(()));
+}
+
+#[test]
+fn declared_commands_need_one_compatible_export() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    let service = "argone:text/changes@0.1.0";
+    let first = "argone:core/commands@0.1.0";
+    let later = "argone:core/commands@0.1.3";
+    for name in [first, later] {
+        assert_eq!(manifest.check_exports([name, service]), Ok(()), "{name}");
+    }
+    assert_eq!(
+        manifest.check_exports([first, later]),
+        Err(ExportError::Repeated {
+            first: first.into(),
+            second: later.into(),
+        })
+    );
+    let error = manifest.check_exports([service]).unwrap_err();
+    assert_eq!(error, ExportError::MissingCommands);
+    assert_eq!(
+        error.to_string(),
+        "the module declares commands but does not export argone:core/commands@0.1"
+    );
+}
+
+#[test]
+fn a_commands_export_needs_a_declaration() {
+    let manifest = parse(HEAD.as_bytes()).unwrap();
+    let name = "argone:core/commands@0.1.0";
+    let error = manifest.check_exports([name]).unwrap_err();
+    assert_eq!(error, ExportError::UndeclaredCommands(name.into()));
+    assert_eq!(
+        error.to_string(),
+        "the module exports argone:core/commands@0.1.0 but declares no commands"
+    );
+}
+
+#[test]
+fn only_commands_at_a_compatible_version_can_use_the_core_package() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    for name in [
+        "argone:core/commands@0.2.0",
+        "argone:core/commands@1.1.0",
+        "argone:core/commands@0.1",
+        "argone:core/commands@0.1.0-rc.1",
+        "argone:core/commands",
+        "argone:core/callers@0.1.0",
+    ] {
+        assert_eq!(
+            manifest.check_exports([name]),
+            Err(ExportError::Name(name.into())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_service_comes_before_missing_commands() {
+    let manifest = parse(FULL.as_bytes()).unwrap();
+    assert_eq!(
+        manifest.check_exports(["argone:text/saved@0.1.2"]),
+        Err(ExportError::Missing(
+            "argone:text/changes@0.1".parse().unwrap()
+        ))
+    );
 }
 
 #[test]
