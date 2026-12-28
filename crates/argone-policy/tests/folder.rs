@@ -42,7 +42,7 @@ fn create_makes_a_private_folder_and_refuses_others() -> io::Result<()> {
 }
 
 #[test]
-fn selects_the_settings_folder() -> io::Result<()> {
+fn selects_the_settings_and_grants_folders() -> io::Result<()> {
     const EXPECTED: &str = "ARGONE_TEST_EXPECTED_SETTINGS_FOLDER";
     const ACCESS: &str = "ARGONE_TEST_EXPECTED_ACCESS_FOLDER";
     if let Some(expected) = env::var_os(EXPECTED) {
@@ -55,7 +55,11 @@ fn selects_the_settings_folder() -> io::Result<()> {
     }
 
     let mut child = Command::new(env::current_exe()?);
-    child.args(["--exact", "selects_the_settings_folder", "--nocapture"]);
+    child.args([
+        "--exact",
+        "selects_the_settings_and_grants_folders",
+        "--nocapture",
+    ]);
     let check = |command: &mut Command, expected: &str, access: &str| -> io::Result<()> {
         let output = command
             .env(EXPECTED, expected)

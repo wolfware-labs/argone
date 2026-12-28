@@ -77,7 +77,12 @@ fn withdraws_from_every_entry_of_the_identity() {
     let access = window(&path, &needed);
     let both = entry("['storage', 'terminal', 'terminal']");
     let one = entry("['terminal']");
-    let another = one.replace("key:", "file:");
+    let another = format!(
+        "{}{}{}",
+        one.replace("key:", "file:"),
+        entry("[]").replace("dev.example.hello", "dev.other"),
+        entry("[]").replace("key:", "file:")
+    );
     fs::write(&path, format!("{one}{both}{another}")).unwrap();
     let chain = Chain::begin(&plugin());
     access.check(&chain, &needed).unwrap();
@@ -526,6 +531,34 @@ fn every_module_in_the_chain_needs_access() {
         assert!(
             matches!(error, AccessError::Undeclared(id, Capability::Storage) if &id == refused)
         );
+    }
+}
+
+#[test]
+fn a_trusted_module_does_not_vouch_for_a_plugin() {
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let mut access = window(&store_path("mixed-chain"), &needed);
+    let editor = module("editor", Owner::Argone);
+    access.add_built_in(editor.id().clone());
+    let git = module("git", Owner::Argone);
+    access.add(&git, needed.clone());
+
+    for trusted in [&editor, &git] {
+        for chain in [
+            Chain::begin(trusted).pass_to(&plugin()),
+            Chain::begin(&plugin()).pass_to(trusted),
+        ] {
+            let result = access.check(&chain, &needed);
+            assert!(
+                matches!(&result, Err(AccessError::Missing(id, Capability::Terminal)) if *id == plugin()),
+                "{chain:?} before the grant returned {result:?}"
+            );
+            access.grant(&plugin(), &needed).unwrap();
+            access
+                .check(&chain, &needed)
+                .unwrap_or_else(|error| panic!("{chain:?} after the grant returned {error}"));
+            access.withdraw(&plugin(), &Capability::Terminal).unwrap();
+        }
     }
 }
 
