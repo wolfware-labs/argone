@@ -69,7 +69,7 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `access.check.changed` | Refresh one of 20 windows and check a plugin after another window replaces the file |
 | `access.grant` | Grant a plugin two capabilities and save the file |
 | `access.withdraw` | Withdraw one of the two grants and save the file |
-| `access.remove` | Remove the remaining grant for a module ID and save the file |
+| `access.remove_grants` | Remove the remaining grant for a module ID and save the file |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |

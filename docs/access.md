@@ -70,8 +70,9 @@ alone reads no file.
 
 `withdraw` removes one capability from every entry for that identity.
 It also reaches tables with extra keys. It deletes a matching entry
-if its list becomes empty or if it has no readable list. `remove`
+if its list becomes empty or if it has no readable list. `remove_grants`
 clears every entry for an ID, including those of earlier owners.
+The module stays registered in this workbench.
 
 The next check in each window sees the change. A withdrawal does not
 yet stop work in progress. If a write fails, tell the user that the

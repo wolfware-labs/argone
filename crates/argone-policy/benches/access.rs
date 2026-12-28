@@ -96,9 +96,9 @@ fn main() -> io::Result<()> {
     let storage = BTreeSet::from([Capability::Storage]);
     access.check(&last, &storage).unwrap();
     let mut modules = writers.iter();
-    bench::measure("access.remove", 20, || {
+    bench::measure("access.remove_grants", 20, || {
         access
-            .remove(black_box(modules.next().unwrap().id()))
+            .remove_grants(black_box(modules.next().unwrap().id()))
             .unwrap();
     })?;
     assert!(matches!(

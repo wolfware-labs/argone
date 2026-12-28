@@ -124,7 +124,7 @@ fn removing_a_module_clears_every_owner() {
     let other = module("dev.other", plugin().owner());
     access.add(&other, needed.clone());
     access.grant(&other, &needed).unwrap();
-    access.remove(plugin().id()).unwrap();
+    access.remove_grants(plugin().id()).unwrap();
     access.check(&Chain::begin(&other), &needed).unwrap();
     assert!(matches!(
         access.check(&Chain::begin(&old), &needed),
@@ -135,7 +135,7 @@ fn removing_a_module_clears_every_owner() {
         access.check(&Chain::begin(&plugin()), &needed),
         Err(AccessError::Missing(..))
     ));
-    access.remove(other.id()).unwrap();
+    access.remove_grants(other.id()).unwrap();
     assert!(fs::read_to_string(path).unwrap().is_empty());
 }
 
@@ -152,7 +152,7 @@ fn takes_access_from_entries_with_other_keys() {
         fs::read_to_string(&path).unwrap(),
         format!("{}{unknown}", future.replace(", 'terminal'", ""))
     );
-    access.remove(plugin().id()).unwrap();
+    access.remove_grants(plugin().id()).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), unknown);
 }
 
@@ -172,7 +172,7 @@ fn a_failed_withdrawal_is_reported() {
         Err(AccessError::Store(_))
     ));
     assert!(matches!(
-        access.remove(plugin().id()),
+        access.remove_grants(plugin().id()),
         Err(AccessError::Store(_))
     ));
     access

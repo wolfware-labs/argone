@@ -101,6 +101,7 @@ impl Access {
     pub fn check(&self, chain: &Chain, needed: &BTreeSet<Capability>) -> Result<(), AccessError> {
         let store =
             if !needed.is_empty() && chain.modules().iter().any(|m| m.owner() != Owner::Argone) {
+                // After a panic, refresh rereads the file before we use the store.
                 let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
                 store.refresh().map_err(AccessError::Store)?;
                 Some(store)
@@ -131,6 +132,8 @@ impl Access {
     /// # Errors
     /// Refuses unknown identities, undeclared capabilities and project
     /// grants for plugins. Reports errors reading or writing the store.
+    /// After a store error the grant may already be in effect. Withdraw it
+    /// or read the store again before reporting that Argone refused it.
     pub fn grant(
         &self,
         module: &Identity,
@@ -177,35 +180,41 @@ impl Access {
             return Ok(());
         };
         let name = capability.to_string();
-        self.revoke(|entry| {
-            if !matches_owner(entry, module.id(), &owner) {
-                return false;
+        self.revoke(|entries| {
+            for entry in entries.iter_mut() {
+                if matches_owner(entry, module.id(), &owner)
+                    && let Some(names) = entry.get_mut("capabilities").and_then(Item::as_array_mut)
+                {
+                    names.retain(|item| item.as_str() != Some(&name));
+                }
             }
-            let Some(names) = entry.get_mut("capabilities").and_then(Item::as_array_mut) else {
-                return true;
-            };
-            names.retain(|item| item.as_str() != Some(&name));
-            names.is_empty()
+            entries.retain(|entry| {
+                !matches_owner(entry, module.id(), &owner)
+                    || entry
+                        .get("capabilities")
+                        .and_then(Item::as_array)
+                        .is_some_and(|names| !names.is_empty())
+            });
         })
     }
 
-    /// Clear every owner's grants for this module ID. Run off the UI thread.
+    /// Clear every owner's grants for this module ID. The module stays
+    /// registered in this workbench. Run off the UI thread.
     ///
     /// # Errors
     /// Report a store error to the user. Grants may still be in effect.
-    pub fn remove(&self, id: &ModuleId) -> Result<(), AccessError> {
-        self.revoke(|entry| entry.get("module").and_then(Item::as_str) == Some(id.as_str()))
+    pub fn remove_grants(&self, id: &ModuleId) -> Result<(), AccessError> {
+        self.revoke(|entries| {
+            entries.retain(|entry| entry.get("module").and_then(Item::as_str) != Some(id.as_str()));
+        })
     }
 
-    fn revoke(&self, remove: impl Fn(&mut Table) -> bool) -> Result<(), AccessError> {
+    fn revoke(&self, change: impl FnOnce(&mut ArrayOfTables)) -> Result<(), AccessError> {
         Store::new(self.path.clone())
             .update(|doc| {
                 if let Some(entries) = doc.get_mut("grants").and_then(Item::as_array_of_tables_mut)
                 {
-                    *entries = std::mem::take(entries)
-                        .into_iter()
-                        .filter_map(|mut entry| (!remove(&mut entry)).then_some(entry))
-                        .collect();
+                    change(entries);
                 }
             })
             .map_err(AccessError::Store)?;
@@ -221,7 +230,7 @@ fn owner_text(owner: Owner) -> Option<String> {
     };
     let mut text = String::from(prefix);
     for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
+        write!(text, "{byte:02x}").expect("writing to a string cannot fail");
     }
     Some(text)
 }
@@ -260,7 +269,9 @@ fn grant_list<'a>(doc: &'a mut DocumentMut, id: &ModuleId, owner: &str) -> &'a m
     if !doc.get("grants").is_some_and(Item::is_array_of_tables) {
         doc["grants"] = Item::ArrayOfTables(ArrayOfTables::new());
     }
-    let entries = doc["grants"].as_array_of_tables_mut().unwrap();
+    let entries = doc["grants"]
+        .as_array_of_tables_mut()
+        .expect("grants is now an array of tables");
     let index = entries
         .iter()
         .position(|entry| matches_grant(entry, id, owner));
@@ -272,9 +283,12 @@ fn grant_list<'a>(doc: &'a mut DocumentMut, id: &ModuleId, owner: &str) -> &'a m
         entries.push(entry);
         index
     });
-    let names = &mut entries.get_mut(index).unwrap()["capabilities"];
+    let entry = entries
+        .get_mut(index)
+        .expect("the entry was found or added");
+    let names = &mut entry["capabilities"];
     if !names.is_array() {
         *names = value(Array::new());
     }
-    names.as_array_mut().unwrap()
+    names.as_array_mut().expect("capabilities is now an array")
 }
