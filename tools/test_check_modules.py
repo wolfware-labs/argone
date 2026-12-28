@@ -66,6 +66,7 @@ class BoundaryTests(unittest.TestCase):
                 'outside = { git = "https://example.com/outside" }\n'
             ),
             SAMPLE: '[dependencies]\nargone-plugin = { path = "../argone-plugin" }\n',
+            SDK: '[dependencies]\nargone-abi = { path = "../../crates/argone-abi" }\n',
             GUESTS: '[dependencies]\nargone-plugin = { path = "../../../sdk/argone-plugin" }\n',
             CORE: (
                 '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
@@ -82,7 +83,7 @@ class BoundaryTests(unittest.TestCase):
             (EDITOR, EXAMPLE), (EXAMPLE, EDITOR), (EXAMPLE, OTHER),
             (SDK, OTHER), (EDITOR, SDK), (EXAMPLE, ABI), (EDITOR, CORE),
             (EXAMPLE, LAUNCHER), (EDITOR, "helper"), (EXAMPLE, "../app-helper"),
-            (ABI, SDK), (SDK, ABI),
+            (ABI, SDK), (SDK, POLICY),
             (CORE, EDITOR), (CORE, EXAMPLE), (POLICY, CORE), (POLICY, ABI),
             (CORE, GUESTS), (GUESTS, CORE), (SAMPLE, POLICY),
         ]:

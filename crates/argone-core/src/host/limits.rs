@@ -66,7 +66,7 @@ impl Default for Limits {
                 requests: 256,
                 requests_per_peer: 64,
                 bytes: 128 << 20,
-                bytes_per_peer: 32 << 20,
+                bytes_per_peer: argone_abi::MESSAGE_BYTES,
             },
         }
     }
