@@ -1,4 +1,4 @@
-//! Measure settings folder lookup and shared store operations.
+//! Measure folder lookup and shared store operations.
 
 use std::fs;
 use std::hint::black_box;
@@ -126,5 +126,8 @@ fn main() -> io::Result<()> {
 
     bench::measure("folder.settings", 10_000, || {
         argone_policy::folder::settings().expect("locate the settings folder")
+    })?;
+    bench::measure("folder.access", 10_000, || {
+        argone_policy::folder::access().expect("locate the grants folder")
     })
 }
