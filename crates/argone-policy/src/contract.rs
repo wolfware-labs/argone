@@ -16,7 +16,8 @@ pub struct ContractName(String);
 /// Why a contract name was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractError {
-    /// The name or its version has no allowed spelling.
+    /// The name or version has no allowed spelling, or the name uses
+    /// the reserved package `argone:core`.
     Invalid,
     /// The manifest gave a full version. Use this short name instead.
     FullVersion(ContractName),
@@ -43,9 +44,9 @@ impl ContractName {
     /// Below 1.0, each minor release starts a new contract.
     ///
     /// # Errors
-    /// Returns [`ContractError::Invalid`] for an invalid name, a version
-    /// other than major.minor.patch, a release below 0.1.0 or a short
-    /// name longer than 128 bytes.
+    /// Returns [`ContractError::Invalid`] for an invalid name, the reserved
+    /// package `argone:core`, a version other than major.minor.patch, a
+    /// release below 0.1.0 or a short name longer than 128 bytes.
     pub fn from_interface(text: &str) -> Result<Self, ContractError> {
         let (name, version) = parts(text)?;
         Self::compatible(name, version)
