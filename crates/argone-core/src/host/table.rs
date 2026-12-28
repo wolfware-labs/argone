@@ -86,7 +86,7 @@ impl Table {
                 .manifest()
                 .subscriptions
                 .iter()
-                .any(|name| name == event)
+                .any(|name| name.as_str() == event)
         })
     }
 
@@ -238,7 +238,11 @@ impl Host {
                 Ok(file) => {
                     catalog.insert(
                         id.clone(),
-                        file.manifest().services.iter().cloned().collect(),
+                        file.manifest()
+                            .services
+                            .iter()
+                            .map(|service| service.name.to_string())
+                            .collect(),
                     );
                     entries.insert(
                         id,

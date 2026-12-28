@@ -1,8 +1,8 @@
 //! Check a workbench's module files, runs and reports.
 
 use super::support::{
-    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, open, ping_call, wait, within,
-    without_caller,
+    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, contract, open, ping_call, wait,
+    within, without_caller,
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -75,7 +75,10 @@ fn a_refused_file_is_returned_and_the_others_run() {
     );
     assert_eq!(wait(command(&host, &bad)), Err(RequestError::Unavailable));
     assert!(host.running().is_empty());
-    assert_eq!(host.providers("ping"), std::slice::from_ref(&good));
+    assert_eq!(
+        host.providers(&contract("ping")),
+        std::slice::from_ref(&good)
+    );
     assert_eq!(wait(command(&host, &good)), Ok(42));
     host.stop(&good);
     assert_eq!(reports.recv_timeout(WAIT), Ok(good));
@@ -96,7 +99,7 @@ fn a_refused_thread_leaves_the_module_free_to_start_again() {
             Err(mpsc::RecvTimeoutError::Timeout)
         );
         assert!(host.running().is_empty());
-        assert!(host.providers("ping").is_empty());
+        assert!(host.providers(&contract("ping")).is_empty());
     };
     for _ in 0..2 {
         crate::host::module::REFUSAL.set(Some("no\nthread"));
@@ -308,7 +311,7 @@ fn a_module_stopped_while_loading_loads_again() {
     assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
     assert_eq!(wait(first), Err(RequestError::Unavailable));
     assert_eq!(host.running(), second);
-    assert_eq!(host.providers("ping"), std::slice::from_ref(&id));
+    assert_eq!(host.providers(&contract("ping")), std::slice::from_ref(&id));
     assert_eq!(wait(command(&host, &id)), Ok(42));
     assert_eq!(host.running(), second);
 }
@@ -358,7 +361,7 @@ fn manifests_are_there_before_any_module_runs() {
     host.set_enabled(&BTreeSet::from([a.clone(), b.clone()]));
     let ids: Vec<_> = host.manifests().into_iter().map(|m| m.id).collect();
     assert_eq!(ids, [a, b]);
-    assert_eq!(host.providers("ping"), ids);
+    assert_eq!(host.providers(&contract("ping")), ids);
     assert!(host.running().is_empty());
 }
 
@@ -451,7 +454,7 @@ fn the_first_call_starts_the_provider_and_waits() {
     let mut files = Files::new();
     let id = files.add("provider", PING);
     let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap());
-    assert_eq!(host.providers("ping"), std::slice::from_ref(&id));
+    assert_eq!(host.providers(&contract("ping")), std::slice::from_ref(&id));
     assert!(host.running().is_empty());
     let mut answer = host.request(&id, Source::Core, 0, ping_call());
     loading.recv_timeout(WAIT).unwrap();
@@ -523,7 +526,7 @@ fn a_call_to_a_failed_module_fails_at_once() {
         reports.recv_timeout(WAIT),
         Ok((id.clone(), Ended::Failed("first load failed".into())))
     );
-    assert!(host.providers("ping").is_empty());
+    assert!(host.providers(&contract("ping")).is_empty());
     assert_eq!(
         host.request(&id, Source::Core, 0, ping_call())
             .now_or_never(),
@@ -830,7 +833,7 @@ fn a_refused_request_starts_nothing() {
             Err(RequestError::TooLarge)
         );
     }
-    assert_eq!(host.providers("ping"), [a, new]);
+    assert_eq!(host.providers(&contract("ping")), [a, new]);
     assert_eq!(host.running().len(), 1);
     release.send(()).unwrap();
     assert_eq!(wait(held), Ok(()));

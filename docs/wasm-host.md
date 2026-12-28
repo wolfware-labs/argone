@@ -224,9 +224,11 @@ If 100 modules copy that much at once, the copies can add 6,400 MiB.
 
 ## Events
 
-`Host::subscriptions` lists available subscribers for the exact event
-name in their manifests. Each subscription starts with that module
-alone, even before it runs. `Host::publish` adds the subscriber to the
+`Host::subscriptions` looks up available subscribers by the event's
+[short contract name](manifest.md#contract-names), such as
+`argone:text/saved@0.1`. The name must match the manifest exactly.
+Each subscription starts with that module alone, even before it runs.
+`Host::publish` adds the subscriber to the
 publisher's incoming chain for delivery. The host function passes the
 publisher ID and load from the store, just like a request.
 
