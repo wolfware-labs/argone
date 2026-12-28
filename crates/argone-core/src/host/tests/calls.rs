@@ -5,10 +5,10 @@ use super::loop_wait::LOOP_WAIT;
 use super::support::{
     ASYNC, PING, WAIT, module, peer, ping, ping_with, start_module, test_permits, wait,
 };
-use super::support::{CALLERS, simple_request};
+use super::support::{CALLERS, simple_request, swap_call};
 use crate::host::table::Origin;
 use crate::host::{Allowance, Ended, Limits, Module, Permits, RequestError, engine};
-use crate::host::{Answer, Call, Permit, State, link_callers, start};
+use crate::host::{Answer, Call, Permit, State, start};
 use argone_policy::chain::Chain;
 use argone_policy::module::{Identity, Owner};
 use futures_channel::oneshot;
@@ -784,7 +784,7 @@ fn caller_module(name: &str, limits: Limits) -> (Module, Identity, mpsc::Receive
         limits,
         origin,
         move |engine| Component::from_binary(engine, &bytes),
-        |linker| link_callers(&mut linker.instance("argone:test/core")?),
+        |_| Ok(()),
         || {},
         move |end| {
             let _ = send.send(end);
@@ -879,6 +879,40 @@ fn a_kept_handle_keeps_its_chain() {
     let number = retain(&b, Chain::begin(&a).pass_to(&receiver));
     assert_eq!(wait(ping(&b)), Ok(42));
     assert_eq!(wait(take(&b, number)).unwrap().modules(), [a, receiver]);
+}
+
+#[test]
+fn a_copy_outlives_the_handle_it_came_from() {
+    let (b, receiver, _) = caller_module("b", Limits::default());
+    let a = Identity::new("test.a".parse().unwrap(), Owner::Argone).unwrap();
+    let chain = Chain::begin(&a).pass_to(&receiver);
+    assert_eq!(
+        wait(b.request(permit(), chain.clone(), swap_call())),
+        Ok(chain)
+    );
+}
+
+#[test]
+fn a_module_can_import_a_later_patch() {
+    let text = CALLERS.replace("argone:core/callers@0.1.0", "argone:core/callers@0.1.3");
+    let (receiver, _) = module(&text, |_| Ok(()));
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+}
+
+#[test]
+fn copying_a_handle_with_a_full_table_stops_the_module() {
+    let limits = Limits {
+        callers: 1,
+        ..Limits::default()
+    };
+    let (module, id, reports) = caller_module("a", limits);
+    let answer = module.request(permit(), Chain::begin(&id), swap_call());
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+    let end = reports.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(&end, Ended::Failed(text) if text.contains("resource table has no free keys")),
+        "{end:?}"
+    );
 }
 
 #[test]

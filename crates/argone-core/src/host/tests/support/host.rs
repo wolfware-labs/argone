@@ -1,6 +1,7 @@
 //! Exercise a workbench using only the public host interface.
 
 use crate::host::{Answer, Call, CodeCache, Ended, Host, Limits, Source, State, TimedEngine};
+use argone_policy::chain::Chain;
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-use wasmtime::component::{Accessor, Instance, Linker};
+use wasmtime::component::{Accessor, Instance, Linker, Resource};
 
 /// Leave room for several failed waits before the mutation runner stops the suite.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -169,6 +170,19 @@ pub fn ping_call() -> Call<u32> {
     }))
 }
 
+pub fn swap_call() -> Call<Chain> {
+    Box::new(|cx, instance, caller| {
+        Box::pin(async move {
+            let swap = cx.with(|ctx| {
+                instance.get_typed_func::<(Resource<Chain>,), (Resource<Chain>,)>(ctx, "swap")
+            })?;
+            let (copy,) = swap.call_concurrent(cx, (caller,)).await?;
+            let chain = cx.with(|mut ctx| ctx.data_mut().take_caller(copy))?;
+            Ok((chain, 0))
+        })
+    })
+}
+
 pub const PING: &str = r#"(component
     (core module $m (func (export "ping") (result i32) i32.const 42))
     (core instance $i (instantiate $m))
@@ -266,15 +280,22 @@ pub const CALLERS: &str = r#"(component
     (type $core (instance
         (export "caller" (type (sub resource)))
         (type $owned (own 0))
+        (export "[method]caller.copy" (func (param "self" (borrow 0)) (result $owned)))
         (export "begin" (func (result $owned)))))
-    (import "argone:test/core" (instance $core (type $core)))
+    (import "argone:core/callers@0.1.0" (instance $core (type $core)))
     (alias export $core "caller" (type $caller))
+    (alias export $core "[method]caller.copy" (func $copy))
     (alias export $core "begin" (func $begin))
+    (core func $copy (canon lower (func $copy)))
     (core func $begin (canon lower (func $begin)))
     (core func $drop (canon resource.drop $caller))
     (core module $m
         (import "" "begin" (func $begin (result i32)))
+        (import "" "copy" (func $copy (param i32) (result i32)))
         (import "" "drop" (func $drop (param i32)))
+        (func (export "swap") (param i32) (result i32)
+            local.get 0 call $copy
+            local.get 0 call $drop)
         (func (export "start") (result i32) call $begin)
         (func (export "ping") (result i32) call $begin call $drop i32.const 42)
         (func (export "release") (param i32) local.get 0 call $drop)
@@ -285,7 +306,10 @@ pub const CALLERS: &str = r#"(component
                 (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))))
     (core instance $i (instantiate $m (with "" (instance
         (export "begin" (func $begin))
+        (export "copy" (func $copy))
         (export "drop" (func $drop))))))
+    (func (export "swap") (param "handle" (own $caller)) (result (own $caller))
+        (canon lift (core func $i "swap")))
     (func (export "start") (result (own $caller)) (canon lift (core func $i "start")))
     (func (export "ping") (result u32) (canon lift (core func $i "ping")))
     (func (export "keep") (param "handle" (own $caller)) (result u32)

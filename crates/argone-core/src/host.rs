@@ -22,7 +22,6 @@ mod timers;
 mod wasi;
 
 pub use activity::Activity;
-pub use caller::link_callers;
 pub use code_cache::CodeCache;
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};

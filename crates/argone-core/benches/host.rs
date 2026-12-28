@@ -22,7 +22,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
     ASYNC, BARE_PING, CALLERS, Files, LOOP, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports,
-    WAIT, command, contract, ping_call, ping_with_exports, provider, wait, without_caller,
+    WAIT, command, contract, ping_call, ping_with_exports, provider, swap_call, wait,
+    without_caller,
 };
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -482,14 +483,18 @@ fn callers(engine: &TimedEngine) -> io::Result<()> {
             callers,
             ..Limits::default()
         };
-        files.open(engine.clone(), limits, |linker| {
-            host::link_callers(&mut linker.instance("argone:test/core")?)
-        })
+        files.open(engine.clone(), limits, |_| Ok(()))
     };
     let (host, reports) = open(1);
     let begin = || block_on(command(black_box(&host), &id)).unwrap();
     assert_eq!(begin(), 42);
     bench::measure("host.caller.begin", 1000, begin)?;
+    stop((host, id.clone(), reports));
+
+    let (host, reports) = open(2);
+    let copy = || block_on(black_box(&host).request(&id, Source::User, 0, swap_call())).unwrap();
+    assert_eq!(copy().modules()[0].id(), &id);
+    bench::measure("host.caller.copy", 1000, copy)?;
     stop((host, id.clone(), reports));
 
     let (host, reports) = open(0);
