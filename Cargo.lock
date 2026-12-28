@@ -100,6 +100,7 @@ dependencies = [
 name = "argone-plugin"
 version = "0.1.0"
 dependencies = [
+ "argone-abi",
  "wit-bindgen",
 ]
 
