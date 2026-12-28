@@ -166,6 +166,18 @@ impl Wake for PanicOnWake {
     }
 }
 
+struct CheckPermit {
+    permits: Permits,
+    send: mpsc::Sender<bool>,
+}
+
+impl Wake for CheckPermit {
+    fn wake(self: Arc<Self>) {
+        let free = self.permits.take(peer(0), 0).is_ok();
+        self.send.send(free).unwrap();
+    }
+}
+
 fn pending_record() -> (Module, mpsc::Receiver<Ended>, mpsc::Receiver<()>) {
     let (send, started) = mpsc::channel();
     let (module, reports) = module(ASYNC, move |linker| {
@@ -325,20 +337,33 @@ fn stop_on_wake<T>(module: Module, answer: &mut crate::host::Answer<T>) -> Arc<S
     stop
 }
 
+fn check_permit_on_wake(
+    permits: Permits,
+    answer: &mut (impl Future + Unpin),
+) -> mpsc::Receiver<bool> {
+    let (send, checked) = mpsc::channel();
+    let waker = Waker::from(Arc::new(CheckPermit { permits, send }));
+    assert!(
+        answer
+            .poll_unpin(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    checked
+}
+
+fn one_request() -> Limits {
+    Limits {
+        requests: Allowance {
+            requests: 1,
+            requests_per_peer: 1,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    }
+}
+
 #[test]
 fn a_request_is_released_before_its_caller_is_told() {
-    struct CheckPermit {
-        permits: Permits,
-        send: mpsc::Sender<bool>,
-    }
-
-    impl Wake for CheckPermit {
-        fn wake(self: Arc<Self>) {
-            let free = self.permits.take(peer(0), 0).is_ok();
-            self.send.send(free).unwrap();
-        }
-    }
-
     #[derive(Clone, Copy)]
     enum Case {
         Refused,
@@ -354,14 +379,7 @@ fn a_request_is_released_before_its_caller_is_told() {
         Case::Stopped,
     ];
     let results = cases.map(|case| {
-        let limits = Limits {
-            requests: Allowance {
-                requests: 1,
-                requests_per_peer: 1,
-                ..Limits::default().requests
-            },
-            ..Limits::default()
-        };
+        let limits = one_request();
         let permits = test_permits(limits);
         let (module, resume, _) = held_module(
             move |engine| {
@@ -391,19 +409,14 @@ fn a_request_is_released_before_its_caller_is_told() {
                 })
             }),
         );
-        let (send, checked) = mpsc::channel();
-        let waker = Waker::from(Arc::new(CheckPermit { permits, send }));
-        let pending = answer
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending();
+        let checked = check_permit_on_wake(permits, &mut answer);
         resume.send(()).unwrap();
         if matches!(case, Case::Stopped) {
             started.recv_timeout(WAIT).unwrap();
             module.stop();
         }
         let free = checked.recv_timeout(WAIT);
-        (pending, free, answer.now_or_never())
+        (free, answer.now_or_never())
     });
     let expected = [
         RequestError::AnswerDropped,
@@ -413,8 +426,48 @@ fn a_request_is_released_before_its_caller_is_told() {
     ];
     assert_eq!(
         results,
-        expected.map(|error| (true, Ok(true), Some(Err(error)))),
+        expected.map(|error| (Ok(true), Some(Err(error)))),
         "{results:?}"
+    );
+}
+
+#[test]
+fn a_caller_refused_by_a_full_table_finds_its_permit_free() {
+    let limits = Limits {
+        callers: 0,
+        ..one_request()
+    };
+    let (resume, loading) = mpsc::channel();
+    let (module, _) = start_module(
+        &engine().unwrap(),
+        limits,
+        move |engine| {
+            loading.recv_timeout(WAIT).unwrap();
+            load_ping(engine)
+        },
+        |_| Ok(()),
+    );
+    let permits = test_permits(limits);
+    let mut answer = ping_with(&module, permits.take(peer(0), 0).unwrap());
+    let checked = check_permit_on_wake(permits, &mut answer);
+    resume.send(()).unwrap();
+    assert_eq!(
+        (checked.recv_timeout(WAIT), answer.now_or_never()),
+        (Ok(true), Some(Err(RequestError::Busy)))
+    );
+}
+
+#[test]
+fn a_caller_stopped_during_its_call_finds_its_permit_free() {
+    let (module, _, started) = pending_record();
+    let permits = test_permits(one_request());
+    let mut answer = ping_with(&module, permits.take(peer(0), 0).unwrap());
+    let checked = check_permit_on_wake(permits, &mut answer);
+    started.recv_timeout(WAIT).unwrap();
+    module.stop();
+    assert_eq!(
+        (checked.recv_timeout(WAIT), answer.now_or_never()),
+        (Ok(true), Some(Err(RequestError::Interrupted)))
     );
 }
 
