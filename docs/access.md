@@ -18,11 +18,15 @@ Adding the same ID again replaces its owner and declaration.
 | WASM module signed by Argone | Its registered identity and a declaration for each capability |
 | Plugin | Its registered identity, a declaration and a grant for each capability |
 
-The check follows the [caller chain](spikes/C1.20.md) in order. Even
-when the request needs no capabilities, every identity must be known.
-The first refusal identifies the module and, when applicable, the
-capability. For a module's own storage or settings, pass a chain that
-contains only that module.
+Argone checks each ID and owner in [caller chain](spikes/C1.20.md)
+order, even when the request needs no capabilities. It reports the
+first unknown identity before reading the grants file. If all identities
+are known, Argone reads the file when needed, then checks declarations
+and grants in chain order. It reports the first missing declaration or
+grant with the module and capability.
+
+For a module's own storage or settings, pass a chain that contains
+only that module.
 
 For example, a plugin can declare both `network:api.example.org` and
 `network:docs.example.org`. Granting the first leaves the second out.
@@ -62,11 +66,11 @@ declaration from using them again.
 
 ## When a change takes effect
 
-When a plugin needs a capability, the check refreshes the
-[shared store](settings.md#checking-for-changes) once for the
-whole chain. A missing file gives no grants. A read error, invalid TOML
-or a file over 1 MiB blocks the request. A check of Argone's modules
-alone reads no file.
+After checking all identities, Argone refreshes the
+[shared store](settings.md#checking-for-changes) once for the whole
+chain if a plugin needs a capability. A missing file gives no grants.
+A read error, invalid TOML or a file over 1 MiB blocks the request.
+A check of Argone's modules alone reads no file.
 
 `withdraw` removes one capability from every entry for that identity.
 It also reaches tables with extra keys. It deletes a matching entry

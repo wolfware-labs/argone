@@ -587,6 +587,24 @@ fn a_plugin_has_nothing_until_you_grant_it() {
 }
 
 #[test]
+fn an_unknown_module_takes_priority_over_a_broken_store() {
+    let path = store_path("unknown-before-store");
+    fs::write(&path, "[").unwrap();
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let access = window(&path, &needed);
+    let other = module("dev.other", plugin().owner());
+    let changed = module("dev.example.hello", Owner::Content([1; 32]));
+    for unknown in [other, changed] {
+        let chain = Chain::begin(&plugin()).pass_to(&unknown);
+        let error = access.check(&chain, &needed).unwrap_err();
+        assert!(
+            matches!(&error, AccessError::Unknown(id) if *id == unknown),
+            "{chain:?} returned {error:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unreadable_store_refuses_plugins_only() {
     let path = store_path("broken");
     fs::write(&path, "[").unwrap();

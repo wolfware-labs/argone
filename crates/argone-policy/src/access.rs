@@ -92,27 +92,33 @@ impl Access {
         }
     }
 
-    /// Check every module in order, using one reading of the grants file
-    /// when a plugin needs access. Run off the UI thread.
+    /// Check every identity in chain order before reading the grants file.
+    /// Read it once if a plugin needs a capability. Run off the UI thread.
     ///
     /// # Errors
-    /// Returns a store error if the grants cannot be read, or the first
-    /// unknown identity, undeclared capability or missing grant.
+    /// Returns the first unknown identity. If all are known, a store error
+    /// takes precedence over the first undeclared capability or missing grant.
     pub fn check(&self, chain: &Chain, needed: &BTreeSet<Capability>) -> Result<(), AccessError> {
-        let store =
-            if !needed.is_empty() && chain.modules().iter().any(|m| m.owner() != Owner::Argone) {
-                // After a panic, refresh rereads the file before we use the store.
-                let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-                store.refresh().map_err(AccessError::Store)?;
-                Some(store)
-            } else {
-                None
-            };
-
+        let mut declarations = Vec::with_capacity(chain.modules().len());
+        let mut has_plugin = false;
         for module in chain.modules() {
             let Rights::Declared(declared) = self.rights(module)? else {
                 continue;
             };
+            has_plugin |= module.owner() != Owner::Argone;
+            declarations.push((module, declared));
+        }
+
+        let store = if has_plugin && !needed.is_empty() {
+            // After a panic, refresh rereads the file before we use the store.
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            store.refresh().map_err(AccessError::Store)?;
+            Some(store)
+        } else {
+            None
+        };
+
+        for (module, declared) in declarations {
             let grants = granted(store.as_deref(), module);
             for capability in needed {
                 if !declared.contains(capability) {

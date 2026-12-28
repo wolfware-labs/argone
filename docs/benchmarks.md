@@ -65,6 +65,7 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `folder.access` | Look up the path to your grants folder |
 | `access.check.argone` | Check a declared read in a chain of two Argone modules |
 | `access.check.refused` | Refuse a write the second module did not declare |
+| `access.check.unknown` | Refuse an unknown second caller before reading a malformed grants file |
 | `access.check.plugin` | Check a plugin against an unchanged file with 200 identities |
 | `access.check.changed` | Refresh one of 20 windows and check a plugin after another window replaces the file |
 | `access.grant` | Grant a plugin two capabilities and save the file |

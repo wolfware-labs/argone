@@ -45,13 +45,20 @@ fn main() -> io::Result<()> {
         "[[grants]]\nmodule = 'dev.example.p{i}'\nowner = 'file:{}'\ncapabilities = ['terminal']\n",
         "01".repeat(32)
     )).collect();
-    fs::write(&path, text)?;
     let open = || {
         let mut window = Access::new(path.clone());
         window.add(&plugin, needed.clone());
         window
     };
     let window = open();
+    let other = Identity::new("dev.other".parse().unwrap(), owner).unwrap();
+    let unknown = chain.pass_to(&other);
+    fs::write(&path, "[")?;
+    let check_unknown = || black_box(&window).check(black_box(&unknown), black_box(&needed));
+    assert!(matches!(check_unknown(), Err(AccessError::Unknown(id)) if id == other));
+    bench::measure("access.check.unknown", 100_000, check_unknown)?;
+
+    fs::write(&path, text)?;
     let check = |window: &Access| black_box(window).check(black_box(&chain), black_box(&needed));
     check(&window).unwrap();
     bench::measure("access.check.plugin", 1_000, || check(&window).unwrap())?;
@@ -60,7 +67,6 @@ fn main() -> io::Result<()> {
     for window in &windows {
         check(window).unwrap();
     }
-    let other = Identity::new("dev.other".parse().unwrap(), owner).unwrap();
     access.add(&other, needed.clone());
     access.grant(&other, &needed).unwrap();
     let mut readers = windows.iter();
