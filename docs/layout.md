@@ -6,13 +6,14 @@ revision used by the core.
 
 ```sh
 cargo build --locked --workspace
-cargo build --locked -p argone-minimal --target wasm32-wasip3
+cargo build --locked -p argone-minimal -p argone-sample --target wasm32-wasip3
 ```
 
-The first command builds all nine crates for the host, including the desktop
+The first command builds all ten crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
-The second command builds the minimal module as a WASI 0.3 component.
-Look for `wasm32-wasip3/debug/argone_minimal.wasm` under Cargo's target directory.
+The second command builds the minimal module and the [sample plugin](sdk.md)
+as WASI 0.3 components. Look for `argone_minimal.wasm` and `argone_sample.wasm`
+in `wasm32-wasip3/debug/` under Cargo's target directory.
 
 The [WASM host tests](../crates/argone-core/src/host/tests/wasi.rs) build
 the Rust guests for `wasm32-wasip3` in release mode. Run them with
@@ -29,6 +30,7 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
+| `sdk/sample` | `argone-sample` | [Plugin with one command](sdk.md) |
 | `tools/bench` | No package | Benchmarks, tests and the `results` example include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
@@ -76,11 +78,12 @@ The table lists the other paths each crate can use.
 | Modules under `native/` | `crates/argone-abi` |
 | Modules under `features/` | `sdk/argone-plugin` |
 | `crates/argone-core` | `crates/argone-abi`, `crates/argone-policy` |
-| `crates/argone-core/guests` | None |
+| `crates/argone-core/guests` | `sdk/argone-plugin` |
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
 | `crates/argone-abi` | None |
 | `sdk/argone-plugin` | None |
+| `sdk/sample` | `sdk/argone-plugin` |
 
 The launcher, `crates/argone`, is the only crate without a row. It links
 the core and will also link the editor in #42. The check fails if any
