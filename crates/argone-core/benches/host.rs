@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
-    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, contract, ping_call, wait,
-    without_caller,
+    ASYNC, BARE_PING, CALLERS, Files, LOOP, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports,
+    WAIT, command, contract, ping_call, ping_with_exports, provider, wait, without_caller,
 };
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -79,6 +79,7 @@ fn main() -> io::Result<()> {
     system_interfaces(&engine)?;
     output(&engine)?;
     open(&engine)?;
+    contracts(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
     full_subscriber(&engine)?;
@@ -192,9 +193,10 @@ fn full_cache(folder: PathBuf) -> io::Result<PathBuf> {
 
 fn open(engine: &TimedEngine) -> io::Result<()> {
     let ping = contract("ping");
+    let component = provider(&[PING_NAME]);
     let mut files = Files::new();
     for i in 0..8 {
-        files.add(&format!("module{i}"), PING);
+        files.add_provider(&format!("module{i}"), &component);
     }
     let open = || files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (host, _) = open();
@@ -212,6 +214,41 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.request.first", 1, || {
         first(black_box(prepared.take().unwrap()))
     })
+}
+
+fn contracts(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add_provider("typed", &ping_with_exports(PING_WITH_TYPES));
+    let launch = || start_small(&files, engine, &id);
+    let (running, answer) = launch();
+    assert_eq!(answer, 42);
+    stop(running);
+    bench::measure("host.start.contract", 20, launch)?;
+
+    let mut files = Files::new();
+    let ids = [
+        files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
+        files.add("bare", &ping_with_exports(BARE_PING)),
+        files.add("nested", &ping_with_exports(NESTED_PING)),
+    ];
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let load = || {
+        ids.each_ref().map(|id| {
+            let result = block_on(command(black_box(&host), id));
+            let report = reports.recv_timeout(WAIT).unwrap();
+            (result, report)
+        })
+    };
+    let messages = [
+        "the module exports both argone:test/ping@0.1.0 and argone:test/ping@0.1.3",
+        "the module exports argone:test/ping@0.1.0, which is not an interface",
+        "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
+    ];
+    for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
+        assert_eq!(result, Err(RequestError::Unavailable));
+        assert_eq!(report, (id.clone(), Ended::Failed(message.into())));
+    }
+    bench::measure("host.load.contract", 20, load)
 }
 
 fn load_failure(engine: &TimedEngine) -> io::Result<()> {

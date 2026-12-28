@@ -5,6 +5,7 @@ mod activity;
 mod answers_first;
 mod budget;
 mod calls;
+mod contract;
 mod events;
 mod limits;
 #[path = "support/loop_wait.rs"]
