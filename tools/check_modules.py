@@ -17,12 +17,15 @@ ALLOWED = {
     "native": {"crates/argone-abi"},
     "features": {"sdk/argone-plugin"},
     "crates/argone-core": {"crates/argone-abi", "crates/argone-policy"},
+    "crates/argone-core/guests": set(),
     "crates/argone-policy": {"crates/argone-os"},
     "crates/argone-os": set(),
     "crates/argone-abi": set(),
     "sdk/argone-plugin": set(),
 }
 MODULE_ROOTS = ("native", "features")
+# The launcher links the core and will also link the editor (#42).
+LAUNCHER = "crates/argone"
 
 
 def check_members(root, metadata, rules):
@@ -48,7 +51,9 @@ def check_members(root, metadata, rules):
         prefix = name.partition("/")[0]
         row = prefix if prefix in MODULE_ROOTS else name
         if row not in rules:
-            continue
+            if name == LAUNCHER:
+                continue
+            raise ValueError(f"no rule for {name}")
         if manifest.resolve(strict=True) != manifest or name in checked:
             raise ValueError(f"linked or duplicate member {name}")
         checked[name] = (row, package)

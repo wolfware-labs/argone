@@ -69,7 +69,7 @@ struct Workbench {
     code: Option<Arc<CodeCache>>,
     link: Arc<Link>,
     report: Arc<Report>,
-    core: Permits<ModuleId>,
+    core: Permits,
     table: Mutex<Table>,
 }
 
@@ -108,8 +108,8 @@ impl Table {
 
 struct Entry {
     file: Arc<ModuleFile>,
-    account: Permits<ModuleId>,
-    inbox: Permits<ModuleId>,
+    account: Permits,
+    inbox: Permits,
     missed: Arc<AtomicBool>,
     log: Arc<Log>,
     run: Option<Run>,

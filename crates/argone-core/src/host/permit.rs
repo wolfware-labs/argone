@@ -1,6 +1,7 @@
 //! Reserve each caller's request and byte allowances until the host releases them.
 
 use super::Allowance;
+use argone_policy::module::ModuleId;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -64,14 +65,14 @@ impl Budget {
 }
 
 /// One caller's allowance across all its receivers.
-pub(crate) struct Permits<K>(Arc<Mutex<Account<K>>>);
+pub(crate) struct Permits(Arc<Mutex<Account>>);
 
-struct Account<K> {
+struct Account {
     limits: Allowance,
     part: usize,
     shared: Arc<AtomicUsize>,
     total: Usage,
-    peers: BTreeMap<K, Usage>,
+    peers: BTreeMap<ModuleId, Usage>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -80,7 +81,7 @@ struct Usage {
     bytes: usize,
 }
 
-impl<K: Ord + Clone + Send + 'static> Permits<K> {
+impl Permits {
     pub fn new(mut limits: Allowance, budget: &Budget) -> Self {
         limits.bytes = limits.bytes.min(budget.part + budget.shared_size);
         Self(Arc::new(Mutex::new(Account {
@@ -103,7 +104,7 @@ impl<K: Ord + Clone + Send + 'static> Permits<K> {
     }
 
     /// Include every string and list in the size of the request.
-    pub fn take(&self, peer: K, bytes: usize) -> Result<Permit, RequestError> {
+    pub fn take(&self, peer: ModuleId, bytes: usize) -> Result<Permit, RequestError> {
         let mut account = self.0.lock().unwrap();
         let limits = account.limits;
         if bytes > limits.bytes_per_peer || bytes > limits.bytes {
@@ -120,15 +121,15 @@ impl<K: Ord + Clone + Send + 'static> Permits<K> {
         usage.requests += 1;
         usage.bytes += bytes;
         account.total.requests += 1;
-        Ok(Permit(Box::new(Reservation {
+        Ok(Permit {
             account: self.0.clone(),
             peer,
             bytes,
-        })))
+        })
     }
 }
 
-impl<K> Account<K> {
+impl Account {
     fn above_part(&self, bytes: usize) -> usize {
         bytes.saturating_sub(self.part)
     }
@@ -164,28 +165,16 @@ impl<K> Account<K> {
 }
 
 /// Held until the receiver's work ends and the answer is read or dropped.
-pub(crate) struct Permit(Box<dyn Charge>);
+pub(crate) struct Permit {
+    account: Arc<Mutex<Account>>,
+    peer: ModuleId,
+    bytes: usize,
+}
 
 impl Permit {
     /// Charge the answer to this request. Return [`RequestError::AnswerDropped`]
     /// if the answer would exceed the caller's remaining allowance.
     pub fn grow(&mut self, bytes: usize) -> Result<(), RequestError> {
-        self.0.grow(bytes)
-    }
-}
-
-trait Charge: Send {
-    fn grow(&mut self, bytes: usize) -> Result<(), RequestError>;
-}
-
-struct Reservation<K: Ord> {
-    account: Arc<Mutex<Account<K>>>,
-    peer: K,
-    bytes: usize,
-}
-
-impl<K: Ord + Send> Charge for Reservation<K> {
-    fn grow(&mut self, bytes: usize) -> Result<(), RequestError> {
         let mut account = self.account.lock().unwrap();
         let usage = account.peers[&self.peer];
         if !account.charge(usage, bytes) {
@@ -197,13 +186,9 @@ impl<K: Ord + Send> Charge for Reservation<K> {
     }
 }
 
-impl<K: Ord> Drop for Reservation<K> {
+impl Drop for Permit {
     fn drop(&mut self) {
-        // A key comparison can panic in grow or here. Return shared bytes first.
-        let mut account = self
-            .account
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut account = self.account.lock().unwrap();
         account.release(self.bytes);
         let usage = account.peers.get_mut(&self.peer).unwrap();
         usage.requests -= 1;

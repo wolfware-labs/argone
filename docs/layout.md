@@ -76,13 +76,15 @@ The table lists the other paths each crate can use.
 | Modules under `native/` | `crates/argone-abi` |
 | Modules under `features/` | `sdk/argone-plugin` |
 | `crates/argone-core` | `crates/argone-abi`, `crates/argone-policy` |
+| `crates/argone-core/guests` | None |
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
 | `crates/argone-abi` | None |
 | `sdk/argone-plugin` | None |
 
-The launcher, `crates/argone`, has no row because it links the core and
-will also link the editor in #42.
+The launcher, `crates/argone`, is the only crate without a row. It links
+the core and will also link the editor in #42. The check fails if any
+other workspace crate has no row.
 
 Register each module as a workspace member. Put shared helpers outside
 `native/` and `features/`. Add each helper to its callers' allowed lists
