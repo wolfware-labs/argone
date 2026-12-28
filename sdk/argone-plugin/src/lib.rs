@@ -1,6 +1,7 @@
 //! Rust SDK for Argone's WebAssembly modules and plugins.
 
 mod size;
+mod state;
 
 #[doc(hidden)]
 pub mod bindings {
@@ -29,6 +30,7 @@ pub use bindings::argone::core::callers::{Caller, begin};
 pub use bindings::argone::core::contracts::{ByteStream, Refusal};
 pub use bindings::exports::argone::core::commands::Guest as Commands;
 pub use size::{Size, check_size};
+pub use state::State;
 
 /// Export a type's [`Commands`].
 #[macro_export]
