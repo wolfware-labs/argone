@@ -531,6 +531,21 @@ fn a_built_in_cannot_override_the_declarations_of_an_argone_module() {
 }
 
 #[test]
+fn a_module_file_replaces_built_in_rights_with_its_declarations() {
+    let files = module("files", Owner::Argone);
+    let mut access = Access::new(store_path("replace-built-in"));
+    access.add_built_in(files.id().clone());
+    let read = BTreeSet::from([Capability::ReadFiles]);
+    access.add(&files, read.clone());
+
+    let chain = Chain::begin(&files);
+    access.check(&chain, &read).unwrap();
+    let write = BTreeSet::from([Capability::WriteFiles]);
+    let error = access.check(&chain, &write).unwrap_err();
+    assert!(matches!(error, AccessError::Undeclared(id, Capability::WriteFiles) if id == files));
+}
+
+#[test]
 fn a_built_in_cannot_replace_a_plugin() {
     let needed = BTreeSet::from([Capability::Terminal]);
     let mut access = window(&store_path("built-in-owner"), &needed);
