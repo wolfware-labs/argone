@@ -1,0 +1,31 @@
+/// What the core gives every module and what a module can give the core.
+package argone:core@0.1.0;
+
+/// Handles that say who a piece of work is for.
+interface callers {
+    /// The modules behind one request, in the order they joined it.
+    /// Only the core can read the chain.
+    resource caller {
+        /// Get another handle for the same request. You can keep the copy
+        /// after you return an answer or drop the original.
+        copy: func() -> caller;
+    }
+
+    /// Get a handle for work this module starts itself.
+    begin: func() -> caller;
+}
+
+/// Export this to run the commands your manifest declares.
+interface commands {
+    use callers.{caller};
+
+    /// Run one command. The core passes only IDs from your manifest.
+    /// On failure, return one line of plain text for the user.
+    run: async func(caller: caller, command: string) -> result<_, string>;
+}
+
+/// A module that provides commands.
+world commands-module {
+    import callers;
+    export commands;
+}

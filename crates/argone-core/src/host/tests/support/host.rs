@@ -87,10 +87,15 @@ impl Files {
     }
 
     fn write(&mut self, name: &str, bytes: &[u8], declarations: &str) -> ModuleId {
-        let id: ModuleId = format!("test.{name}").parse().unwrap();
+        let text = format!(
+            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\n{declarations}"
+        );
+        self.add_packed(bytes, &text)
+    }
+
+    pub fn add_packed(&mut self, bytes: &[u8], text: &str) -> ModuleId {
+        let id = manifest::parse(text.as_bytes()).unwrap().id;
         let path = self.directory.join(format!("{id}.wasm"));
-        let text =
-            format!("id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\n{declarations}");
         fs::write(&path, manifest::embed(bytes, text.as_bytes()).unwrap()).unwrap();
         self.paths.insert(id.clone(), path);
         id
@@ -191,6 +196,19 @@ pub const PING: &str = r#"(component
 pub fn ping_with_exports(exports: &str) -> String {
     let ping = PING.strip_suffix(')').unwrap();
     format!("{ping}\n{exports})")
+}
+
+pub fn command_interface(exports: &str) -> String {
+    ping_with_exports(&format!(
+        r#"(core module $commands
+            (func (export "run") (result i32) i32.const 0)
+            (func (export "callback") (param i32 i32 i32) (result i32) i32.const 0))
+        (core instance $commands (instantiate $commands))
+        (func $run async (canon lift (core func $commands "run")
+            async (callback (core func $commands "callback"))))
+        (instance $interface {exports})
+        (export "argone:core/commands@0.1.0" (instance $interface))"#
+    ))
 }
 
 pub fn provider(contracts: &[&str]) -> String {

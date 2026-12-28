@@ -285,6 +285,18 @@ impl Host {
             .collect()
     }
 
+    pub(super) fn declares_command(&self, module: &ModuleId, command: &str) -> bool {
+        let table = self.0.table.lock().unwrap();
+        table.entries.get(module).is_some_and(|entry| {
+            entry
+                .file
+                .manifest()
+                .commands
+                .iter()
+                .any(|item| item.id == command)
+        })
+    }
+
     /// Available providers in ID order. This makes no permission check.
     pub fn providers(&self, service: &str) -> Vec<ModuleId> {
         self.0

@@ -14,6 +14,7 @@ EXAMPLE = "features/example"
 OTHER = "features/other"
 ABI = "crates/argone-abi"
 SDK = "sdk/argone-plugin"
+SAMPLE = "sdk/sample"
 CORE = "crates/argone-core"
 GUESTS = "crates/argone-core/guests"
 POLICY = "crates/argone-policy"
@@ -25,7 +26,7 @@ class BoundaryTests(unittest.TestCase):
     def run_fixture(self, additions=None, *, omit=(), exclude=(), workspace="", prepare=None):
         additions = additions or {}
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))) / "app"
-        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, CORE, GUESTS, POLICY, OS, LAUNCHER, *additions} - set(omit)
+        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, SAMPLE, CORE, GUESTS, POLICY, OS, LAUNCHER, *additions} - set(omit)
         members = sorted(p for p in packages if p not in exclude and not p.startswith("../"))
         for directory in packages:
             package = root / directory
@@ -33,7 +34,7 @@ class BoundaryTests(unittest.TestCase):
             source = "main.rs" if directory == LAUNCHER else "lib.rs"
             (package / "src" / source).write_text("")
             manifest = f'[package]\nname = "{package.name}"\nversion = "0.1.0"\nedition = "2024"\n'
-            if directory in (EDITOR, EXAMPLE, OTHER):
+            if directory in (EDITOR, EXAMPLE, OTHER, SAMPLE):
                 manifest += '[lib]\ncrate-type = ["cdylib"]\n'
             if directory.startswith("../"):
                 manifest += '[workspace]\nresolver = "3"\n'
@@ -64,6 +65,8 @@ class BoundaryTests(unittest.TestCase):
                 '[dependencies]\nargone-plugin = { path = "../../sdk/argone-plugin" }\nserde = "1"\n'
                 'outside = { git = "https://example.com/outside" }\n'
             ),
+            SAMPLE: '[dependencies]\nargone-plugin = { path = "../argone-plugin" }\n',
+            GUESTS: '[dependencies]\nargone-plugin = { path = "../../../sdk/argone-plugin" }\n',
             CORE: (
                 '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
                 'argone-policy = { path = "../argone-policy" }\n'
@@ -81,7 +84,7 @@ class BoundaryTests(unittest.TestCase):
             (EXAMPLE, LAUNCHER), (EDITOR, "helper"), (EXAMPLE, "../app-helper"),
             (ABI, SDK), (SDK, ABI),
             (CORE, EDITOR), (CORE, EXAMPLE), (POLICY, CORE), (POLICY, ABI),
-            (CORE, GUESTS), (GUESTS, CORE),
+            (CORE, GUESTS), (GUESTS, CORE), (SAMPLE, POLICY),
         ]:
             with self.subTest(source=source, target=target):
                 relative = Path(os.path.relpath(target, source)).as_posix()
@@ -186,7 +189,7 @@ class BoundaryTests(unittest.TestCase):
                 result = self.run_fixture({member: ""})
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(f"no rule for {member}", result.stderr)
-        for missing in (EDITOR, ABI, SDK, CORE, GUESTS, POLICY):
+        for missing in (EDITOR, ABI, SDK, SAMPLE, CORE, GUESTS, POLICY):
             with self.subTest(missing=missing):
                 result = self.run_fixture(omit=[missing])
                 self.assertEqual(result.returncode, 2, result.stderr)

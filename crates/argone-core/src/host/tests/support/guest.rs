@@ -14,6 +14,21 @@ use std::time::{Duration, Instant};
 const BUILD_LIMIT: Duration = Duration::from_secs(120);
 const TARGET: &str = "wasm32-wasip3";
 
+pub const COMMANDS: &str = r#"
+id = "test.commands"
+name = "Commands"
+version = "1.0.0"
+interface = "0.1.0"
+commands = [
+    { id = "count", label = "Count", requires = [], reveals = [] },
+    { id = "fail", label = "Fail", requires = [], reveals = [] },
+    { id = "panic", label = "Panic", requires = [], reveals = [] },
+    { id = "keep", label = "Keep", requires = [], reveals = [] },
+    { id = "use-kept", label = "Use kept", requires = [], reveals = [] },
+    { id = "copy", label = "Copy", requires = [], reveals = [] },
+]
+"#;
+
 fn guest(name: &str) -> Vec<u8> {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let folder = BUILT.get_or_init(|| {
@@ -21,6 +36,7 @@ fn guest(name: &str) -> Vec<u8> {
         let mut cargo = Command::new(env!("CARGO"))
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["build", "--release", "--locked", "-p", "argone-guests"])
+            .args(["-p", "argone-sample"])
             .args(["--target", TARGET, "--target-dir"])
             .arg(&target)
             .env_remove("RUSTFLAGS")
@@ -61,14 +77,21 @@ pub fn has_saved_code(folder: &Path) -> bool {
 impl Files {
     pub fn add_guest(&mut self, name: &str) -> ModuleId {
         let id = self.add_bytes(name, &guest(name), &[]);
-        let folder = std::env::current_exe()
-            .unwrap()
-            .with_file_name("guest-code");
-        self.warm_guest(&id, folder.join(name));
+        self.warm_guest(&id, name);
         id
     }
 
-    fn warm_guest(&mut self, id: &ModuleId, folder: PathBuf) {
+    pub fn add_plugin(&mut self, name: &str, manifest: &str) -> ModuleId {
+        let id = self.add_packed(&guest(name), manifest);
+        self.warm_guest(&id, name);
+        id
+    }
+
+    fn warm_guest(&mut self, id: &ModuleId, name: impl AsRef<Path>) {
+        let folder = std::env::current_exe()
+            .unwrap()
+            .with_file_name("guest-code")
+            .join(name);
         self.code = Some(folder);
         self.compile_guest(id);
         let saved = has_saved_code(self.code.as_ref().unwrap());

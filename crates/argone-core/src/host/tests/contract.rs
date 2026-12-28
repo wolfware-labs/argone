@@ -4,6 +4,7 @@ use super::support::{
     BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command,
     has_saved_code, open, ping_with_exports, provider, wait,
 };
+use super::support::{COMMANDS, command_interface};
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
 
@@ -21,6 +22,41 @@ fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
         panic!("expected a load failure, got {end:?}");
     };
     message
+}
+
+#[test]
+fn run_must_be_async() {
+    let mut files = Files::new();
+    let text = command_interface(r#"(export "run" (func $ping))"#);
+    let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+    let (host, reports) = open(&files);
+    assert_eq!(
+        refused(&host, &reports, &id),
+        "the module exports argone:core/commands@0.1.0, where run is not async"
+    );
+}
+
+#[test]
+fn commands_need_run() {
+    for exports in [r#"(export "other" (func $ping))"#, ""] {
+        let mut files = Files::new();
+        let text = command_interface(exports);
+        let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+        let (host, reports) = open(&files);
+        assert_eq!(
+            refused(&host, &reports, &id),
+            "the module exports argone:core/commands@0.1.0 without the function run"
+        );
+    }
+}
+
+#[test]
+fn an_async_run_allows_the_module_to_start() {
+    let mut files = Files::new();
+    let text = command_interface(r#"(export "run" (func $run))"#);
+    let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+    let (host, reports) = open(&files);
+    starts(&host, &reports, &id);
 }
 
 #[test]

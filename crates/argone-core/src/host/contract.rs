@@ -27,6 +27,15 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 ),
             }
         }
+        if name.starts_with("argone:core/commands@") {
+            match interface.get_export(engine, "run").map(|run| run.ty) {
+                Some(ComponentItem::ComponentFunc(run)) if run.async_() => {}
+                Some(ComponentItem::ComponentFunc(_)) => {
+                    wasmtime::bail!("the module exports {name}, where run is not async")
+                }
+                _ => wasmtime::bail!("the module exports {name} without the function run"),
+            }
+        }
         if has_function {
             contracts.push(name);
         }

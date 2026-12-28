@@ -13,6 +13,8 @@ exclude_re = [
     'argone-os/src/folder/windows\.rs:\d+:\d+: replace \| with \^ in access$',
     # The host tests run these guests. Their own package has no tests.
     'argone-core/guests/src/bin/.*: replace main with \(\)$',
+    'argone-core/guests/src/lib\.rs:\d+:\d+: .*<impl Commands for Guest>::run\b',
+    'sdk/sample/src/lib\.rs:\d+:\d+: .*<impl Commands for Sample>::run\b',
     # When the mark equals the current instant, the wait ends immediately either way.
     'argone-core/src/host/wasi\.rs:\d+:\d+: replace > with >= in link_wasi$',
 ]

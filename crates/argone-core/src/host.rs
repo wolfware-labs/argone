@@ -6,6 +6,7 @@ compile_error!("The WASM host needs panic = \"unwind\" to contain failures in ho
 mod activity;
 mod caller;
 mod code_cache;
+mod command;
 mod contract;
 mod end;
 mod engine;
