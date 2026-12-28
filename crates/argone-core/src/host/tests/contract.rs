@@ -26,27 +26,35 @@ fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
 
 #[test]
 fn run_must_be_async() {
-    let mut files = Files::new();
-    let text = command_interface(r#"(export "run" (func $ping))"#);
-    let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
-    let (host, reports) = open(&files);
-    assert_eq!(
-        refused(&host, &reports, &id),
-        "the module exports argone:core/commands@0.1.0, where run is not async"
-    );
-}
-
-#[test]
-fn commands_need_run() {
-    for exports in [r#"(export "other" (func $ping))"#, ""] {
+    for version in ["0.1.0", "0.1.3"] {
+        eprintln!("Checking synchronous run at {version}");
         let mut files = Files::new();
-        let text = command_interface(exports);
+        let text = command_interface(r#"(export "run" (func $ping))"#).replace("0.1.0", version);
         let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
         let (host, reports) = open(&files);
         assert_eq!(
             refused(&host, &reports, &id),
-            "the module exports argone:core/commands@0.1.0 without the function run"
+            format!("the module exports argone:core/commands@{version}, where run is not async")
         );
+    }
+}
+
+#[test]
+fn commands_need_run() {
+    for version in ["0.1.0", "0.1.3"] {
+        for exports in [r#"(export "other" (func $ping))"#, ""] {
+            eprintln!("Checking exports {exports:?} at {version}");
+            let mut files = Files::new();
+            let text = command_interface(exports).replace("0.1.0", version);
+            let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+            let (host, reports) = open(&files);
+            assert_eq!(
+                refused(&host, &reports, &id),
+                format!(
+                    "the module exports argone:core/commands@{version} without the function run"
+                )
+            );
+        }
     }
 }
 

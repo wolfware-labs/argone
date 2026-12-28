@@ -2,6 +2,8 @@
 
 use super::support::{COMMANDS, Files, WAIT, command_interface, open, wait};
 use crate::host::{Ended, Limits, RequestError, engine};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 #[test]
 fn the_sample_plugin_runs_its_command() {
@@ -86,7 +88,10 @@ fn a_panic_in_a_command_ends_the_module_until_the_next_command() {
     assert_eq!(module, id);
     assert!(matches!(end, Ended::Failed(_)), "{end:?}");
     assert_eq!(count(), Ok(Err("1".into())));
-    assert!(reports.try_recv().is_err());
+    assert_eq!(
+        reports.recv_timeout(Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
 }
 
 #[test]
