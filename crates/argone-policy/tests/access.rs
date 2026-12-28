@@ -591,17 +591,23 @@ fn an_unknown_module_takes_priority_over_a_broken_store() {
     let path = store_path("unknown-before-store");
     fs::write(&path, "[").unwrap();
     let needed = BTreeSet::from([Capability::Terminal]);
-    let access = window(&path, &needed);
+    let declared = window(&path, &needed);
+    let undeclared = window(&path, &BTreeSet::new());
+    let caller = Chain::begin(&plugin());
     let other = module("dev.other", plugin().owner());
     let changed = module("dev.example.hello", Owner::Content([1; 32]));
     for unknown in [other, changed] {
-        let chain = Chain::begin(&plugin()).pass_to(&unknown);
-        let error = access.check(&chain, &needed).unwrap_err();
-        assert!(
-            matches!(&error, AccessError::Unknown(id) if *id == unknown),
-            "{chain:?} returned {error:?}"
-        );
+        let chain = caller.pass_to(&unknown);
+        for access in [&declared, &undeclared] {
+            let error = access.check(&chain, &needed).unwrap_err();
+            assert!(
+                matches!(&error, AccessError::Unknown(id) if *id == unknown),
+                "{chain:?} returned {error:?}"
+            );
+        }
     }
+    let error = undeclared.check(&caller, &needed).unwrap_err();
+    assert!(matches!(error, AccessError::Store(_)), "{error:?}");
 }
 
 #[test]
