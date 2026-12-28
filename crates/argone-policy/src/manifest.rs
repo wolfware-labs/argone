@@ -3,7 +3,7 @@
 //! Use [`ModuleFile`](crate::module_file::ModuleFile) to check a module before
 //! running it. Tools that only inspect declarations can call [`read`] alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -74,7 +74,74 @@ impl Manifest {
     pub fn is_supported(&self) -> bool {
         self.interface.major == INTERFACE.major && self.interface.minor == INTERFACE.minor
     }
+
+    /// Compare declared services with the full WIT names of exported contracts.
+    /// A subscription may have an export but does not require one.
+    ///
+    /// # Errors
+    /// Reports invalid or repeated names in export order, then missing services
+    /// in manifest order, then the first undeclared export by short name.
+    pub fn check_exports<'a>(
+        &self,
+        contracts: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), ExportError> {
+        let mut exports = BTreeMap::new();
+        for name in contracts {
+            let short = ContractName::from_interface(name)
+                .map_err(|_| ExportError::Name(name.to_owned()))?;
+            if let Some(first) = exports.insert(short, name) {
+                return Err(ExportError::Repeated {
+                    first: first.to_owned(),
+                    second: name.to_owned(),
+                });
+            }
+        }
+        for service in &self.services {
+            if exports.remove(&service.name).is_none() {
+                return Err(ExportError::Missing(service.name.clone()));
+            }
+        }
+        for subscription in &self.subscriptions {
+            exports.remove(subscription);
+        }
+        if let Some((name, _)) = exports.pop_first() {
+            return Err(ExportError::Undeclared(name));
+        }
+        Ok(())
+    }
 }
+
+/// Why a component's exported contracts do not match its manifest.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ExportError {
+    /// The full interface name has no valid short name.
+    Name(String),
+    /// Two exports have the same short name.
+    Repeated { first: String, second: String },
+    /// A declared service has no matching export.
+    Missing(ContractName),
+    /// No service or subscription declares this export.
+    Undeclared(ContractName),
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => {
+                write!(f, "the module exports {name}, which is not a contract name")
+            }
+            Self::Repeated { first, second } => {
+                write!(f, "the module exports both {first} and {second}")
+            }
+            Self::Missing(name) => write!(f, "the module declares {name} but does not export it"),
+            Self::Undeclared(name) => {
+                write!(f, "the module exports {name} but does not declare it")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
 
 /// A service or event and its declared permissions.
 #[derive(Clone, Debug, Eq, PartialEq)]
