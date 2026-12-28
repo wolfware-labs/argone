@@ -1,6 +1,6 @@
 //! Check the interfaces a module exports before it runs.
 
-use argone_policy::manifest::Manifest;
+use argone_policy::manifest::{Manifest, is_commands};
 use wasmtime::component::Component;
 use wasmtime::component::types::ComponentItem;
 
@@ -27,7 +27,7 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 ),
             }
         }
-        if name.starts_with("argone:core/commands@") {
+        if is_commands(name) {
             match interface.get_export(engine, "run").map(|run| run.ty) {
                 Some(ComponentItem::ComponentFunc(run)) if run.async_() => {}
                 Some(ComponentItem::ComponentFunc(_)) => {

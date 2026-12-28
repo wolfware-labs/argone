@@ -51,6 +51,24 @@ fn commands_need_run() {
 }
 
 #[test]
+fn commands_at_another_version_are_not_a_contract() {
+    let invalid = "the module exports argone:core/commands@0.2.0, which is not a contract name";
+    let missing = "the module declares commands but does not export argone:core/commands@0.1";
+    for (exports, expected) in [
+        (r#"(export "run" (func $ping))"#, invalid),
+        (r#"(export "other" (func $ping))"#, invalid),
+        ("", missing),
+    ] {
+        eprintln!("Checking exports {exports:?}");
+        let mut files = Files::new();
+        let text = command_interface(exports).replace("commands@0.1.0", "commands@0.2.0");
+        let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+        let (host, reports) = open(&files);
+        assert_eq!(refused(&host, &reports, &id), expected, "{exports:?}");
+    }
+}
+
+#[test]
 fn an_async_run_allows_the_module_to_start() {
     let mut files = Files::new();
     let text = command_interface(r#"(export "run" (func $run))"#);

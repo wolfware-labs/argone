@@ -72,7 +72,7 @@ pub const INTERFACE: Version = Version {
 impl Manifest {
     /// A patch release keeps the same interface.
     pub fn is_supported(&self) -> bool {
-        self.interface.major == INTERFACE.major && self.interface.minor == INTERFACE.minor
+        is_compatible(&self.interface)
     }
 
     /// Compare services and commands with the full WIT names of exported interfaces.
@@ -122,10 +122,15 @@ impl Manifest {
     }
 }
 
-fn is_commands(name: &str) -> bool {
+fn is_compatible(version: &Version) -> bool {
+    version.major == INTERFACE.major && version.minor == INTERFACE.minor
+}
+
+/// Accept the full name of the core's commands interface at a version this host supports.
+pub fn is_commands(name: &str) -> bool {
     name.strip_prefix("argone:core/commands@")
         .and_then(|version| version.parse::<Version>().ok())
-        .is_some_and(|version| version.major == INTERFACE.major && version.minor == INTERFACE.minor)
+        .is_some_and(|version| is_compatible(&version))
 }
 
 /// Why a component's exported contracts do not match its manifest.
