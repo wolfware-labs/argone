@@ -1,6 +1,7 @@
 //! Measure the cost of checking the modules behind a request.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::hint::black_box;
 use std::io;
 use std::path::PathBuf;
@@ -12,10 +13,12 @@ use argone_policy::module::{Identity, Owner};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
+#[path = "../tests/support/private.rs"]
+mod private;
 
 fn main() -> io::Result<()> {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("access-bench/access.toml");
-    let mut access = Access::new(path);
+    let mut access = Access::new(path.clone());
     let git = Identity::new("git".parse().unwrap(), Owner::Argone).unwrap();
     let files = Identity::new("files".parse().unwrap(), Owner::Argone).unwrap();
     let chain = Chain::begin(&git).pass_to(&files);
@@ -29,5 +32,54 @@ fn main() -> io::Result<()> {
         matches!(check(&write), Err(AccessError::Undeclared(id, Capability::WriteFiles)) if id == files)
     );
     bench::measure("access.check.argone", 100_000, || check(&read))?;
-    bench::measure("access.check.refused", 100_000, || check(&write))
+    bench::measure("access.check.refused", 100_000, || check(&write))?;
+
+    let folder = path.parent().unwrap();
+    fs::create_dir_all(folder)?;
+    private::make_private(folder)?;
+    let owner = Owner::Content([1; 32]);
+    let plugin = Identity::new("dev.example.p199".parse().unwrap(), owner).unwrap();
+    let chain = Chain::begin(&plugin);
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let text: String = (0..200).map(|i| format!(
+        "[[grants]]\nmodule = 'dev.example.p{i}'\nowner = 'file:{}'\ncapabilities = ['terminal']\n",
+        "01".repeat(32)
+    )).collect();
+    fs::write(&path, text)?;
+    let open = || {
+        let mut window = Access::new(path.clone());
+        window.add(&plugin, needed.clone());
+        window
+    };
+    let window = open();
+    let check = |window: &Access| black_box(window).check(black_box(&chain), black_box(&needed));
+    check(&window).unwrap();
+    bench::measure("access.check.plugin", 1_000, || check(&window).unwrap())?;
+
+    let windows: Vec<_> = (0..20).map(|_| open()).collect();
+    for window in &windows {
+        check(window).unwrap();
+    }
+    let other = Identity::new("dev.other".parse().unwrap(), owner).unwrap();
+    access.add(&other, needed.clone());
+    access.grant(&other, &needed).unwrap();
+    let mut readers = windows.iter();
+    bench::measure("access.check.changed", 20, || {
+        check(readers.next().unwrap()).unwrap()
+    })?;
+
+    let mut writers = Vec::new();
+    for i in 0..20 {
+        let id = Identity::new(format!("dev.writer{i}").parse().unwrap(), owner).unwrap();
+        access.add(&id, needed.clone());
+        writers.push(id);
+    }
+    let mut modules = writers.iter();
+    bench::measure("access.grant", 20, || {
+        access
+            .grant(black_box(modules.next().unwrap()), &needed)
+            .unwrap();
+    })?;
+    access.check(&Chain::begin(&writers[19]), &needed).unwrap();
+    Ok(())
 }

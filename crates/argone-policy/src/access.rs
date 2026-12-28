@@ -1,10 +1,12 @@
 //! Check the identities, declarations and grants behind a request.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::capability::Capability;
 use crate::chain::Chain;
@@ -14,6 +16,7 @@ use crate::store::Store;
 /// One workbench's modules and its view of the shared grants.
 pub struct Access {
     modules: BTreeMap<ModuleId, (Owner, Rights)>,
+    path: PathBuf,
     store: Mutex<Store>,
 }
 
@@ -31,6 +34,8 @@ pub enum AccessError {
     Undeclared(Identity, Capability),
     /// The plugin lacks a grant for this capability.
     Missing(Identity, Capability),
+    /// The plugin needs a grant tied to a particular project.
+    Project(Identity, Capability),
     /// The shared grants could not be read or written.
     Store(io::Error),
 }
@@ -45,6 +50,9 @@ impl fmt::Display for AccessError {
             Self::Missing(module, capability) => {
                 write!(f, "{} needs a grant for {capability}", module.id())
             }
+            Self::Project(module, capability) => {
+                write!(f, "{} needs a project for {capability}", module.id())
+            }
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -58,6 +66,7 @@ impl Access {
     pub fn new(path: PathBuf) -> Self {
         Self {
             modules: BTreeMap::new(),
+            path: path.clone(),
             store: Mutex::new(Store::new(path)),
         }
     }
@@ -90,7 +99,7 @@ impl Access {
     /// Returns a store error if the grants cannot be read, or the first
     /// unknown identity, undeclared capability or missing grant.
     pub fn check(&self, chain: &Chain, needed: &BTreeSet<Capability>) -> Result<(), AccessError> {
-        let _store =
+        let store =
             if !needed.is_empty() && chain.modules().iter().any(|m| m.owner() != Owner::Argone) {
                 let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
                 store.refresh().map_err(AccessError::Store)?;
@@ -103,15 +112,124 @@ impl Access {
             let Rights::Declared(declared) = self.rights(module)? else {
                 continue;
             };
+            let grants = granted(store.as_deref(), module);
             for capability in needed {
                 if !declared.contains(capability) {
                     return Err(AccessError::Undeclared(module.clone(), capability.clone()));
                 }
-                if module.owner() != Owner::Argone {
+                if module.owner() != Owner::Argone && !grants.contains(capability) {
                     return Err(AccessError::Missing(module.clone(), capability.clone()));
                 }
             }
         }
         Ok(())
     }
+
+    /// Add grants for the requested capabilities. Argone's own modules
+    /// need no stored grants. Run off the UI thread.
+    ///
+    /// # Errors
+    /// Refuses unknown identities, undeclared capabilities and project
+    /// grants for plugins. Reports errors reading or writing the store.
+    pub fn grant(
+        &self,
+        module: &Identity,
+        capabilities: &BTreeSet<Capability>,
+    ) -> Result<(), AccessError> {
+        let Rights::Declared(declared) = self.rights(module)? else {
+            return Ok(());
+        };
+        for capability in capabilities {
+            if !declared.contains(capability) {
+                return Err(AccessError::Undeclared(module.clone(), capability.clone()));
+            }
+            if module.owner() != Owner::Argone && capability.is_for_project() {
+                return Err(AccessError::Project(module.clone(), capability.clone()));
+            }
+        }
+        if capabilities.is_empty() {
+            return Ok(());
+        }
+        let Some(owner) = owner_text(module.owner()) else {
+            return Ok(());
+        };
+        Store::new(self.path.clone())
+            .update(|doc| {
+                let names = grant_list(doc, module.id(), &owner);
+                for capability in capabilities {
+                    let name = capability.to_string();
+                    if !names.iter().any(|item| item.as_str() == Some(&name)) {
+                        names.push(name);
+                    }
+                }
+            })
+            .map_err(AccessError::Store)?;
+        Ok(())
+    }
+}
+
+fn owner_text(owner: Owner) -> Option<String> {
+    let (prefix, bytes) = match owner {
+        Owner::Argone => return None,
+        Owner::Publisher(key) => ("key:", key.0),
+        Owner::Content(hash) => ("file:", hash),
+    };
+    let mut text = String::from(prefix);
+    for byte in bytes {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    Some(text)
+}
+
+fn matches_owner(entry: &Table, id: &ModuleId, owner: &str) -> bool {
+    entry.get("module").and_then(Item::as_str) == Some(id.as_str())
+        && entry.get("owner").and_then(Item::as_str) == Some(owner)
+}
+
+fn matches_grant(entry: &Table, id: &ModuleId, owner: &str) -> bool {
+    entry.len() == 3 && entry.contains_key("capabilities") && matches_owner(entry, id, owner)
+}
+
+fn granted(store: Option<&Store>, module: &Identity) -> BTreeSet<Capability> {
+    let (Some(store), Some(owner)) = (store, owner_text(module.owner())) else {
+        return BTreeSet::new();
+    };
+    let Some(entries) = store
+        .document()
+        .get("grants")
+        .and_then(Item::as_array_of_tables)
+    else {
+        return BTreeSet::new();
+    };
+    entries
+        .iter()
+        .filter(|entry| matches_grant(entry, module.id(), &owner))
+        .filter_map(|entry| entry["capabilities"].as_array())
+        .flatten()
+        .filter_map(|name| name.as_str()?.parse::<Capability>().ok())
+        .filter(|capability| !capability.is_for_project())
+        .collect()
+}
+
+fn grant_list<'a>(doc: &'a mut DocumentMut, id: &ModuleId, owner: &str) -> &'a mut Array {
+    if !doc.get("grants").is_some_and(Item::is_array_of_tables) {
+        doc["grants"] = Item::ArrayOfTables(ArrayOfTables::new());
+    }
+    let entries = doc["grants"].as_array_of_tables_mut().unwrap();
+    let index = entries
+        .iter()
+        .position(|entry| matches_grant(entry, id, owner));
+    let index = index.unwrap_or_else(|| {
+        let index = entries.len();
+        let mut entry = Table::new();
+        entry["module"] = value(id.as_str());
+        entry["owner"] = value(owner);
+        entries.push(entry);
+        index
+    });
+    let names = &mut entries.get_mut(index).unwrap()["capabilities"];
+    if !names.is_array() {
+        *names = value(Array::new());
+    }
+    names.as_array_mut().unwrap()
 }

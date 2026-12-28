@@ -3,6 +3,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use argone_policy::access::{Access, AccessError};
 use argone_policy::capability::Capability;
@@ -34,6 +37,292 @@ fn plugin() -> Identity {
 
 fn network(host: &str) -> Capability {
     Capability::Network(host.into())
+}
+
+fn window(path: &Path, declared: &BTreeSet<Capability>) -> Access {
+    let mut access = Access::new(path.to_owned());
+    access.add(&plugin(), declared.clone());
+    access
+}
+
+fn entry(names: &str) -> String {
+    format!(
+        "[[grants]]\nmodule = \"dev.example.hello\"\nowner = \"key:{}\"\ncapabilities = {names}\n",
+        "01".repeat(32)
+    )
+}
+
+#[test]
+fn one_of_two_hosts() {
+    let path = store_path("hosts");
+    let one = network("api.example.org");
+    let two = network("other.example.org");
+    let both = BTreeSet::from([one.clone(), two.clone()]);
+    let mut access = window(&path, &both);
+    let chain = Chain::begin(&plugin());
+    let first = BTreeSet::from([one]);
+    access.grant(&plugin(), &first).unwrap();
+    access.check(&chain, &first).unwrap();
+    let error = access.check(&chain, &both).unwrap_err();
+    assert!(matches!(error, AccessError::Missing(id, name) if id == plugin() && name == two));
+    access.grant(&plugin(), &BTreeSet::from([two])).unwrap();
+    access.grant(&plugin(), &first).unwrap();
+    access.check(&chain, &both).unwrap();
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        entry(r#"["network:api.example.org", "network:other.example.org"]"#)
+    );
+    access.add(&plugin(), BTreeSet::new());
+    assert!(matches!(
+        access.check(&chain, &first),
+        Err(AccessError::Undeclared(..))
+    ));
+}
+
+#[test]
+fn a_new_owner_starts_without_grants() {
+    let path = store_path("new-owner");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let mut access = Access::new(path.clone());
+    for owner in [
+        plugin().owner(),
+        Owner::Publisher(PublicKey([2; 32])),
+        Owner::Content([2; 32]),
+        Owner::Content([0xab; 32]),
+    ] {
+        let id = module("dev.example.hello", owner);
+        access.add(&id, needed.clone());
+        let chain = Chain::begin(&id);
+        assert!(
+            matches!(access.check(&chain, &needed), Err(AccessError::Missing(..))),
+            "{owner:?}"
+        );
+        access.grant(&id, &needed).unwrap();
+        access.check(&chain, &needed).unwrap();
+    }
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains(&format!("file:{}", "ab".repeat(32)))
+    );
+}
+
+#[test]
+fn a_grant_reaches_the_other_window() {
+    let path = store_path("windows");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let first = window(&path, &needed);
+    let mut other = window(&path, &needed);
+    let chain = Chain::begin(&plugin());
+    assert!(matches!(
+        other.check(&chain, &needed),
+        Err(AccessError::Missing(..))
+    ));
+    first.grant(&plugin(), &needed).unwrap();
+    other.check(&chain, &needed).unwrap();
+
+    let second = module("dev.other", plugin().owner());
+    other.add(&second, needed.clone());
+    let both = chain.pass_to(&second);
+    let error = other.check(&both, &needed).unwrap_err();
+    assert!(matches!(error, AccessError::Missing(id, _) if id == second));
+    other.grant(&second, &needed).unwrap();
+    other.check(&both, &needed).unwrap();
+}
+
+#[test]
+fn refuses_to_grant_what_was_not_requested() {
+    let path = store_path("refuse");
+    let mut access = window(
+        &path,
+        &BTreeSet::from([Capability::Terminal, Capability::ReadFiles]),
+    );
+    let mixed = BTreeSet::from([Capability::Terminal, Capability::Storage]);
+    assert!(
+        matches!(access.grant(&plugin(), &mixed), Err(AccessError::Undeclared(id, Capability::Storage)) if id == plugin())
+    );
+    let project = BTreeSet::from([Capability::ReadFiles]);
+    let error = access.grant(&plugin(), &project).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "dev.example.hello needs a project for read-files"
+    );
+    assert!(matches!(error, AccessError::Project(id, Capability::ReadFiles) if id == plugin()));
+    let unknown = module("dev.example.hello", Owner::Content([1; 32]));
+    assert!(
+        matches!(access.grant(&unknown, &mixed), Err(AccessError::Unknown(id)) if id == unknown)
+    );
+    let files = module("files", Owner::Argone);
+    access.add(&files, project.clone());
+    access.grant(&files, &project).unwrap();
+    access.add_built_in(files.id().clone());
+    access.grant(&files, &mixed).unwrap();
+    access.grant(&plugin(), &BTreeSet::new()).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_deleted_store_brings_no_grant_back() {
+    let path = store_path("deleted");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let access = window(&path, &needed);
+    let chain = Chain::begin(&plugin());
+    access.grant(&plugin(), &needed).unwrap();
+    access.check(&chain, &needed).unwrap();
+    fs::write(&path, "[").unwrap();
+    assert!(matches!(
+        access.check(&chain, &needed),
+        Err(AccessError::Store(_))
+    ));
+    fs::remove_file(path).unwrap();
+    assert!(matches!(
+        access.check(&chain, &needed),
+        Err(AccessError::Missing(..))
+    ));
+}
+
+#[test]
+fn a_repaired_store_works_again() {
+    let path = store_path("repaired");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let access = window(&path, &needed);
+    let chain = Chain::begin(&plugin());
+    access.grant(&plugin(), &needed).unwrap();
+    access.check(&chain, &needed).unwrap();
+    let valid = fs::read(&path).unwrap();
+    fs::write(&path, "[").unwrap();
+    assert!(matches!(
+        access.check(&chain, &needed),
+        Err(AccessError::Store(_))
+    ));
+    assert!(matches!(
+        access.grant(&plugin(), &needed),
+        Err(AccessError::Store(_))
+    ));
+    fs::write(path, valid).unwrap();
+    access.check(&chain, &needed).unwrap();
+}
+
+#[test]
+fn a_waiting_grant_holds_up_no_check() {
+    let path = store_path("waiting");
+    let first = BTreeSet::from([Capability::Terminal]);
+    let both = BTreeSet::from([Capability::Terminal, Capability::RunPrograms]);
+    let mut access = window(&path, &both);
+    let git = module("git", Owner::Argone);
+    access.add(&git, both.clone());
+    access.grant(&plugin(), &first).unwrap();
+    let (started, ready) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let (checked, result) = mpsc::channel();
+    thread::scope(|scope| {
+        let lock = fs::File::options()
+            .write(true)
+            .open(path.with_added_extension("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        scope.spawn(|| {
+            started.send(()).unwrap();
+            access.grant(&plugin(), &both).unwrap();
+            finished.send(()).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            done.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        scope.spawn(|| {
+            access.check(&Chain::begin(&plugin()), &first).unwrap();
+            access.check(&Chain::begin(&git), &both).unwrap();
+            checked.send(()).unwrap();
+        });
+        result.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(lock);
+        done.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    access.check(&Chain::begin(&plugin()), &both).unwrap();
+}
+
+#[test]
+fn an_entry_it_cannot_read_grants_nothing() {
+    let path = store_path("malformed");
+    let needed = BTreeSet::from([Capability::Terminal]);
+    let access = window(&path, &needed);
+    let chain = Chain::begin(&plugin());
+    let valid = entry("['terminal']");
+    for text in [
+        "grants = 1".into(),
+        valid.replace("[[grants]]", "[grants]"),
+        format!(
+            "grants = [{{module = 'dev.example.hello', owner = 'key:{}', capabilities = ['terminal']}}]",
+            "01".repeat(32)
+        ),
+        format!("{valid}project = 'other'\n"),
+        valid.replace("dev.example", "Dev.example"),
+        valid.replace("key:", ""),
+        valid.replace("key:", "KEY:"),
+        valid.replace("key:", "file:"),
+        valid.replace("capabilities", "future"),
+        valid.replace("owner", "future"),
+        valid.replace("module", "future"),
+        entry("'terminal'"),
+        entry("['future', 1]"),
+    ] {
+        fs::write(&path, &text).unwrap();
+        assert!(
+            matches!(access.check(&chain, &needed), Err(AccessError::Missing(..))),
+            "{text}"
+        );
+        access.grant(&plugin(), &needed).unwrap();
+        access
+            .check(&chain, &needed)
+            .unwrap_or_else(|error| panic!("{text}: {error}"));
+    }
+}
+
+#[test]
+fn keeps_names_and_entries_it_does_not_know() {
+    let path = store_path("future");
+    let original = format!(
+        "{}project = 'other'\n{}",
+        entry("['terminal']"),
+        entry("['future', 'storage', 'read-files']")
+    );
+    fs::write(&path, &original).unwrap();
+    let needed = BTreeSet::from([
+        Capability::Storage,
+        Capability::Terminal,
+        Capability::ReadFiles,
+    ]);
+    let mut access = window(&path, &needed);
+    let other = module("dev.other", plugin().owner());
+    let terminal = BTreeSet::from([Capability::Terminal]);
+    access.add(&other, terminal.clone());
+    access.grant(&other, &terminal).unwrap();
+    let other_entry = entry(r#"["terminal"]"#).replace("dev.example.hello", "dev.other");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{original}\n{other_entry}")
+    );
+    let chain = Chain::begin(&plugin());
+    access
+        .check(&chain, &BTreeSet::from([Capability::Storage]))
+        .unwrap();
+    assert!(matches!(
+        access.check(&chain, &terminal),
+        Err(AccessError::Missing(..))
+    ));
+    assert!(matches!(
+        access.check(&chain, &BTreeSet::from([Capability::ReadFiles])),
+        Err(AccessError::Missing(..))
+    ));
+    access.grant(&plugin(), &terminal).unwrap();
+    access.check(&chain, &terminal).unwrap();
+    let expected = original.replace("'read-files']", "'read-files', \"terminal\"]");
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("{expected}\n{other_entry}")
+    );
 }
 
 #[test]
