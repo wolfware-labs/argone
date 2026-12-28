@@ -1,12 +1,11 @@
 //! Check the contracts a module exports at each start.
 
 use super::support::{
-    BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command, open,
-    ping_with_exports, provider, wait,
+    BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command,
+    has_saved_code, open, ping_with_exports, provider, wait,
 };
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
-use std::fs;
 
 fn starts(host: &Host, reports: &Reports, id: &ModuleId) {
     assert_eq!(wait(command(host, id)), Ok(42));
@@ -258,10 +257,6 @@ fn saved_code_still_needs_the_declared_export() {
     let (host, reports) = open(&files);
     let missing = "the module declares argone:test/ping@0.1 but does not export it";
     assert_eq!(refused(&host, &reports, &id), missing);
-    assert!(
-        fs::read_dir(folder)
-            .unwrap()
-            .any(|entry| entry.unwrap().file_name().len() == 64)
-    );
+    assert!(has_saved_code(&folder));
     assert_eq!(refused(&host, &reports, &id), missing);
 }
