@@ -1,9 +1,10 @@
-# Write a Rust plugin with one command
+# Write a Rust plugin with commands and contracts
 
 Build the [sample plugin](../sdk/sample/) and turn it into one WebAssembly
 file. Its `greet` command writes a line to the module log. You can run the
 command in the host tests. Argone's window cannot run commands yet, and
-modules have no access to settings yet.
+modules have no access to settings yet. Argone does not yet pass calls
+between modules. You can try a contract against a test host.
 
 ## Try the command
 
@@ -103,19 +104,171 @@ Use `hello-signed.wasm` as the signed plugin. See
 
 ## Keep work between commands
 
-- `run` owns a `Caller` for this request. Use `caller.copy()` when you
-  need a second handle to the same chain. You can drop the original
-  and keep the copy. Use `argone_plugin::begin()` for work the plugin
-  starts on its own.
-- Store state in a `static` for the life of this module instance.
-  In the [routing tests](spikes/C1.7.md) on `wasm32-wasip3`,
-  `thread_local!` storage lasted only one exported call.
-- Take a value out of a locked slot and release the lock before
-  `.await`. Another command may need the lock while you wait.
+A command owns a `Caller` for this request. To do more work for the same
+caller later, save the handle in a static
+[`State`](../sdk/argone-plugin/src/state.rs). Use `caller.copy()` if you
+still need the original handle.
+
+```rust
+use argone_plugin::{Caller, State};
+
+static KEPT: State<Option<Caller>> = State::new(|| None);
+
+pub fn remember(caller: Caller) {
+    KEPT.with(|slot| *slot = Some(caller));
+}
+
+pub fn take_caller() -> Option<Caller> {
+    KEPT.with(Option::take)
+}
+```
+
+`State` creates its value on first use. Take the handle out with `with`
+before you `.await` a call. The closure releases the lock when it returns.
+Entering the same state from inside the closure or initializer panics.
+
+- On `wasm32-wasip3`, [`thread_local!`](spikes/C1.7.md) lasts for one
+  exported call. A static `State` lasts for the module instance.
 - Return `Err` with one line of text for a problem the user can fix.
   A panic ends the module. The next user command starts a new instance
   with fresh state.
 
-See the [test plugin](../crates/argone-core/guests/src/lib.rs) for a
-handle kept across calls and the [host guide](wasm-host.md#calls-between-modules)
-for the limits on a request.
+## Contracts between modules
+
+**Argone does not pass contract calls between modules yet.** You can
+try both sides in the
+[test guest](../crates/argone-core/guests/examples/contracts.rs).
+The [test host](../crates/argone-core/src/host/tests/support/notes.rs)
+stands in for the other module. Run the tests from the workspace root.
+
+```sh
+cargo test --locked -p argone-core --lib host::tests::contracts
+```
+
+### Share types and pass on the caller
+
+1. Define the provider's interface in its own WIT package. See
+   [notes.wit](../crates/argone-core/guests/wit/notes.wit) for an
+   interface the guest both imports and exports.
+2. Make every function async. Take an owned `caller` first and return
+   a `result` with `refusal` as its error type, even for an empty answer.
+3. Use the same `wit-bindgen` version as the SDK. In `wit_bindgen::generate!`,
+   point `path` at the [core package](../wit/core/core.wit) and your WIT.
+   Map the two interfaces to the SDK with these supported paths.
+
+```rust
+with: {
+    "argone:core/callers@0.1.0": argone_plugin::bindings::argone::core::callers,
+    "argone:core/contracts@0.1.0": argone_plugin::bindings::argone::core::contracts,
+},
+```
+
+Pass the `Caller` you received to the next function. You can also move
+it into a stream writer or keep it in `State`. Use `argone_plugin::begin()`
+only for work the module starts on its own. It starts a new caller chain.
+
+### Choose types for the contract
+
+| Use | Leave out |
+|---|---|
+| `bool`, `u32`, `u64`, `s32`, `s64`, `f64`, `string` | 8-bit and 16-bit numbers, `f32`, `char` |
+| Lists, records, enums, variants, options and results | Maps, fixed-length lists, flags, error contexts and general tuples |
+| The core's `byte-stream` and `refusal`, plus the leading owned `caller` | Other streams, futures and resources, including borrowed handles |
+
+Keep each record field name and case name within 40 UTF-8 bytes.
+A field holding an enum or variant can carry two names at once. For
+binary data use `byte-stream`, which pairs a stream of bytes with its
+final result.
+
+### Check the size before sending
+
+The request and answer each have a 32 MiB limit. Call `check_size`
+on all arguments together except the caller. For an answer that could
+be large, check the entire result as one value. The SDK returns
+`Err(Refusal::TooLarge)` if the sum exceeds the limit.
+
+```rust
+use argone_plugin::{Refusal, check_size, size};
+
+pub struct Note {
+    pub id: u32,
+    pub title: String,
+}
+
+size!(record Note { id, title });
+
+pub fn check_note(note: &Note, revision: u64) -> Result<(), Refusal> {
+    check_size(&[note, &revision])
+}
+```
+
+For a generated type, list every field or case in `size!`. A missing
+field or case causes a compile error. For a variant with an empty case
+and one carrying text, write
+`size!(variant Event { Closed, Renamed(name) });`.
+Use the same form for enums, with no payloads.
+
+- Count 64 bytes for each value, including a container itself and
+  each value inside. An absent payload adds nothing.
+- Add a string's UTF-8 byte length. An empty string costs 64 bytes.
+- Count a byte stream as three values, or 192 bytes. Its contents
+  travel separately.
+
+A list of 524,287 `u32` values uses exactly 32 MiB. For more numbers,
+send several calls with a smaller list in each. Leave room for other
+arguments, such as the part number. For bytes, use a stream.
+
+### Check the end of a stream
+
+Call `send` only inside an exported async call. Outside one it panics.
+Its closure can keep writing after the function answers. Each `write`
+waits for the reader to take the bytes. Use `?` to stop if the reader
+leaves.
+
+```rust
+use argone_plugin::{ByteStream, Reader, Refusal, send};
+
+pub fn provide(bytes: Vec<u8>) -> ByteStream {
+    send(async move |mut writer| {
+        writer.write(bytes).await?;
+        Ok(())
+    })
+}
+
+pub async fn receive(stream: ByteStream) -> Result<Vec<u8>, Refusal> {
+    Reader::from(stream).read_to_end(1 << 20).await
+}
+```
+
+`read_to_end` returns the bytes only after a successful final result.
+Here it returns `TooLarge` above 1 MiB. A writer that returns
+`Err(Stopped)` leaves the reader with `Interrupted`.
+
+> Receiving the last bytes does not prove the transfer succeeded.
+> With `Reader::next`, set aside each piece of up to 64 KiB. Wait for
+> `Ok(None)` before acting on the data. An error invalidates the transfer.
+
+Later calls to `next` repeat the same final result, including an error.
+Finish each read. Dropping the pending read can lose bytes.
+
+### Decide whether to retry
+
+The [core package](../wit/core/core.wit) defines nine refusal cases.
+Use this table for a refusal you receive from a call or stream. If
+your own `read_to_end` hits its limit, the provider has already sent
+data. Check what took effect before repeating the call.
+
+| Refusal | What happened | When to retry |
+|---|---|---|
+| `busy` | No room for the request. The provider did not run. | When there is room |
+| `too-large` | The request exceeded the limit. The provider did not run. | With less data |
+| `unavailable` | No provider or no such function. Nothing ran. | When the provider offers the function |
+| `not-allowed` | A module in the chain lacks a grant. Nothing ran. | After the grants change |
+| `different-type` | The two sides declared different types. Nothing ran. | Do not retry |
+| `unsupported-type` | A type cannot cross between modules. Nothing ran. | Do not retry |
+| `interrupted` | The provider or stream writer stopped. Some work may have finished. | Check what took effect first |
+| `answer-lost` | The provider ran but the answer could not reach you. | Do not retry |
+| `withheld` | A check failed after the provider started. | Do not retry |
+
+See the [host guide](wasm-host.md#calls-between-modules) for how the
+host tracks the caller chain and charges for requests.

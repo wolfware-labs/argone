@@ -363,9 +363,17 @@ The totals for requests, answers and events limit only what the core holds for m
 
 The copy limit is twice one receiver's share. Up to that limit, the
 host refuses a request that does not fit or drops an answer that does
-not fit. Copying more stops the module. A list also costs its elements'
-size in the host, on top of their text. Split large transfers across
-calls.
+not fit. Copying more stops the module.
+
+The [SDK's size check](sdk.md#check-the-size-before-sending) counts
+64 bytes per value, including each container and each value inside it.
+Add the UTF-8 bytes of every string. Omit the leading caller handle.
+A byte stream and its final result count as three values. Split a
+message over 32 MiB across calls or send bytes in a stream.
+
+The copy limit leaves room for a field name and a case name on the
+same value. Each name can take up to 40 bytes. The host checks at
+compile time that a Wasmtime value and both names fit in 128 bytes.
 
 A request to grow a memory or table beyond the budget fails inside
 the module. A trap ends only that module. Stopping a module raises
