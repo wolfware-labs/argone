@@ -3,7 +3,8 @@
 use super::shape::{check_type, is_refusal, is_stream};
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::{Manifest, is_callers, is_commands};
-use wasmtime::component::types::{ComponentFunc, ComponentItem};
+use wasmtime::Engine;
+use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ResourceType, Type};
 
 /// Before enabling `implements`, check `ComponentExtern::implements` here too.
@@ -22,37 +23,13 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
         }
     }
     let mut contracts = Vec::new();
-    let exports = ty.exports(engine).map(|item| (true, item));
-    let imports = ty.imports(engine).map(|item| (false, item));
-    for (export, (name, interface)) in exports.chain(imports) {
-        let Some(path) = name.strip_prefix("argone:") else {
-            continue;
-        };
-        let core = path.starts_with("core/");
-        if !export && core {
+    for (name, export) in ty.exports(engine) {
+        if !name.starts_with("argone:") {
             continue;
         }
-        let direction = if export { "exports" } else { "imports" };
-        let ComponentItem::ComponentInstance(interface) = interface.ty else {
-            wasmtime::bail!("the module {direction} {name}, which is not an interface");
-        };
-        if !export && ContractName::from_interface(name).is_err() {
-            wasmtime::bail!("the module imports {name}, which is not a contract name");
-        }
-        let mut has_function = false;
-        for (item, member) in interface.exports(engine) {
-            match member.ty {
-                ComponentItem::ComponentFunc(function) => {
-                    has_function = true;
-                    if !core && let Err(reason) = check_function(&function, &callers) {
-                        wasmtime::bail!("{name} {item} {reason}");
-                    }
-                }
-                ComponentItem::Type(_) | ComponentItem::Resource(_) => {}
-                _ => wasmtime::bail!(
-                    "the module {direction} {name}, where {item} is not a function or a type"
-                ),
-            }
+        let interface = require_interface(export.ty, "exports", name)?;
+        if check_members(engine, &interface, "exports", name, &callers)? {
+            contracts.push(name);
         }
         if is_commands(name) {
             match interface.get_export(engine, "run").map(|run| run.ty) {
@@ -63,12 +40,60 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 _ => wasmtime::bail!("the module exports {name} without the function run"),
             }
         }
-        if export && has_function {
-            contracts.push(name);
+    }
+    for (name, import) in ty.imports(engine) {
+        if !name.starts_with("argone:") || is_core(name) {
+            continue;
         }
+        let interface = require_interface(import.ty, "imports", name)?;
+        if ContractName::from_interface(name).is_err() {
+            wasmtime::bail!("the module imports {name}, which is not a contract name");
+        }
+        check_members(engine, &interface, "imports", name, &callers)?;
     }
     manifest.check_exports(contracts)?;
     Ok(())
+}
+
+fn is_core(name: &str) -> bool {
+    matches!(name.split_once('/'), Some(("argone:core", _)))
+}
+
+fn require_interface(
+    item: ComponentItem,
+    direction: &str,
+    name: &str,
+) -> wasmtime::Result<ComponentInstance> {
+    let ComponentItem::ComponentInstance(interface) = item else {
+        wasmtime::bail!("the module {direction} {name}, which is not an interface");
+    };
+    Ok(interface)
+}
+
+fn check_members(
+    engine: &Engine,
+    interface: &ComponentInstance,
+    direction: &str,
+    name: &str,
+    callers: &[ResourceType],
+) -> wasmtime::Result<bool> {
+    let core = is_core(name);
+    let mut has_function = false;
+    for (item, member) in interface.exports(engine) {
+        match member.ty {
+            ComponentItem::ComponentFunc(function) => {
+                has_function = true;
+                if !core && let Err(reason) = check_function(&function, callers) {
+                    wasmtime::bail!("{name} {item} {reason}");
+                }
+            }
+            ComponentItem::Type(_) | ComponentItem::Resource(_) => {}
+            _ => wasmtime::bail!(
+                "the module {direction} {name}, where {item} is not a function or a type"
+            ),
+        }
+    }
+    Ok(has_function)
 }
 
 fn check_function(function: &ComponentFunc, callers: &[ResourceType]) -> Result<(), String> {
