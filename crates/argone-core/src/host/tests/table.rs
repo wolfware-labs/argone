@@ -8,6 +8,7 @@ use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, So
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
+use argone_policy::registry::Selection;
 use futures_channel::oneshot;
 use futures_util::FutureExt;
 use std::collections::BTreeSet;
@@ -203,7 +204,10 @@ fn a_disabled_module_never_loads() {
     assert_eq!(wait(command(&host, &id)), Err(RequestError::Unavailable));
     assert_eq!(count.load(Ordering::Relaxed), 0);
     assert!(host.running().is_empty());
-    host.set_enabled(&BTreeSet::from([id.clone()]));
+    host.select(&Selection {
+        enabled: BTreeSet::from([id.clone()]),
+        ..Selection::default()
+    });
     assert_eq!(wait(command(&host, &id)), Ok(42));
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
@@ -266,7 +270,7 @@ fn turning_a_module_off_ends_its_work() {
         answers.push(command(&host, id));
         started.recv_timeout(WAIT).unwrap();
     }
-    host.set_enabled(&BTreeSet::new());
+    host.select(&Selection::default());
     assert!(host.running().is_empty());
     resume.send(()).unwrap();
     let mut stopped = BTreeSet::new();
@@ -360,7 +364,10 @@ fn manifests_are_there_before_any_module_runs() {
     files.add_provider("off", &component);
     let a = files.add_provider("a", &component);
     let (host, _) = open(&files);
-    host.set_enabled(&BTreeSet::from([a.clone(), b.clone()]));
+    host.select(&Selection {
+        enabled: BTreeSet::from([a.clone(), b.clone()]),
+        ..Selection::default()
+    });
     let ids: Vec<_> = host.manifests().into_iter().map(|m| m.id).collect();
     assert_eq!(ids, [a, b]);
     assert_eq!(host.providers(&contract("ping")), ids);

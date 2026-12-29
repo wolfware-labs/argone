@@ -13,7 +13,7 @@ use argone_policy::chain::Chain;
 use argone_policy::manifest::Manifest;
 use argone_policy::module::{Identity, ModuleId};
 use argone_policy::module_file::{FileError, ModuleFile};
-use argone_policy::registry::{Cause, LoadId, Registry, Start};
+use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 use argone_policy::signer::TrustedKeys;
 use futures_util::task::AtomicWaker;
 use std::collections::{BTreeMap, BTreeSet};
@@ -195,7 +195,10 @@ impl Origin {
         let id: ModuleId = "test.module".parse().unwrap();
         let mut registry = Registry::new(
             BTreeMap::from([(id.clone(), BTreeSet::new())]),
-            &BTreeSet::from([id.clone()]),
+            &Selection {
+                enabled: BTreeSet::from([id.clone()]),
+                ..Selection::default()
+            },
         );
         let Start::Load(load) = registry.begin_load(&id, Cause::User) else {
             unreachable!()
@@ -260,7 +263,13 @@ impl Host {
             }
         }
         let table = Table {
-            registry: Registry::new(catalog, enabled),
+            registry: Registry::new(
+                catalog,
+                &Selection {
+                    enabled: enabled.clone(),
+                    ..Selection::default()
+                },
+            ),
             entries,
         };
         let host = Self(Arc::new(Workbench {
@@ -297,7 +306,8 @@ impl Host {
         })
     }
 
-    /// Available providers in ID order. This makes no permission check.
+    /// Available candidates in ID order. Never pick a provider for a call
+    /// from this list. It makes no permission check.
     pub fn providers(&self, service: &str) -> Vec<ModuleId> {
         self.0
             .table
@@ -431,12 +441,12 @@ impl Host {
         }
     }
 
-    /// Stop modules turned off and allow newly enabled modules to start.
-    pub fn set_enabled(&self, enabled: &BTreeSet<ModuleId>) {
+    /// Apply provider choices and enabled modules together. Stop modules turned off.
+    pub fn select(&self, selection: &Selection) {
         let mut table = self.0.table.lock().unwrap();
         let stopped: Vec<_> = table
             .registry
-            .set_enabled(enabled)
+            .select(selection)
             .into_iter()
             .filter_map(|id| table.entries.get_mut(&id).unwrap().take_run())
             .collect();

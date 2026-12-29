@@ -184,7 +184,7 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 
 | Row | One operation |
 |---|---|
-| `registry.new` | Build a three-module catalog with two modules enabled |
+| `registry.new` | Build a three-module catalog with two modules enabled and one provider choice |
 | `registry.begin` | Start loading an inactive module |
 | `registry.finish` | Mark a matching load active |
 | `registry.stop` | Stop an active module |
@@ -197,6 +197,8 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 | `registry.retry` | Start a failed module on user action and record another failure |
 | `registry.active.hit` | Check an active module |
 | `registry.active.miss` | Check a failed module |
+| `registry.provider` | Look up a unique service, a conflict and a chosen provider among 128 enabled modules |
+| `registry.conflicts` | List the unresolved conflict among 128 enabled modules with two shared services and one choice |
 | `registry.provider.hit` | Find a service with an available provider |
 | `registry.provider.miss` | Look up a service whose only provider failed |
 | `registry.enabled` | List enabled modules, including a failed one |

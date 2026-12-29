@@ -4,10 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::module::ModuleId;
 
+/// The modules enabled in a workbench and its choices of service providers.
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    /// Modules that can start.
+    pub enabled: BTreeSet<ModuleId>,
+    /// The module chosen for each service, by short contract name.
+    pub providers: BTreeMap<String, ModuleId>,
+}
+
 /// Tracks modules, their load state and the services they provide.
 #[derive(Debug)]
 pub struct Registry {
     modules: BTreeMap<ModuleId, Module>,
+    choices: BTreeMap<String, ModuleId>,
     last_load: u64,
 }
 
@@ -27,6 +37,10 @@ enum State {
 }
 
 impl State {
+    fn available(&self) -> bool {
+        !matches!(self, Self::Disabled | Self::Down)
+    }
+
     fn load(&self) -> Option<LoadId> {
         match self {
             Self::Loading(load) | Self::Active(load) => Some(*load),
@@ -69,25 +83,26 @@ impl Registry {
     ///
     /// The core resolves identities before building the catalog. IDs match exactly.
     /// All selected modules start inactive.
-    pub fn new(
-        catalog: BTreeMap<ModuleId, BTreeSet<String>>,
-        enabled: &BTreeSet<ModuleId>,
-    ) -> Self {
+    pub fn new(catalog: BTreeMap<ModuleId, BTreeSet<String>>, selection: &Selection) -> Self {
         let modules = catalog
             .into_iter()
             .map(|(id, services)| {
-                let state = if enabled.contains(&id) {
-                    State::Inactive
-                } else {
-                    State::Disabled
-                };
-                (id, Module { services, state })
+                (
+                    id,
+                    Module {
+                        services,
+                        state: State::Disabled,
+                    },
+                )
             })
             .collect();
-        Self {
+        let mut registry = Self {
             modules,
+            choices: BTreeMap::new(),
             last_load: 0,
-        }
+        };
+        registry.select(selection);
+        registry
     }
 
     /// Reserves a first load or a restart requested by the user.
@@ -151,10 +166,11 @@ impl Registry {
 
     /// Applies the workbench selection and lists the modules to stop in ID order.
     /// A newly enabled module starts inactive even if it previously failed.
-    pub fn set_enabled(&mut self, enabled: &BTreeSet<ModuleId>) -> Vec<ModuleId> {
+    pub fn select(&mut self, selection: &Selection) -> Vec<ModuleId> {
+        self.choices.clone_from(&selection.providers);
         let mut stopped = Vec::new();
         for (id, module) in &mut self.modules {
-            if !enabled.contains(id) {
+            if !selection.enabled.contains(id) {
                 if module.state.load().is_some() {
                     stopped.push(id.clone());
                 }
@@ -168,9 +184,13 @@ impl Registry {
 
     /// Enabled modules in ID order, including those that have ended.
     pub fn enabled(&self) -> impl Iterator<Item = &ModuleId> {
+        self.enabled_modules().map(|(id, _)| id)
+    }
+
+    fn enabled_modules(&self) -> impl Iterator<Item = (&ModuleId, &Module)> {
         self.modules
             .iter()
-            .filter_map(|(id, module)| (module.state != State::Disabled).then_some(id))
+            .filter(|(_, module)| module.state != State::Disabled)
     }
 
     /// Returns whether the module is active.
@@ -188,20 +208,48 @@ impl Registry {
     fn available_modules(&self) -> impl Iterator<Item = (&ModuleId, &Module)> {
         self.modules
             .iter()
-            .filter(|(_, module)| !matches!(module.state, State::Disabled | State::Down))
+            .filter(|(_, module)| module.state.available())
     }
 
-    /// Lists providers of a service in ID order. Enabled modules provide
-    /// services before they start and while loading. A module that has
-    /// ended provides nothing until it starts again.
+    /// Lists available candidates in ID order, including modules that have yet
+    /// to start. Use [`Self::provider`] for calls. Never pick from this list.
     pub fn providers(&self, service: &str) -> impl Iterator<Item = &ModuleId> {
         self.available_modules()
             .filter_map(move |(id, module)| module.services.contains(service).then_some(id))
     }
 
-    /// Returns whether a provider is available.
+    /// The chosen provider, or the only enabled provider when none was chosen.
+    /// A module that ends cannot take calls, but still counts in a conflict.
+    pub fn provider(&self, service: &str) -> Option<&ModuleId> {
+        if let Some(chosen) = self.choices.get(service) {
+            let module = self.modules.get(chosen)?;
+            return (module.state.available() && module.services.contains(service))
+                .then_some(chosen);
+        }
+        let mut candidates = self
+            .enabled_modules()
+            .filter(|(_, module)| module.services.contains(service));
+        let (id, module) = candidates.next()?;
+        (module.state.available() && candidates.next().is_none()).then_some(id)
+    }
+
+    /// Services with multiple enabled providers and no choice, in name order.
+    pub fn conflicts(&self) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        let mut conflicts = BTreeSet::new();
+        for (_, module) in self.enabled_modules() {
+            for service in &module.services {
+                if !self.choices.contains_key(service) && !seen.insert(service.as_str()) {
+                    conflicts.insert(service.as_str());
+                }
+            }
+        }
+        conflicts.into_iter().collect()
+    }
+
+    /// Returns whether a call has a single available destination.
     /// Availability grants no permission to call the service.
     pub fn has_provider(&self, service: &str) -> bool {
-        self.providers(service).next().is_some()
+        self.provider(service).is_some()
     }
 }

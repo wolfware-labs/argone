@@ -8,7 +8,7 @@ use argone_policy::chain::Chain;
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
-use argone_policy::registry::LoadId;
+use argone_policy::registry::{LoadId, Selection};
 use futures_executor::block_on;
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
     measure_stop("host.stop.idle", launch().0)?;
 
     let disable = |(host, id, reports): Running| {
-        host.set_enabled(&BTreeSet::new());
+        host.select(&Selection::default());
         assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
     };
     disable(launch().0);
