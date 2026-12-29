@@ -159,8 +159,9 @@ module above can export `argone:text/changes@0.1.0` or
 
 ## Capabilities
 
-A declaration requests permission. It grants nothing. Argone does not
-yet check grants (#30). The reader accepts only these names.
+A declaration requests permission. The policy crate can
+[check grants](access.md) against these declarations. The host does
+not yet call it (#30). The reader accepts only these names.
 
 - `read-files`, `write-files`, `watch-files`, `search` and `read-sources`
 - `write-git` for writes to `.git` and `write-argone` for writes to `.argone`

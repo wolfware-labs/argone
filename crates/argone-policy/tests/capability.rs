@@ -9,6 +9,29 @@ fn a_capability_error_describes_the_problem() {
 }
 
 #[test]
+fn only_access_to_project_files_belongs_to_one_project() {
+    for (name, project) in [
+        ("read-files", true),
+        ("write-files", true),
+        ("write-git", true),
+        ("write-argone", true),
+        ("watch-files", true),
+        ("search", true),
+        ("read-sources", false),
+        ("run-programs", false),
+        ("terminal", false),
+        ("storage", false),
+        ("network:example.com", false),
+    ] {
+        assert_eq!(
+            name.parse::<Capability>().unwrap().is_for_project(),
+            project,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn names_have_one_spelling() {
     for (name, expected) in [
         ("read-files", Capability::ReadFiles),
