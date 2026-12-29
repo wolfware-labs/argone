@@ -1,10 +1,10 @@
-//! Check the contracts a module exports at each start.
+//! Check the contracts a module imports and exports at each start.
 
 use super::support::{
-    BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command,
-    has_saved_code, open, ping_with_exports, provider, wait,
+    ALL_TYPES, ALL_VALUES, BARE_PING, COMMANDS, CONTRACT_TYPES, Files, NESTED_PING, PING,
+    PING_NAME, PING_WITH_TYPES, Reports, WAIT, command, command_interface, contract_ping,
+    has_saved_code, open, ping_with_exports, provider, service, wait,
 };
-use super::support::{COMMANDS, CONTRACT_TYPES, command_interface, contract_ping};
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
 
@@ -322,4 +322,392 @@ fn saved_code_still_needs_the_declared_export() {
     assert_eq!(refused(&host, &reports, &id), missing);
     assert!(has_saved_code(&folder));
     assert_eq!(refused(&host, &reports, &id), missing);
+}
+
+const SERVICE: &str = r#"(instance $contract (export "ping" (func $service)))
+    (export "argone:test/ping@0.1.0" (instance $contract))"#;
+const CALLER: &str = r#"(param "who" (own $caller))"#;
+const OUTCOME: &str = "(result (result (error $refusal)))";
+const BYTES: &str = "(tuple (stream u8) (future (result (error $refusal))))";
+const NEEDS_CALLER: &str = "does not take an owned caller first";
+
+#[derive(Clone, Copy)]
+enum Expected<'a> {
+    Starts,
+    Fails(&'a str),
+    Invalid(&'a str),
+}
+
+use Expected::{Fails, Invalid, Starts};
+
+fn both(types: &str, signature: &str, flat: &str, expected: Expected<'_>) {
+    let import = format!(r#"(import "{PING_NAME}" (instance (export "ping" (func {signature}))))"#);
+    let export = format!("{}{SERVICE}", service(signature, flat));
+    let mut files = Files::new();
+    let component = |body: &str| ping_with_exports(&format!("{CONTRACT_TYPES}{types}{body}"));
+    let consumer = files.add("consumer", &component(&import));
+    let provider = files.add_provider("provider", &component(&export));
+    let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
+        linker
+            .instance(PING_NAME)?
+            .func_new_concurrent("ping", |_, _, _, _| unreachable!())?;
+        Ok(())
+    });
+    for id in [&consumer, &provider] {
+        eprintln!("Checking {id} with {types} {signature}");
+        match expected {
+            Starts => starts(&host, &reports, id),
+            Fails(reason) => assert_eq!(
+                refused(&host, &reports, id),
+                format!("{PING_NAME} ping {reason}"),
+            ),
+            Invalid(reason) => {
+                let message = refused(&host, &reports, id);
+                assert!(message.contains(reason), "{message}");
+            }
+        }
+    }
+}
+
+fn named(name: &str, ty: &str) -> String {
+    format!(r#"(type ${name}-type {ty}) (import "{name}" (type ${name} (eq ${name}-type)))"#)
+}
+
+#[test]
+fn a_contract_function_takes_the_caller_first() {
+    both("", &format!("async {OUTCOME}"), "", Fails(NEEDS_CALLER));
+    both(
+        "",
+        &format!(r#"async (param "who" (borrow $caller)) {OUTCOME}"#),
+        "i32",
+        Fails(NEEDS_CALLER),
+    );
+    both(
+        "",
+        &format!(r#"async (param "id" u32) {CALLER} {OUTCOME}"#),
+        "i32 i32",
+        Fails(NEEDS_CALLER),
+    );
+    for (name, expected) in [
+        ("other:core/callers@0.1.0", Fails(NEEDS_CALLER)),
+        ("argone:core/callers@0.2.0", Fails(NEEDS_CALLER)),
+        ("argone:core/callers@0.1.3", Starts),
+    ] {
+        let types = format!(
+            r#"(import "{name}" (instance $second (export "caller" (type (sub resource)))))
+            (alias export $second "caller" (type $other))"#
+        );
+        both(
+            &types,
+            &format!(r#"async (param "who" (own $other)) {OUTCOME}"#),
+            "i32",
+            expected,
+        );
+    }
+}
+
+#[test]
+fn a_contract_function_is_async() {
+    both(
+        "",
+        &format!("{CALLER} {OUTCOME}"),
+        "i32",
+        Fails("is not async"),
+    );
+}
+
+#[test]
+fn a_contract_function_can_return_a_refusal() {
+    let refused = Fails("cannot return a refusal");
+    for result in ["", "(result u32)", "(result (result u32))"] {
+        both("", &format!("async {CALLER} {result}"), "i32", refused);
+    }
+    let first = r#""busy" "too-large" "unavailable" "not-allowed" "different-type" "unsupported-type" "interrupted""#;
+    for (ty, expected) in [
+        (format!(r#"(enum {first} "answer-lost")"#), refused),
+        (
+            format!(r#"(enum {first} "withheld" "answer-lost")"#),
+            refused,
+        ),
+        (
+            format!(r#"(enum {first} "answer-lost" "withheld" "more")"#),
+            refused,
+        ),
+        (
+            r#"(variant (case "empty") (case "problem" string))"#.into(),
+            refused,
+        ),
+        (
+            r#"(variant (case "empty") (case "problem" $refusal))"#.into(),
+            Starts,
+        ),
+    ] {
+        both(
+            &named("failure", &ty),
+            &format!("async {CALLER} (result (result (error $failure)))"),
+            "i32",
+            expected,
+        );
+    }
+}
+
+fn argument_and_success(types: &str, ty: &str, flat: &str, expected: Expected<'_>) {
+    argument(types, ty, flat, expected);
+    success(types, ty, expected);
+}
+
+fn argument(types: &str, ty: &str, flat: &str, expected: Expected<'_>) {
+    both(
+        types,
+        &format!(r#"async {CALLER} (param "value" {ty}) {OUTCOME}"#),
+        &format!("i32 {flat}"),
+        expected,
+    );
+}
+
+fn success(types: &str, ty: &str, expected: Expected<'_>) {
+    both(
+        types,
+        &format!("async {CALLER} (result (result {ty} (error $refusal)))"),
+        "i32",
+        expected,
+    );
+}
+
+fn in_error(types: &str, ty: &str, expected: Expected<'_>) {
+    let error = named(
+        "failure",
+        &format!(r#"(variant (case "refused" $refusal) (case "other" {ty}))"#),
+    );
+    both(
+        &format!("{types}{error}"),
+        &format!("async {CALLER} (result (result (error $failure)))"),
+        "i32",
+        expected,
+    );
+}
+
+fn deep(types: &str, ty: &str) -> String {
+    let record = named(
+        "entry",
+        &format!(r#"(record (field "id" u32) (field "value" {ty}))"#),
+    );
+    let variant = named("item", r#"(variant (case "empty") (case "entry" $entry))"#);
+    format!("{types}{record}{variant}")
+}
+
+#[test]
+fn only_listed_types_can_cross() {
+    both(ALL_TYPES, ALL_VALUES, "i32", Starts);
+    for (ty, name) in [
+        ("s8", "s8"),
+        ("u8", "u8"),
+        ("s16", "s16"),
+        ("u16", "u16"),
+        ("f32", "f32"),
+        ("char", "char"),
+        (r#"(flags "first" "second")"#, "flags"),
+        ("(own $caller)", "own"),
+        ("(borrow $caller)", "borrow"),
+        ("(future u32)", "future"),
+        ("(stream u32)", "stream"),
+        ("(tuple u32 u32)", "tuple"),
+        ("(list u8)", "list<u8>"),
+        ("(map string u32)", "map"),
+        ("(list u32 2)", "fixed-length list"),
+        ("error-context", "error-context"),
+    ] {
+        let declarations = if name == "flags" {
+            named("value", ty)
+        } else {
+            format!("(type $value {ty})")
+        };
+        let reason = format!("uses a type that cannot cross between modules: {name}");
+        let expected = match name {
+            "map" => Invalid("Maps require the component model map feature"),
+            "fixed-length list" => {
+                Invalid("Fixed-length lists require the component model fixed-length lists feature")
+            }
+            "error-context" => {
+                Invalid("`error-context` requires the component model error-context feature")
+            }
+            _ => Fails(&reason),
+        };
+        let flat = match name {
+            "tuple" | "list<u8>" | "map" | "fixed-length list" => "i32 i32",
+            "f32" => "f32",
+            _ => "i32",
+        };
+        let nested = deep(&declarations, "$value");
+        for (types, value, flat) in [
+            (&declarations, "$value", flat),
+            (&nested, "(list $item)", "i32 i32"),
+        ] {
+            argument(types, value, flat, expected);
+            let result = if name == "borrow" {
+                Invalid("function result cannot contain a `borrow` type")
+            } else {
+                expected
+            };
+            success(types, value, result);
+            in_error(types, value, result);
+        }
+    }
+}
+
+#[test]
+fn a_stream_needs_its_final_result() {
+    for (ty, flat, name) in [
+        ("(stream u8)", "i32", "stream"),
+        ("(tuple (stream u8) (future u32))", "i32 i32", "tuple"),
+        (
+            "(tuple (stream u8) (future (result (error string))))",
+            "i32 i32",
+            "tuple",
+        ),
+        (
+            "(tuple (stream u8) (future (result u32 (error $refusal))))",
+            "i32 i32",
+            "tuple",
+        ),
+        (
+            "(tuple (stream u32) (future (result (error $refusal))))",
+            "i32 i32",
+            "tuple",
+        ),
+        (
+            "(tuple (stream u8) (future (result (error $refusal))) u32)",
+            "i32 i32 i32",
+            "tuple",
+        ),
+    ] {
+        argument_and_success(
+            &format!("(type $value {ty})"),
+            "$value",
+            flat,
+            Fails(&format!(
+                "uses a type that cannot cross between modules: {name}"
+            )),
+        );
+    }
+}
+
+#[test]
+fn a_stream_stands_alone() {
+    argument_and_success("", BYTES, "i32 i32", Starts);
+    both(
+        "",
+        &format!(r#"async {CALLER} (param "a" {BYTES}) (param "b" {BYTES}) {OUTCOME}"#),
+        "i32 i32 i32 i32 i32",
+        Starts,
+    );
+    let nested = Fails("uses a byte stream inside another type");
+    let types = format!("(type $bytes {BYTES})");
+    for (ty, flat) in [
+        ("(list $bytes)", "i32 i32"),
+        ("(option $bytes)", "i32 i32 i32"),
+        ("(result $bytes)", "i32 i32 i32"),
+        ("(result (error $bytes))", "i32 i32 i32"),
+    ] {
+        argument_and_success(&types, ty, flat, nested);
+    }
+    for (ty, flat) in [
+        (r#"(record (field "data" $bytes))"#, "i32 i32"),
+        (r#"(variant (case "data" $bytes))"#, "i32 i32 i32"),
+    ] {
+        argument_and_success(
+            &format!("{types}{}", named("container", ty)),
+            "$container",
+            flat,
+            nested,
+        );
+    }
+    argument_and_success(&deep(&types, "$bytes"), "(list $item)", "i32 i32", nested);
+    in_error(&types, "$bytes", nested);
+}
+
+#[test]
+fn names_have_at_most_forty_bytes() {
+    for name in ["a".repeat(40), "b".repeat(41), "é".repeat(20)] {
+        let too_long = format!("uses a name longer than 40 bytes: {name}");
+        let expected = if !name.is_ascii() {
+            Invalid("is not in kebab case")
+        } else if name.len() == 40 {
+            Starts
+        } else {
+            Fails(&too_long)
+        };
+        for ty in [
+            format!(r#"(record (field "{name}" u32))"#),
+            format!(r#"(variant (case "{name}"))"#),
+            format!(r#"(enum "{name}")"#),
+        ] {
+            argument_and_success(&named("value", &ty), "$value", "i32", expected);
+        }
+    }
+}
+
+#[test]
+fn saved_code_is_checked_again() {
+    let mut files = Files::new();
+    let component = ping_with_exports(&format!(
+        "{CONTRACT_TYPES}{}{SERVICE}",
+        service(&format!("async {OUTCOME}"), "")
+    ));
+    let id = files.add_provider("cached", &component);
+    let folder = files.paths[&id].parent().unwrap().join("code");
+    files.code = Some(folder.clone());
+    let (host, reports) = open(&files);
+    let reason = format!("{PING_NAME} ping {NEEDS_CALLER}");
+    assert_eq!(refused(&host, &reports, &id), reason);
+    assert!(has_saved_code(&folder));
+    assert_eq!(refused(&host, &reports, &id), reason);
+}
+
+#[test]
+fn an_import_needs_a_short_name() {
+    let mut files = Files::new();
+    let component = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "argone:test/ping@0.0.1" (instance (export "ping" (func async {CALLER} {OUTCOME}))))"#
+    ));
+    let id = files.add("consumer", &component);
+    let (host, reports) = open(&files);
+    assert_eq!(
+        refused(&host, &reports, &id),
+        "the module imports argone:test/ping@0.0.1, which is not a contract name"
+    );
+}
+
+#[test]
+fn an_import_must_be_an_interface_of_functions_and_types() {
+    for (item, reason) in [
+        ("(func)", "which is not an interface"),
+        (
+            r#"(instance (export "inner" (instance)))"#,
+            "where inner is not a function or a type",
+        ),
+    ] {
+        let mut files = Files::new();
+        let text = ping_with_exports(&format!(r#"(import "{PING_NAME}" {item})"#));
+        let id = files.add("consumer", &text);
+        let (host, reports) = open(&files);
+        assert_eq!(
+            refused(&host, &reports, &id),
+            format!("the module imports {PING_NAME}, {reason}")
+        );
+    }
+}
+
+#[test]
+fn a_non_argone_interface_can_use_other_signatures() {
+    let mut files = Files::new();
+    let component = ping_with_exports(
+        r#"
+        (instance $plain (export "ping" (func $ping)))
+        (export "other:test/ping@0.1.0" (instance $plain))"#,
+    );
+    let id = files.add("other", &component);
+    let (host, reports) = open(&files);
+    starts(&host, &reports, &id);
 }

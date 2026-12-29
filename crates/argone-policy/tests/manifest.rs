@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use argone_policy::capability::Capability;
 use argone_policy::manifest::{
     Command, CommandRef, Contract, Entry, ExportError, ManifestError, SettingEntry, View, embed,
-    identify, parse, read,
+    identify, is_callers, parse, read,
 };
 use argone_policy::module::{ModuleError, ModuleId, Owner};
 use argone_policy::settings::{
@@ -602,6 +602,24 @@ fn services_accept_any_patch_of_the_declared_version() {
     }
     let empty = parse(HEAD.as_bytes()).unwrap();
     assert_eq!(empty.check_exports([]), Ok(()));
+}
+
+#[test]
+fn only_the_callers_interface_at_a_supported_patch_matches() {
+    for name in ["argone:core/callers@0.1.0", "argone:core/callers@0.1.3"] {
+        assert!(is_callers(name), "{name}");
+    }
+    for name in [
+        "argone:core/callers@0.2.0",
+        "argone:core/callers@1.1.0",
+        "argone:core/callers@0.1",
+        "argone:core/callers@0.1.0-rc.1",
+        "argone:core/callers",
+        "argone:core/commands@0.1.0",
+        "argone:test/callers@0.1.0",
+    ] {
+        assert!(!is_callers(name), "{name}");
+    }
 }
 
 #[test]

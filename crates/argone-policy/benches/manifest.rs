@@ -112,6 +112,18 @@ fn contracts() -> io::Result<()> {
 }
 
 fn exports() -> io::Result<()> {
+    let callers = || {
+        black_box([
+            "argone:core/callers@0.1.3",
+            "argone:core/callers@0.2.0",
+            "argone:core/callers@0.1",
+            "argone:test/callers@0.1.0",
+        ])
+        .map(manifest::is_callers)
+    };
+    assert_eq!(callers(), [true, false, false, false]);
+    bench::measure("manifest.callers", 100_000, callers)?;
+
     let mut text =
         format!("{SMALL}[[commands]]\nid='greet'\nlabel='Hello'\nrequires=[]\nreveals=[]\n");
     let commands = manifest::parse(text.as_bytes()).unwrap();

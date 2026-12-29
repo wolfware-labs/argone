@@ -221,18 +221,45 @@ pub const CONTRACT_TYPES: &str = r#"
         (export "refusal" (type (eq $cases)))))
     (alias export $contracts "refusal" (type $refusal))"#;
 
-pub fn contract_ping(exports: &str) -> String {
-    ping_with_exports(&format!(
-        r#"{CONTRACT_TYPES}
-        (core module $service
-            (func (export "ping") (param i32) (result i32) i32.const 0)
-            (func (export "callback") (param i32 i32 i32) (result i32) i32.const 0))
+pub const ALL_TYPES: &str = r#"
+    (type $choice-type (variant (case "missing") (case "value" (option (list string)))))
+    (import "choice" (type $choice (eq $choice-type)))
+    (type $data-type (record
+        (field "flag" bool) (field "count" u32) (field "index" u64)
+        (field "change" s32) (field "distance" s64) (field "ratio" f64)
+        (field "choice" $choice) (field "status" (result bool (error $refusal)))))
+    (import "data" (type $data (eq $data-type)))
+    (type $bytes (tuple (stream u8) (future (result (error $refusal)))))"#;
+
+pub const ALL_VALUES: &str = r#"async (param "who" (own $caller)) (param "data" $data)
+    (param "bytes" $bytes) (param "more" $bytes) (result (result $bytes (error $refusal)))"#;
+
+pub fn service(signature: &str, flat: &str) -> String {
+    let asynchronous = if signature.starts_with("async") {
+        r#"async (callback (core func $service "callback"))"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(core module $service
+            (memory (export "memory") 1)
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32) unreachable)
+            (func (export "ping") (param {flat}) (result i32) unreachable)
+            (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
         (core instance $service (instantiate $service))
-        (func $service async (param "who" (own $caller)) (result (result (error $refusal)))
+        (func $service {signature}
             (canon lift (core func $service "ping")
-                async (callback (core func $service "callback"))))
-        {exports}"#
-    ))
+                (memory (core memory $service "memory"))
+                (realloc (core func $service "realloc")) {asynchronous}))"#
+    )
+}
+
+pub fn contract_ping(exports: &str) -> String {
+    let ping = service(
+        r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#,
+        "i32",
+    );
+    ping_with_exports(&format!("{CONTRACT_TYPES}{ping}{exports}"))
 }
 
 pub fn provider(contracts: &[&str]) -> String {
