@@ -1,3 +1,5 @@
+//! Count the bytes in a contract request or answer.
+
 use crate::{ByteStream, Refusal};
 use argone_abi::{MESSAGE_BYTES, VALUE_BYTES};
 

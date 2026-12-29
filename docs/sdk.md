@@ -226,7 +226,10 @@ arguments, such as the part number. For bytes, use a stream.
 ### Check the end of a stream
 
 Call `send` only inside an exported async call. Outside one it panics.
-Its closure can keep writing after the function answers. Each `write`
+Pass the stream to another module. If a module reads its own stream
+to the end, the runtime stops that module.
+
+The closure can keep writing after the function answers. Each `write`
 waits for the reader to take the bytes. Use `?` to stop if the reader
 leaves.
 
@@ -256,6 +259,8 @@ Here it returns `TooLarge` above 1 MiB. A writer that returns
 
 Later calls to `next` repeat the same final result, including an error.
 Finish each read. Dropping the pending read can lose bytes.
+Dropping a pending write can also lose bytes. If you drop one, the
+closure passed to `send` must return `Err(Stopped)`.
 
 ### Decide whether to retry
 

@@ -1,3 +1,5 @@
+//! State that a module instance keeps between calls.
+
 use std::sync::Mutex;
 
 /// A value shared by calls to the same module instance.

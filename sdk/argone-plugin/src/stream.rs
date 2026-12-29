@@ -1,3 +1,5 @@
+//! Send bytes between modules and check that the transfer finished.
+
 use crate::bindings::{wit_future, wit_stream};
 use crate::{ByteStream, Refusal};
 use std::fmt;
@@ -5,6 +7,13 @@ use wit_bindgen::{StreamResult, StreamWriter, spawn_local};
 
 /// Start a byte stream inside an exported async call. The writer can keep
 /// running after the call answers. Returning [`Stopped`] interrupts the stream.
+///
+/// Send the stream to another module. If the sender reads its own stream
+/// to the end, the runtime stops the module.
+///
+/// # Panics
+///
+/// Panics outside an exported async call.
 pub fn send<F>(write: impl FnOnce(Writer) -> F + 'static) -> ByteStream
 where
     F: Future<Output = Result<(), Stopped>> + 'static,
@@ -37,6 +46,8 @@ impl std::error::Error for Stopped {}
 
 impl Writer {
     /// Wait until the reader takes all the bytes or leaves.
+    /// Dropping a pending write can lose bytes. If you drop one, the closure
+    /// passed to [`send`] must return `Err(Stopped)`.
     pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), Stopped> {
         if self.0.write_all(bytes).await.is_empty() {
             Ok(())
