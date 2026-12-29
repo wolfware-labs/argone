@@ -4,7 +4,7 @@ Build the [sample plugin](../sdk/sample/) and turn it into one WebAssembly
 file. Its `greet` command writes a line to the module log. You can run the
 command in the host tests. Argone's window cannot run commands yet, and
 modules have no access to settings yet. Two WebAssembly modules can
-call each other using plain values.
+call each other using plain values and byte streams.
 
 ## Try the command
 
@@ -138,9 +138,8 @@ Entering the same state from inside the closure or initializer panics.
 The [caller](../crates/argone-core/guests/examples/contracts.rs) and
 [provider](../crates/argone-core/guests/examples/provider.rs) share a
 WIT contract. They run in separate stores. Run the first test suite
-to see plain values cross between them. For now a stream argument or
-stream answer gives `unsupported-type` before the provider runs. The
-second suite tries streams against a
+to see plain values and streams cross between them. The second suite
+tries streams against a
 [test host](../crates/argone-core/src/host/tests/support/notes.rs).
 
 ```sh
@@ -187,8 +186,9 @@ result or error does not load.
 Keep each record field name and case name within 40 UTF-8 bytes.
 A field holding an enum or variant can carry two names at once. For
 binary data use `byte-stream`, which pairs a stream of bytes with its
-final result. For now, try this with the test host. Calls between
-modules support plain values only.
+final result. The [host checks grants](wasm-host.md#send-a-byte-stream)
+before handing over each piece, even when those bytes are already
+waiting in the buffer.
 
 ### Check the size before sending
 
@@ -228,7 +228,10 @@ Use the same form for enums, with no payloads.
   each value inside. An absent payload adds nothing.
 - Add a string's UTF-8 byte length. An empty string costs 64 bytes.
 - Count a byte stream as three values, or 192 bytes. Its contents
-  travel separately.
+  travel separately. The host also reserves 64 KiB of the caller's
+  total for each stream, including a possible stream answer. This
+  [buffer](wasm-host.md#what-a-request-costs) falls outside `check_size`,
+  so even a call that passes the check can return `busy`.
 
 A list of 524,287 `u32` values uses exactly 32 MiB. For more numbers,
 send several calls with a smaller list in each. Leave room for other
@@ -237,12 +240,15 @@ arguments, such as the part number. For bytes, use a stream.
 ### Check the end of a stream
 
 Call `send` only inside an exported async call. Outside one it panics.
-Pass the stream to another module. If a module reads its own stream
-to the end, the runtime stops that module.
+Pass the stream through a contract call. Even a call to your own
+service gives the reader a new stream. Reading the original stream
+directly to the end in the same module stops that module.
 
 The closure can keep writing after the function answers. Each `write`
-waits for the reader to take the bytes. Use `?` to stop if the reader
-leaves.
+waits for room in the host's buffer. Use `?` to stop if the reader
+leaves. The SDK reports success only after the writer finishes.
+A writer that reports success early and then stops can make a short
+stream look complete. The host cannot detect that mistake.
 
 ```rust
 use argone_plugin::{ByteStream, Reader, Refusal, send};
