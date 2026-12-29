@@ -100,10 +100,16 @@ and keeps its own copy. Read and update stores off the UI thread.
 ### Choosing a folder and file
 
 Use [`argone_policy::folder::settings()`](../crates/argone-policy/src/folder.rs)
-to get the folder for your settings. Trust, grants and other shared
-stores have no assigned locations yet. The caller chooses a separate
-folder for [compiled modules](wasm-host.md#compiled-code). It passes
-the same checks as the settings folder.
+to get the folder for your settings. Use `argone_policy::folder::access()`
+for the folder that holds [grants](access.md) in `access.toml`. On Linux,
+it is `$XDG_STATE_HOME/argone` if the variable names an absolute path,
+otherwise `~/.local/state/argone`. This keeps grants local when you copy
+your configuration. On macOS and Windows, grants and settings share
+the folder in the table below.
+
+Trust and program approvals have no assigned locations yet. The caller
+chooses a separate folder for [compiled modules](wasm-host.md#compiled-code).
+It passes the same checks as the settings folder.
 
 | System | Settings folder | What Argone checks for every store |
 |---|---|---|
@@ -111,7 +117,7 @@ the same checks as the settings folder.
 | macOS | `~/Library/Application Support/argone` | The Linux rules apply. If the folder has an access list, every entry must deny access. |
 | Windows | `%LOCALAPPDATA%\argone` | Only you, SYSTEM or Administrators may own the folder or have access. |
 
-If no absolute path is available, the function returns an error.
+If no absolute path is available, the lookup returns an error.
 On Windows, Argone refuses a folder with no access list or an entry
 it cannot interpret. It accepts the special CREATOR OWNER and
 OWNER RIGHTS entries for the owner.

@@ -30,6 +30,25 @@ pub enum Capability {
     Network(String),
 }
 
+impl Capability {
+    /// Whether a grant for this capability belongs to one project.
+    pub fn is_for_project(&self) -> bool {
+        match self {
+            Self::ReadFiles
+            | Self::WriteFiles
+            | Self::WriteGit
+            | Self::WriteArgone
+            | Self::WatchFiles
+            | Self::Search => true,
+            Self::ReadSources
+            | Self::RunPrograms
+            | Self::Terminal
+            | Self::Storage
+            | Self::Network(_) => false,
+        }
+    }
+}
+
 impl FromStr for Capability {
     type Err = CapabilityError;
 
