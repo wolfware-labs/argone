@@ -37,9 +37,9 @@ pub struct Allowance {
     pub requests: usize,
     /// Maximum outstanding requests or events with one peer.
     pub requests_per_peer: usize,
-    /// Total bytes for requests or events. Request bytes include answers.
+    /// Total bytes for events or for requests plus their answers.
     pub bytes: usize,
-    /// Bytes for requests or events with one peer. Request bytes include answers.
+    /// Bytes with one peer. Count each event or the larger of each request and its answer.
     pub bytes_per_peer: usize,
 }
 

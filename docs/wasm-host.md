@@ -216,8 +216,11 @@ running. If it never drops them, it stays full until it is stopped.
 | All receivers together | 256 | 128 MiB |
 | Any one receiver | 64 | 32 MiB |
 
-One silent receiver can use its share. Four can use the entire
-allowance. Other callers have their own limits.
+For each request, the receiver's share counts the larger of the request
+and its answer. The caller's total counts both. A 32 MiB request with a
+32 MiB answer uses 32 MiB of the receiver's share and 64 MiB of the
+caller's total. Two such exchanges with different receivers can fill
+the caller's byte allowance. Other callers have their own limits.
 
 A receiver has 512 places for requests and events together. A queued
 request takes a place, as does an unread answer. Eight callers with
@@ -228,7 +231,7 @@ handle limit.
 
 ## How the workbench shares memory
 
-The default budgets are 512 MiB for requests and answers and 128 MiB
+The default budgets are 512 MiB for requests plus answers and 128 MiB
 for events. The host divides half of each budget equally among its
 accounts and shares the rest. An account uses its own part first.
 The number of accounts stays fixed for the life of the workbench.
@@ -259,6 +262,11 @@ The two budgets cover up to 640 MiB of reported sizes. They exclude
 request bookkeeping, the stores and data in transit before the host
 knows its size. Each module can have one such copy of up to 64 MiB.
 If 100 modules copy that much at once, the copies can add 6,400 MiB.
+
+During a contract call, Wasmtime keeps the sender's arguments until
+the answer arrives. The host counts the request once and makes a
+second copy for the receiver. It drops that copy before charging
+the answer.
 
 ## Events
 

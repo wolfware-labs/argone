@@ -9,6 +9,7 @@ use super::support::{CALLERS, simple_request, swap_call};
 use crate::host::table::Origin;
 use crate::host::{Allowance, Ended, Limits, Module, Permits, RequestError, engine};
 use crate::host::{Answer, Call, Permit, State, start};
+use argone_abi::MESSAGE_BYTES;
 use argone_policy::chain::Chain;
 use argone_policy::module::{Identity, Owner};
 use futures_channel::oneshot;
@@ -633,6 +634,62 @@ fn large_requests_are_limited_by_bytes() {
 }
 
 #[test]
+fn a_full_request_still_gets_its_answer() {
+    let permits = test_permits(Limits::default());
+    let (receiver, _) = module(PING, |_| Ok(()));
+    let (send, ran) = mpsc::channel();
+    let request = |answer| {
+        let send = send.clone();
+        simple_request(
+            &receiver,
+            permits.take(peer(0), MESSAGE_BYTES).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    Ok((42, answer))
+                })
+            }),
+        )
+    };
+    let unread = request(MESSAGE_BYTES);
+    ran.recv_timeout(WAIT).unwrap();
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+    assert_eq!(permits.usage().1, 2 * MESSAGE_BYTES);
+    assert_eq!(wait(unread), Ok(42));
+    assert_eq!(
+        wait(request(MESSAGE_BYTES + 1)),
+        Err(RequestError::AnswerDropped)
+    );
+    assert_eq!(permits.usage().1, 0);
+}
+
+#[test]
+fn an_answer_over_the_total_is_dropped() {
+    let permits = small();
+    let mut request = permits.take(peer(0), 6).unwrap();
+    assert_eq!(request.grow(7), Err(RequestError::AnswerDropped));
+    assert_eq!(permits.usage().1, 6);
+    assert_eq!(request.grow(6), Ok(()));
+    assert_eq!(permits.usage().1, 12);
+}
+
+#[test]
+fn both_counts_come_back() {
+    let permits = small();
+    let _held = permits.take(peer(0), 1).unwrap();
+    for (request, answer) in [(3, 7), (7, 3)] {
+        let mut permit = permits.take(peer(0), request).unwrap();
+        assert_eq!(permit.grow(answer), Ok(()));
+        assert_eq!(permits.usage().1, 11);
+        assert_eq!(permits.take(peer(0), 1).err(), Some(RequestError::Busy));
+        assert!(permits.take(peer(1), 1).is_ok());
+        drop(permit);
+        assert_eq!(permits.usage().1, 1);
+        assert!(permits.take(peer(0), 7).is_ok());
+    }
+}
+
+#[test]
 fn an_answer_is_charged_to_its_caller() {
     let permits = small();
     let (receiver, _) = module(PING, |_| Ok(()));
@@ -645,7 +702,7 @@ fn an_answer_is_charged_to_its_caller() {
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
-                    Ok((42, 4))
+                    Ok((42, 8))
                 })
             }),
         )
