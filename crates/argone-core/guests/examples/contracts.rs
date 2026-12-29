@@ -8,6 +8,8 @@ use bindings::argone::test::notes::{self, Entry, Kind};
 use bindings::argone::test::values::{self, Change, Failure, Note, Shade};
 use bindings::exports::argone::test::notes as provider;
 
+mod streams;
+
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
 mod bindings {
     wit_bindgen::generate!({
@@ -234,7 +236,36 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
 }
 
 async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
+    if let Some((direction @ ("upload" | "download"), mode)) = command.split_once('-') {
+        let sizes: &[u32] = match mode {
+            "sizes" => &[0, 1, 65_536, 65_537, 1 << 20],
+            "slow" => &[16 << 20],
+            "tiny" | "gather" => &[65_536],
+            "transfer" => &[1 << 20],
+            "withdraw" => &[131_073],
+            "charge" | "lost" | "refused" | "withdraw-first" | "stop-writer" | "stop-reader" => {
+                &[1]
+            }
+            "refused-large" | "lost-large" | "stop-writer-large" | "stop-reader-large" => &[65_537],
+            _ => &[1, 65_537],
+        };
+        for &size in sizes {
+            if direction == "upload" {
+                let stream = streams::write(who.copy(), mode, size);
+                values::upload(who.copy(), mode.into(), size, stream).await?;
+            } else {
+                let stream = values::download(who.copy(), mode.into(), size).await?;
+                streams::read(who.copy(), mode, size, stream).await;
+            }
+        }
+        return Ok(());
+    }
     match command {
+        "four" => {
+            let empty = || send(|_| async { Ok(()) });
+            values::four(who, empty(), empty(), empty(), empty()).await
+        }
+        "wrong-stream" => copies::download(who).await.map(drop),
         "alive" => Ok(()),
         "patch" => {
             assert_eq!(copies::number(who, 21).await?, 21);

@@ -19,6 +19,7 @@ const REFUSALS: [(&str, Refusal); 9] = [
 pub(super) fn size(value: &Val) -> usize {
     let contents = match value {
         Val::String(text) => text.len(),
+        Val::Tuple(_) => 2 * VALUE_BYTES,
         Val::List(items) => items.iter().map(size).fold(0, usize::saturating_add),
         Val::Record(fields) => fields
             .iter()

@@ -43,6 +43,8 @@ impl Pair {
         }
         assert_eq!(self.run("alive"), Ok(()));
         assert_eq!(self.calls(), expected);
+        assert_eq!(self.host.usage(&self.sender).0, 0);
+        assert_eq!(self.host.usage(&self.sender).1, 0);
     }
 }
 
@@ -143,11 +145,267 @@ fn a_copy_above_the_store_limit_ends_only_its_sender() {
 }
 
 #[test]
-fn a_stream_is_refused_before_the_provider_runs() {
+fn a_module_can_stream_to_its_own_service() {
     let pair = Pair::new(false, false);
-    for name in ["empty", "write"] {
-        assert_eq!(pair.run(name), Err("Refusal::UnsupportedType".into()));
+    let mut selection = pair.selection();
+    selection
+        .providers
+        .insert(NOTES.into(), pair.sender.clone());
+    pair.host.select(&selection);
+    for name in ["empty", "write", "read"] {
+        assert_eq!(pair.run(name), Ok(()), "{name}");
         pair.check_alive(0);
+    }
+}
+
+#[test]
+fn every_byte_and_the_final_result_cross_both_ways() {
+    for direction in ["upload", "download"] {
+        let pair = Pair::new(false, false);
+        for (mode, count) in [("sizes", 5), ("busy", 7), ("interrupt", 9)] {
+            let name = format!("{direction}-{mode}");
+            assert_eq!(pair.run(&name), Ok(()), "{name}");
+            pair.check_alive(count);
+        }
+    }
+}
+
+fn release_both(pauses: &Receiver<Observed>, while_paused: impl FnOnce()) {
+    let (first, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+    let (second, other) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+    assert_ne!(first.modules().len(), second.modules().len());
+    while_paused();
+    resume.send(()).unwrap();
+    other.send(()).unwrap();
+}
+
+#[test]
+fn canceling_one_read_keeps_the_stream_open() {
+    for name in ["upload-cancel", "download-cancel"] {
+        let (pair, pauses) = observed(Limits::default(), false);
+        let answer = pair.host.run_command(&pair.sender, name);
+        for _ in 0..2 {
+            release_both(&pauses, || {});
+        }
+        assert_eq!(wait(answer), Ok(Ok(())));
+        pair.check_alive(2);
+    }
+}
+
+#[test]
+fn a_dropped_reader_stops_the_next_write() {
+    for name in ["upload-drop", "download-drop"] {
+        let (pair, pauses) = observed(Limits::default(), false);
+        let answer = pair.host.run_command(&pair.sender, name);
+        for _ in 0..2 {
+            pauses.recv_timeout(WAIT).unwrap().1.send(()).unwrap();
+        }
+        assert_eq!(wait(answer), Ok(Ok(())));
+        pair.check_alive(2);
+    }
+}
+
+#[test]
+fn a_withdrawn_grant_ends_an_open_stream() {
+    for upload in [true, false] {
+        let mut files = Files::new();
+        let sender = sender(&mut files);
+        let provider = provider(&mut files, "test.provider", upload, !upload);
+        let (pair, pauses) = Pair::open(files, sender, provider, Limits::default());
+        let direction = if upload { "upload" } else { "download" };
+        for (mode, calls) in [("withdraw", 1), ("withdraw-first", 2)] {
+            pair.grant_all();
+            let name = format!("{direction}-{mode}");
+            let answer = pair.host.run_command(&pair.sender, &name);
+            release_both(&pauses, || {
+                pair.grants
+                    .withdraw(&pair.identity(&pair.sender), &NETWORK.parse().unwrap())
+                    .unwrap();
+            });
+            assert_eq!(wait(answer), Ok(Ok(())));
+            pair.check_alive(calls);
+        }
+    }
+}
+
+#[test]
+fn waiting_bytes_need_one_check() {
+    for name in ["upload-gather", "download-gather"] {
+        let (pair, pauses) = observed(Limits::default(), true);
+        pair.large_grants();
+        let answer = pair.host.run_command(&pair.sender, name);
+        release_both(&pauses, || {});
+        assert_eq!(wait(answer), Ok(Ok(())));
+        assert_eq!(pair.host.stream_stats(), (65_536, 1));
+        pair.check_alive(1);
+    }
+}
+
+#[test]
+fn a_slow_reader_holds_the_writer_back() {
+    for name in ["upload-slow", "download-slow"] {
+        let (pair, pauses) = observed(Limits::default(), false);
+        let answer = pair.host.run_command(&pair.sender, name);
+        let (_, resume) = pauses.recv_timeout(WAIT).unwrap();
+        let start = std::time::Instant::now();
+        while pair.host.stream_stats().0 == 0 {
+            assert!(start.elapsed() < WAIT);
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(pair.host.stream_stats(), (65_536, 0));
+        resume.send(()).unwrap();
+        assert_eq!(wait(answer), Ok(Ok(())));
+        assert_eq!(pair.host.stream_stats().0, 65_536);
+        pair.check_alive(1);
+    }
+}
+
+#[test]
+fn tiny_pieces_do_not_pile_up() {
+    for name in ["upload-tiny", "download-tiny"] {
+        let pair = Pair::new(false, false);
+        run_with_limit(&pair.host, &pair.sender, name, LARGE_WAIT).unwrap();
+        pair.check_alive(1);
+    }
+}
+
+#[test]
+fn open_streams_are_charged() {
+    const BUFFER: usize = 65_536;
+    for (name, count, message) in [("four", 4, 768), ("download-charge", 1, 134)] {
+        let bytes = count * BUFFER + message;
+        let (pair, pauses) = observed(
+            Limits {
+                requests: Allowance {
+                    bytes: bytes + 256,
+                    bytes_per_peer: 768,
+                    ..Limits::default().requests
+                },
+                ..Limits::default()
+            },
+            false,
+        );
+        let answer = pair.host.run_command(&pair.sender, name);
+        let (_, resume) = pauses.recv_timeout(WAIT).unwrap();
+        assert_eq!(pair.host.usage(&pair.sender).1, bytes);
+        resume.send(()).unwrap();
+        if count == 1 {
+            let (_, resume) = pauses.recv_timeout(WAIT).unwrap();
+            assert_eq!(pair.host.usage(&pair.sender).1, bytes + 256);
+            resume.send(()).unwrap();
+        }
+        assert_eq!(wait(answer), Ok(Ok(())));
+        pair.check_alive(1);
+
+        let caller = Caller::get(&pair.host, &pair.sender);
+        let (resume, held) = futures_channel::oneshot::channel();
+        let hold = pair.host.request(
+            &pair.sender,
+            caller.source(),
+            257,
+            without_caller(Box::new(move |_, _| {
+                Box::pin(async move {
+                    held.await.unwrap();
+                    Ok(((), 0))
+                })
+            })),
+        );
+        assert_eq!(pair.run(name), Err("Refusal::Busy".into()));
+        resume.send(()).unwrap();
+        assert_eq!(wait(hold), Ok(()));
+        pair.check_alive(1);
+
+        let (small, _) = observed(
+            Limits {
+                requests: Allowance {
+                    bytes: bytes - 1,
+                    ..Limits::default().requests
+                },
+                ..Limits::default()
+            },
+            false,
+        );
+        assert_eq!(small.run(name), Err("too-large".into()));
+        small.check_alive(0);
+    }
+}
+
+#[test]
+fn a_refused_or_lost_stream_has_no_reader() {
+    for (name, error, count, bytes) in [
+        ("upload-refused", "too-large", 0, 132),
+        ("upload-refused-large", "too-large", 0, 138),
+        ("download-lost", "Refusal::AnswerLost", 1, 132),
+        ("download-lost-large", "Refusal::AnswerLost", 1, 138),
+    ] {
+        let (pair, pauses) = observed(
+            Limits {
+                requests: Allowance {
+                    bytes: 65_536 + bytes,
+                    ..Limits::default().requests
+                },
+                ..Limits::default()
+            },
+            false,
+        );
+        assert_eq!(pair.run(name), Err(error.into()));
+        pauses.recv_timeout(WAIT).unwrap().1.send(()).unwrap();
+        pair.check_alive(count);
+    }
+    let (pair, pauses) = observed(Limits::default(), true);
+    assert_eq!(
+        pair.run("upload-refused"),
+        Err("Refusal::NotAllowed".into())
+    );
+    pauses.recv_timeout(WAIT).unwrap().1.send(()).unwrap();
+    pair.check_alive(0);
+    let pair = Pair::new(false, false);
+    assert_eq!(
+        pair.run("download-error"),
+        Err("Refusal::Interrupted".into())
+    );
+    pair.check_alive(1);
+    let pair = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    assert_eq!(
+        pair.run("wrong-stream"),
+        Err("Refusal::DifferentType".into())
+    );
+    pair.check_alive(0);
+}
+
+#[test]
+fn stopping_either_end_closes_the_stream() {
+    for direction in ["upload", "download"] {
+        for end in ["reader", "writer"] {
+            for suffix in ["", "-large"] {
+                let (pair, pauses) = observed(Limits::default(), false);
+                let name = format!("{direction}-stop-{end}{suffix}");
+                let answer = pair.host.run_command(&pair.sender, &name);
+                let (chain, mut paused) = pauses.recv_timeout(WAIT).unwrap();
+                let sender = (direction == "upload") == (end == "writer");
+                let stopped = if sender { &pair.sender } else { &pair.provider };
+                assert_eq!(chain.modules().last().unwrap().id(), stopped, "{name}");
+                pair.host.stop(stopped);
+                let paused = wait(async move {
+                    paused.cancellation().await;
+                    paused
+                });
+                assert!(paused.send(()).is_err());
+                let (other, resume) = pauses.recv_timeout(WAIT).unwrap();
+                assert_ne!(other.modules().last().unwrap().id(), stopped, "{name}");
+                resume.send(()).unwrap();
+                let expected = if sender {
+                    Err(RequestError::Interrupted)
+                } else if end == "reader" {
+                    Ok(Err("Refusal::Interrupted".into()))
+                } else {
+                    Ok(Ok(()))
+                };
+                assert_eq!(wait(answer), expected, "{name}");
+                pair.host.restart(stopped);
+                pair.check_alive(u32::from(sender));
+            }
+        }
     }
 }
 

@@ -28,7 +28,7 @@ interface notes {
 
 interface values {
     use argone:core/callers@0.1.0.{caller};
-    use argone:core/contracts@0.1.0.{refusal};
+    use argone:core/contracts@0.1.0.{byte-stream, refusal};
 
     record note { id: u32, title: string }
     enum shade { light, dark }
@@ -54,11 +54,14 @@ interface values {
     refuse: async func(who: caller) -> result<_, refusal>;
     fail: async func(who: caller, mode: u32) -> result<_, failure>;
     data: async func(who: caller) -> result<refusal, refusal>;
+    upload: async func(who: caller, mode: string, size: u32, bytes: byte-stream) -> result<_, refusal>;
+    download: async func(who: caller, mode: string, size: u32) -> result<byte-stream, refusal>;
+    four: async func(who: caller, a: byte-stream, b: byte-stream, c: byte-stream, d: byte-stream) -> result<_, refusal>;
 }
 
 interface copies {
     use argone:core/callers@0.1.0.{caller};
-    use argone:core/contracts@0.1.0.{refusal};
+    use argone:core/contracts@0.1.0.{byte-stream, refusal};
 
     number: async func(who: caller, value: u32) -> result<u32, refusal>;
     signed: async func(who: caller, other: s32) -> result<s32, refusal>;
@@ -66,9 +69,12 @@ interface copies {
     large: async func(who: caller, value: u32) -> result<u64, refusal>;
     text: async func(who: caller, value: string) -> result<u32, refusal>;
     absent: async func(who: caller) -> result<_, refusal>;
+    download: async func(who: caller) -> result<byte-stream, refusal>;
 }
 
 world contracts {
+    use argone:core/callers@0.1.0.{caller};
+    import observed: async func(who: caller);
     import notes;
     import values;
     import copies;

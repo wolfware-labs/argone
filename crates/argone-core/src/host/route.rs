@@ -1,6 +1,8 @@
 //! Deliver contract imports to the provider chosen for this workbench.
 
+use super::pipe::{CAPACITY, Check, Pipe};
 use super::refusal::Refusal;
+use super::request::Request;
 use super::shape::{is_stream, refusal, replace_refusal, size};
 use super::{Call, RequestError, Source, State};
 use argone_policy::chain::Chain;
@@ -14,7 +16,53 @@ struct Import {
     interface: String,
     name: String,
     error: Type,
-    streams: bool,
+    buffers: usize,
+}
+
+enum Reply {
+    Value(Val),
+    Stream(Pipe),
+}
+
+struct Arguments {
+    params: Vec<Val>,
+    streams: Vec<(usize, Pipe)>,
+}
+
+impl Arguments {
+    fn take(
+        cx: &Accessor<State>,
+        args: &[Val],
+        request: &Arc<Request>,
+        check: impl FnOnce() -> Check,
+    ) -> wasmtime::Result<Self> {
+        let mut params = Vec::with_capacity(args.len() + 1);
+        let mut streams = Vec::new();
+        params.push(Val::Bool(false));
+        if args.iter().any(|value| matches!(value, Val::Tuple(_))) {
+            let check = Arc::new(check());
+            for value in args {
+                if let Val::Tuple(pair) = value {
+                    let pipe = Pipe::take(cx, pair, request, check.clone())?;
+                    streams.push((params.len(), pipe));
+                    params.push(Val::Bool(false));
+                } else {
+                    params.push(value.clone());
+                }
+            }
+        } else {
+            params.extend_from_slice(args);
+        }
+        Ok(Self { params, streams })
+    }
+
+    fn open(mut self, cx: &Accessor<State>, who: Resource<Chain>) -> wasmtime::Result<Vec<Val>> {
+        self.params[0] = Val::Resource(cx.with(|store| who.try_into_resource_any(store))?);
+        for (index, pipe) in self.streams {
+            self.params[index] = pipe.open(cx)?;
+        }
+        Ok(self.params)
+    }
 }
 
 pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
@@ -41,17 +89,15 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
                 error: result
                     .err()
                     .expect("the contract check found an error type"),
-                streams: function.params().any(|(_, ty)| is_stream(&ty))
-                    || result.ok().as_ref().is_some_and(is_stream),
+                buffers: (function.params().filter(|(_, ty)| is_stream(ty)).count()
+                    + usize::from(result.ok().as_ref().is_some_and(is_stream)))
+                    * CAPACITY,
             });
             target.func_new_concurrent(name, move |cx, signature, args, results| {
                 let import = import.clone();
                 Box::pin(async move {
                     let (caller, args) = take_caller(cx, args)?;
-                    results[0] = import
-                        .send(cx, signature, caller, args)
-                        .await
-                        .unwrap_or_else(|reason| refusal(&import.error, reason));
+                    results[0] = import.send(cx, signature, caller, args).await?;
                     Ok(())
                 })
             })?;
@@ -66,7 +112,12 @@ fn take_caller<'a>(cx: &Accessor<State>, args: &'a [Val]) -> wasmtime::Result<(C
     };
     cx.with(|mut store| {
         let who = who.try_into_resource(&mut store)?;
-        let chain = store.data_mut().take_caller(who)?;
+        Ok((store.data_mut().take_caller(who)?, args))
+    })
+}
+
+fn close(cx: &Accessor<State>, args: &[Val]) -> wasmtime::Result<()> {
+    cx.with(|mut store| {
         for value in args {
             if let Val::Tuple(pair) = value
                 && let [Val::Stream(bytes), Val::Future(done)] = pair.as_slice()
@@ -75,7 +126,7 @@ fn take_caller<'a>(cx: &Accessor<State>, args: &'a [Val]) -> wasmtime::Result<(C
                 done.clone().close(&mut store)?;
             }
         }
-        Ok((chain, args))
+        Ok(())
     })
 }
 
@@ -85,65 +136,109 @@ impl Import {
         cx: &Accessor<State>,
         signature: ComponentFunc,
         caller: Chain,
-        args: &[Val],
-    ) -> Result<Val, Refusal> {
-        if self.streams {
-            return Err(Refusal::UnsupportedType);
-        }
-        let (answer, chain, reveals) = {
+        mut args: &[Val],
+    ) -> wasmtime::Result<Val> {
+        let reject = |reason| {
+            close(cx, args)?;
+            wasmtime::error::Ok(refusal(&self.error, reason))
+        };
+        let (answer, reveals) = {
             let (host, sender, load) = cx.with(|mut store| {
                 let state = store.data_mut();
                 (state.host(), state.identity().id().clone(), state.load())
             });
-            let host = host.ok_or(Refusal::Unavailable)?;
-            let (provider, contract) = host.provider(&self.service).ok_or(Refusal::Unavailable)?;
+            let Some(host) = host else {
+                return reject(Refusal::Unavailable);
+            };
+            let Some((provider, contract)) = host.provider(&self.service) else {
+                return reject(Refusal::Unavailable);
+            };
             let chain = caller.pass_to(&provider);
             let mut needed = contract.requires;
             needed.extend(contract.reveals.iter().cloned());
-            host.access()
-                .check(&chain, &needed)
-                .map_err(|_| Refusal::NotAllowed)?;
+            if host.access().check(&chain, &needed).is_err() {
+                return reject(Refusal::NotAllowed);
+            }
             let bytes = args.iter().map(size).fold(0, usize::saturating_add);
             let source = Source::Module {
                 caller: &sender,
                 load,
                 chain: &caller,
             };
-            let call = self.clone().call(signature, args);
-            let answer = host.request(provider.id(), source, bytes, call);
-            (answer, chain, contract.reveals)
+            let reveals = Arc::new(Check {
+                chain,
+                needed: contract.reveals,
+            });
+            let answer =
+                host.request_with_buffers(provider.id(), source, bytes, self.buffers, |request| {
+                    let arguments =
+                        Arguments::take(cx, std::mem::take(&mut args), request, || Check {
+                            chain: reveals.chain.clone(),
+                            needed,
+                        })?;
+                    wasmtime::error::Ok(self.clone().call(
+                        signature,
+                        arguments,
+                        request.clone(),
+                        reveals.clone(),
+                    ))
+                })?;
+            if !args.is_empty() {
+                close(cx, args)?;
+            }
+            (answer, reveals)
         };
-        let answer = answer.await.map_err(Refusal::from)?;
-        let host = cx
-            .with(|mut store| store.data_mut().host())
-            .ok_or(Refusal::Unavailable)?;
-        host.access()
-            .check(&chain, &reveals)
-            .map_err(|_| Refusal::Withheld)?;
-        Ok(answer)
+        let answer = match answer.await {
+            Ok(answer) => answer,
+            Err(error) => return Ok(refusal(&self.error, error.into())),
+        };
+        let Some(host) = cx.with(|mut store| store.data_mut().host()) else {
+            return Ok(refusal(&self.error, Refusal::Unavailable));
+        };
+        if host
+            .access()
+            .check(&reveals.chain, &reveals.needed)
+            .is_err()
+        {
+            return Ok(refusal(&self.error, Refusal::Withheld));
+        }
+        match answer {
+            Reply::Value(answer) => Ok(answer),
+            Reply::Stream(pipe) => Ok(Val::Result(Ok(Some(Box::new(pipe.open(cx)?))))),
+        }
     }
 
-    fn call(self: Arc<Self>, signature: ComponentFunc, args: &[Val]) -> Call<Val> {
-        let mut params = Vec::with_capacity(args.len() + 1);
-        params.push(Val::Bool(false));
-        params.extend_from_slice(args);
+    fn call(
+        self: Arc<Self>,
+        signature: ComponentFunc,
+        arguments: Arguments,
+        request: Arc<Request>,
+        reveals: Arc<Check>,
+    ) -> Call<Reply> {
         Box::new(move |cx, instance, who: Resource<Chain>| {
             Box::pin(async move {
                 let function = match self.lookup(cx, instance, &signature) {
                     Ok(function) => function,
                     Err(reason) => {
                         cx.with(|mut store| store.data_mut().take_caller(who))?;
-                        return Ok((refusal(&self.error, reason), 0));
+                        return Ok((Reply::Value(refusal(&self.error, reason)), 0));
                     }
                 };
-                params[0] = Val::Resource(cx.with(|store| who.try_into_resource_any(store))?);
+                let params = arguments.open(cx, who)?;
                 let mut results = [Val::Bool(false)];
                 function.call_concurrent(cx, &params, &mut results).await?;
                 drop(params);
                 let [mut answer] = results;
                 replace_refusal(&self.error, &mut answer);
                 let bytes = size(&answer);
-                Ok((answer, bytes))
+                let reply = if let Val::Result(Ok(Some(value))) = &answer
+                    && let Val::Tuple(pair) = value.as_ref()
+                {
+                    Reply::Stream(Pipe::take(cx, pair, &request, reveals)?)
+                } else {
+                    Reply::Value(answer)
+                };
+                Ok((reply, bytes))
             })
         })
     }

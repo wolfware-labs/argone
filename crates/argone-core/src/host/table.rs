@@ -76,6 +76,8 @@ type Link = dyn Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync;
 type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
 
 struct Workbench {
+    #[cfg(test)]
+    streams: Mutex<(usize, usize)>,
     access: Access,
     engine: TimedEngine,
     limits: Limits,
@@ -287,6 +289,8 @@ impl Host {
             entries,
         };
         let host = Self(Arc::new(Workbench {
+            #[cfg(test)]
+            streams: Mutex::default(),
             access,
             engine,
             limits,
@@ -508,11 +512,26 @@ impl Host {
         bytes: usize,
         call: Call<T>,
     ) -> Answer<T> {
+        let Ok(answer) = self.request_with_buffers(receiver, source, bytes, 0, |_| {
+            Ok::<_, std::convert::Infallible>(call)
+        });
+        answer
+    }
+
+    pub(super) fn request_with_buffers<T: Send + 'static, E>(
+        &self,
+        receiver: &ModuleId,
+        source: Source<'_>,
+        bytes: usize,
+        buffers: usize,
+        make_call: impl FnOnce(&Arc<Request>) -> Result<Call<T>, E>,
+    ) -> Result<Answer<T>, E> {
         let mut table = self.0.table.lock().unwrap();
-        let prepared = self.prepare(&mut table, receiver, source, bytes);
+        let prepared = self.prepare(&mut table, receiver, source, bytes, buffers);
         drop(table);
         let error = match prepared {
             Ok(delivery) => {
+                let call = make_call(&delivery.request)?;
                 let sender = match source {
                     Source::Module { caller, load, .. } => Caller::Module(caller.clone(), load),
                     Source::User | Source::Core => Caller::Core,
@@ -521,10 +540,10 @@ impl Host {
                     delivery
                         .mailbox
                         .deliver(delivery.request, delivery.chain, call, sender);
-                return match source {
+                return Ok(match source {
                     Source::Module { caller, load, .. } => self.track(caller, load, answer),
                     Source::User | Source::Core => answer,
-                };
+                });
             }
             Err(StartError::Request(error)) => error,
             Err(StartError::Launch(error)) => {
@@ -532,8 +551,7 @@ impl Host {
                 RequestError::Unavailable
             }
         };
-        drop(call);
-        Box::pin(async move { Err(error) })
+        Ok(Box::pin(async move { Err(error) }))
     }
 
     fn track<T: Send + 'static>(
@@ -582,6 +600,7 @@ impl Host {
         receiver: &ModuleId,
         source: Source<'_>,
         bytes: usize,
+        buffers: usize,
     ) -> Result<Reserved, StartError> {
         let (payer, cause, chain) = match source {
             Source::User => (&self.0.core, Cause::User, None),
@@ -595,7 +614,7 @@ impl Host {
                 (&entry.account, Cause::Background, Some(chain))
             }
         };
-        let permit = payer.take(receiver.clone(), bytes)?;
+        let permit = payer.take_with_buffers(receiver.clone(), bytes, buffers)?;
         self.reserve(table, receiver, cause, chain, permit)
     }
 
@@ -698,6 +717,22 @@ impl Host {
                 report(&id, end);
             },
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn stream_stats(&self) -> (usize, usize) {
+        *self.0.streams.lock().unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn buffered(&self, bytes: usize) {
+        let mut stats = self.0.streams.lock().unwrap();
+        stats.0 = stats.0.max(bytes);
+    }
+
+    #[cfg(test)]
+    pub(super) fn checked_stream(&self) {
+        self.0.streams.lock().unwrap().1 += 1;
     }
 
     #[cfg(test)]

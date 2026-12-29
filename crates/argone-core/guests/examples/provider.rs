@@ -5,6 +5,8 @@ use bindings::argone::test::notes;
 use bindings::exports::argone::test::{notes as service, values};
 use values::{Change, Failure, Note, Shade};
 
+mod streams;
+
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
 mod bindings {
     wit_bindgen::generate!({
@@ -119,5 +121,38 @@ impl values::Guest for Guest {
     async fn data(_: Caller) -> Result<Refusal, Refusal> {
         called();
         Ok(Refusal::Busy)
+    }
+
+    async fn upload(
+        who: Caller,
+        mode: String,
+        size: u32,
+        bytes: ByteStream,
+    ) -> Result<(), Refusal> {
+        called();
+        streams::read(who, &mode, size, bytes).await;
+        Ok(())
+    }
+
+    async fn download(who: Caller, mode: String, size: u32) -> Result<ByteStream, Refusal> {
+        called();
+        match mode.as_str() {
+            "error" => return Err(Refusal::Busy),
+            "charge" => bindings::observed(who.copy()).await,
+            _ => {}
+        }
+        Ok(streams::write(who, &mode, size))
+    }
+
+    async fn four(
+        who: Caller,
+        _: ByteStream,
+        _: ByteStream,
+        _: ByteStream,
+        _: ByteStream,
+    ) -> Result<(), Refusal> {
+        called();
+        bindings::observed(who).await;
+        Ok(())
     }
 }

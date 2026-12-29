@@ -20,6 +20,44 @@ version = "1.0.0"
 interface = "0.1.0"
 services = [{name = "argone:test/notes@0.1", requires = [], reveals = []}]
 commands = [
+    { id = "four", label = "four", requires = [], reveals = [] },
+    { id = "wrong-stream", label = "wrong-stream", requires = [], reveals = [] },
+    { id = "download-error", label = "download-error", requires = [], reveals = [] },
+    { id = "download-charge", label = "download-charge", requires = [], reveals = [] },
+    { id = "download-lost", label = "download-lost", requires = [], reveals = [] },
+    { id = "upload-refused", label = "upload-refused", requires = [], reveals = [] },
+    { id = "upload-refused-large", label = "upload-refused-large", requires = [], reveals = [] },
+    { id = "download-lost-large", label = "download-lost-large", requires = [], reveals = [] },
+    { id = "upload-withdraw-first", label = "upload-withdraw-first", requires = [], reveals = [] },
+    { id = "download-withdraw-first", label = "download-withdraw-first", requires = [], reveals = [] },
+    { id = "upload-sizes", label = "upload-sizes", requires = [], reveals = [] },
+    { id = "upload-slow", label = "upload-slow", requires = [], reveals = [] },
+    { id = "upload-tiny", label = "upload-tiny", requires = [], reveals = [] },
+    { id = "upload-gather", label = "upload-gather", requires = [], reveals = [] },
+    { id = "upload-transfer", label = "upload-transfer", requires = [], reveals = [] },
+    { id = "upload-withdraw", label = "upload-withdraw", requires = [], reveals = [] },
+    { id = "upload-busy", label = "upload-busy", requires = [], reveals = [] },
+    { id = "upload-interrupt", label = "upload-interrupt", requires = [], reveals = [] },
+    { id = "upload-cancel", label = "upload-cancel", requires = [], reveals = [] },
+    { id = "upload-drop", label = "upload-drop", requires = [], reveals = [] },
+    { id = "upload-stop-writer", label = "upload-stop-writer", requires = [], reveals = [] },
+    { id = "upload-stop-reader", label = "upload-stop-reader", requires = [], reveals = [] },
+    { id = "upload-stop-writer-large", label = "upload-stop-writer-large", requires = [], reveals = [] },
+    { id = "upload-stop-reader-large", label = "upload-stop-reader-large", requires = [], reveals = [] },
+    { id = "download-sizes", label = "download-sizes", requires = [], reveals = [] },
+    { id = "download-slow", label = "download-slow", requires = [], reveals = [] },
+    { id = "download-tiny", label = "download-tiny", requires = [], reveals = [] },
+    { id = "download-gather", label = "download-gather", requires = [], reveals = [] },
+    { id = "download-transfer", label = "download-transfer", requires = [], reveals = [] },
+    { id = "download-withdraw", label = "download-withdraw", requires = [], reveals = [] },
+    { id = "download-busy", label = "download-busy", requires = [], reveals = [] },
+    { id = "download-interrupt", label = "download-interrupt", requires = [], reveals = [] },
+    { id = "download-cancel", label = "download-cancel", requires = [], reveals = [] },
+    { id = "download-drop", label = "download-drop", requires = [], reveals = [] },
+    { id = "download-stop-writer", label = "download-stop-writer", requires = [], reveals = [] },
+    { id = "download-stop-reader", label = "download-stop-reader", requires = [], reveals = [] },
+    { id = "download-stop-writer-large", label = "download-stop-writer-large", requires = [], reveals = [] },
+    { id = "download-stop-reader-large", label = "download-stop-reader-large", requires = [], reveals = [] },
     { id = "patch", label = "patch", requires = [], reveals = [] },
     { id = "wrong-name", label = "wrong-name", requires = [], reveals = [] },
     { id = "wrong-caller", label = "wrong-caller", requires = [], reveals = [] },
@@ -85,6 +123,12 @@ pub fn link_notes(
 ) -> impl Fn(&mut Linker<State>) -> wasmtime::Result<()> {
     move |linker| {
         linker.allow_shadowing(true);
+        linker
+            .root()
+            .func_wrap("observed", |mut store, (who,): (Resource<Chain>,)| {
+                store.data_mut().take_caller(who)?;
+                Ok(())
+            })?;
         let mut notes = linker.instance("argone:test/notes@0.1.0")?;
         for name in ["count", "entries"] {
             let calls = calls.clone();

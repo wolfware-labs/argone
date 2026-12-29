@@ -166,4 +166,13 @@ impl Pair {
                 .unwrap();
         }
     }
+
+    pub fn large_grants(&self) {
+        self.grant_all();
+        let path = self.files.grants_path();
+        let mut text = std::fs::read(&path).unwrap();
+        text.extend_from_slice(b"\n#");
+        text.resize(argone_policy::store::MAX_BYTES as usize - 1, b'x');
+        std::fs::write(path, text).unwrap();
+    }
 }
