@@ -58,9 +58,12 @@ impl Reader {
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         if let Some((reader, _)) = &mut self.stream {
             loop {
-                let (status, bytes) = reader.read(Vec::with_capacity(64 << 10)).await;
+                let (status, mut bytes) = reader.read(Vec::with_capacity(64 << 10)).await;
                 match status {
-                    StreamResult::Complete(_) if !bytes.is_empty() => return Ok(Some(bytes)),
+                    StreamResult::Complete(_) if !bytes.is_empty() => {
+                        bytes.shrink_to_fit();
+                        return Ok(Some(bytes));
+                    }
                     StreamResult::Complete(_) | StreamResult::Cancelled => continue,
                     StreamResult::Dropped => break,
                 }

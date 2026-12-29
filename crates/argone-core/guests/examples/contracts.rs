@@ -129,13 +129,20 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
     let size = match command {
         "read" => 210_000,
         "empty" | "withheld-empty" => 0,
+        "short" => 100,
         "over-limit" => 70_001,
-        "large-read" => 1 << 20,
+        "large-read" => (1 << 20) + 100,
         "at-limit" | "withheld" | "withheld-end" | "resume" => 70_000,
         _ => unreachable!(),
     };
     let mut reader = Reader::from(notes::read(who, size).await?);
     match command {
+        "short" => {
+            let piece = reader.next().await?.unwrap();
+            assert_eq!(piece.len(), 100);
+            assert!(piece.capacity() < 200);
+            assert_eq!(reader.next().await, Ok(None));
+        }
         "resume" => {
             let mut first = reader.next().await?.unwrap();
             let rest = reader.read_to_end(70_000 - first.len()).await?;
@@ -146,7 +153,10 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
         "at-limit" => assert_eq!(reader.read_to_end(70_000).await?, vec![7; 70_000]),
         "over-limit" => assert_eq!(reader.read_to_end(70_000).await, Err(Refusal::TooLarge)),
         "withheld-end" => assert_eq!(reader.read_to_end(70_000).await, Err(Refusal::Withheld)),
-        "large-read" => assert_eq!(reader.read_to_end(1 << 20).await?.len(), 1 << 20),
+        "large-read" => {
+            let limit = size as usize;
+            assert_eq!(reader.read_to_end(limit).await?.len(), limit);
+        }
         _ => {
             let mut bytes = Vec::new();
             let end = loop {

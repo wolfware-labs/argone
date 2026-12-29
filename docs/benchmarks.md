@@ -120,7 +120,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.command.undeclared` | Refuse a command ID missing from the manifest |
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
-| `host.contract.read` | Read 1 MiB from the host with the SDK's `read_to_end` and check the final result |
+| `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |

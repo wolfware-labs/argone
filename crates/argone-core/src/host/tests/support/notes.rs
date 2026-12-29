@@ -37,6 +37,7 @@ commands = [
     { id = "interrupt", label = "interrupt", requires = [], reveals = [] },
     { id = "read", label = "read", requires = [], reveals = [] },
     { id = "empty", label = "empty", requires = [], reveals = [] },
+    { id = "short", label = "short", requires = [], reveals = [] },
     { id = "resume", label = "resume", requires = [], reveals = [] },
     { id = "own-limit", label = "own limit", requires = [], reveals = [] },
     { id = "withheld-empty", label = "withheld empty", requires = [], reveals = [] },

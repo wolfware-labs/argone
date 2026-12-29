@@ -245,8 +245,9 @@ Here it returns `TooLarge` above 1 MiB. A writer that returns
 `Err(Stopped)` leaves the reader with `Interrupted`.
 
 > Receiving the last bytes does not prove the transfer succeeded.
-> With `Reader::next`, set aside each piece of up to 64 KiB. Wait for
-> `Ok(None)` before acting on the data. An error invalidates the transfer.
+> With `Reader::next`, append each piece of up to 64 KiB to one buffer.
+> Limit its total size as `read_to_end` does. Wait for `Ok(None)` before
+> acting on the data. An error invalidates the transfer.
 
 Later calls to `next` repeat the same final result, including an error.
 Finish each read. Dropping the pending read can lose bytes.

@@ -102,6 +102,7 @@ fn a_reader_gets_the_final_result() {
     for (command, size) in [
         ("read", 210_000),
         ("empty", 0),
+        ("short", 100),
         ("resume", 70_000),
         ("at-limit", 70_000),
         ("over-limit", 70_001),
