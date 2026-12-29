@@ -125,9 +125,11 @@ pub fn link_notes(
         linker.allow_shadowing(true);
         linker
             .root()
-            .func_wrap("observed", |mut store, (who,): (Resource<Chain>,)| {
-                store.data_mut().take_caller(who)?;
-                Ok(())
+            .func_wrap_concurrent("observed", |cx, (who,): (Resource<Chain>,)| {
+                Box::pin(async move {
+                    cx.with(|mut store| store.data_mut().take_caller(who))?;
+                    Ok(())
+                })
             })?;
         let mut notes = linker.instance("argone:test/notes@0.1.0")?;
         for name in ["count", "entries"] {
