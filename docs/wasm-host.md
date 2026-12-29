@@ -25,8 +25,22 @@ Opening a view, running a command, calling a service or delivering a
 subscribed event starts the module on first use. The thread rereads
 the file and checks its digest. A [saved entry](#compiled-code) lets
 the thread skip only the compilation step. The host checks the
-[exported contracts](manifest.md#contract-names) on every start.
-The linker supplies all imports, including the
+[imported and exported contracts](manifest.md#contract-names) on every
+start. It compares exports with the manifest and checks the signatures
+of contract functions in both directions.
+
+Outside the core package, each contract function must be async and take
+an owned `caller` first. The host checks that the resource comes from
+`argone:core/callers` at a supported patch version. Each function
+returns a `result` whose error is the
+[core refusal](../wit/core/core.wit) or a variant with a case that holds
+one. The nine refusal cases must appear in the same order as in the
+core package. The host checks the
+[type and name limits](sdk.md#choose-types-for-the-contract) inside
+each argument and result. If a signature fails a check, the module's
+exit report names the interface, function and rule.
+
+After these checks the linker supplies all imports, including the
 [system interfaces](#system-interfaces).
 
 A changed file, a mismatch between exports and declarations or a missing

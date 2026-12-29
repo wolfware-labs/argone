@@ -137,8 +137,8 @@ For example, the WIT interface
   with suffixes have no short form.
 
 The manifest reader checks the spelling. At each start, the host compares
-the component's `argone:` exports with the manifest. This check skips
-imports, plain export names and exports in other namespaces.
+the component's `argone:` exports with the manifest. Plain names and
+other namespaces are outside this check.
 
 Each export whose name starts with `argone:` must be an interface that
 contains only functions, types and resources. The host refuses a bare
@@ -156,6 +156,18 @@ needs a matching export. For a subscription, the export is optional.
 Two exported contracts cannot share a short name. For example, the
 module above can export `argone:text/changes@0.1.0` or
 `argone:text/changes@0.1.3`, but it cannot export both.
+
+Use the full WIT name for imports too. An imported contract needs a
+valid short form but no manifest entry. You can import two patch
+versions with the same short name.
+
+The host checks functions on both sides of each contract outside
+`argone:core`, including subscription exports. Each function must be
+async, take an owned `caller` from `argone:core/callers` first and return
+a `result`. Its error must be `refusal` or a variant with a case that
+holds a `refusal`. Use only the
+[supported types](sdk.md#choose-types-for-the-contract). A `byte-stream`
+must be a whole argument or the whole success value.
 
 ## Capabilities
 
@@ -290,8 +302,8 @@ limit and compares its digest. A change fails that load. If the host
 has a usable [saved entry](wasm-host.md#compiled-code) for those exact
 bytes, it loads the entry. Otherwise, Wasmtime validates and compiles
 the bytes from the second read. In both cases the host checks the
-[exported contracts](#contract-names) before linking imports. A mismatch
-fails the load.
+[imported and exported contracts](#contract-names) before linking
+imports. A mismatch fails the load.
 
 For inspection alone, `manifest::read(file)` reads the declarations without
 checking the signer or the right to use the ID.

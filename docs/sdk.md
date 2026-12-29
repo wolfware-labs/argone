@@ -151,7 +151,9 @@ cargo test --locked -p argone-core --lib host::tests::contracts
    [notes.wit](../crates/argone-core/guests/wit/notes.wit) for an
    interface the guest both imports and exports.
 2. Make every function async. Take an owned `caller` first and return
-   a `result` with `refusal` as its error type, even for an empty answer.
+   a `result`, even for an empty answer. Use `refusal` as the error
+   type. If you need to report other errors too, use a variant with
+   a case that holds a `refusal`.
 3. Use the same `wit-bindgen` version as the SDK. In `wit_bindgen::generate!`,
    point `path` at the [core package](../wit/core/core.wit) and your WIT.
    Map the two interfaces to the SDK with these supported paths.
@@ -174,6 +176,10 @@ only for work the module starts on its own. It starts a new caller chain.
 | `bool`, `u32`, `u64`, `s32`, `s64`, `f64`, `string` | 8-bit and 16-bit numbers, `f32`, `char` |
 | Lists, records, enums, variants, options and results | Maps, fixed-length lists, flags, error contexts and general tuples |
 | The core's `byte-stream` and `refusal`, plus the leading owned `caller` | Other streams, futures and resources, including borrowed handles |
+
+Use `byte-stream` only as a whole argument or as the whole success value.
+A module that puts one inside a list, record, variant, option, inner
+result or error does not load.
 
 Keep each record field name and case name within 40 UTF-8 bytes.
 A field holding an enum or variant can carry two names at once. For
