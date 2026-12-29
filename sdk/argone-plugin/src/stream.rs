@@ -1,5 +1,6 @@
 use crate::bindings::{wit_future, wit_stream};
 use crate::{ByteStream, Refusal};
+use std::fmt;
 use wit_bindgen::{StreamResult, StreamWriter, spawn_local};
 
 /// Start a byte stream inside an exported async call. The writer can keep
@@ -25,6 +26,14 @@ pub struct Writer(StreamWriter<u8>);
 /// The reader left or the writer could not finish.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Stopped;
+
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the stream stopped before all its bytes arrived")
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 impl Writer {
     /// Wait until the reader takes all the bytes or leaves.
@@ -84,5 +93,19 @@ impl Reader {
             bytes.extend(chunk);
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stopped;
+
+    #[test]
+    fn a_stopped_stream_explains_what_went_wrong() {
+        let error: Box<dyn std::error::Error> = Stopped.into();
+        assert_eq!(
+            error.to_string(),
+            "the stream stopped before all its bytes arrived"
+        );
     }
 }

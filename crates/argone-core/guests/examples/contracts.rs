@@ -125,6 +125,12 @@ async fn write(who: Caller, command: &str) -> Result<(), Refusal> {
     assert_eq!(stream.size(), 192);
     check_size(&[&stream])?;
     notes::write(who, stream).await?;
+    if large {
+        assert_eq!(
+            Stopped.to_string(),
+            "the stream stopped before all its bytes arrived"
+        );
+    }
     Ok(())
 }
 
