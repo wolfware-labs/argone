@@ -18,6 +18,10 @@ toml_edit.workspace = true
 nix.workspace = true
 
 [[bench]]
+name = "access"
+harness = false
+
+[[bench]]
 name = "chain"
 harness = false
 

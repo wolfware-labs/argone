@@ -40,12 +40,14 @@ CI neither compares nor publishes the times.
 
 ## Settings and shared stores
 
-Run the [store](../crates/argone-policy/benches/store.rs) and
+Run the [store](../crates/argone-policy/benches/store.rs),
+[access](../crates/argone-policy/benches/access.rs) and
 [settings](../crates/argone-policy/benches/settings.rs) benchmarks in
 release mode. Measurements are pending a quiet machine.
 
 ```sh
 cargo bench --locked -p argone-policy --bench store --profile release
+cargo bench --locked -p argone-policy --bench access --profile release
 cargo bench --locked -p argone-policy --bench settings --profile release
 ```
 
@@ -60,6 +62,16 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `folder.settings` | Look up the path to your settings folder |
+| `folder.access` | Look up the path to your grants folder |
+| `access.add_built_in` | Register a module with declarations, then try built-ins with a new ID and the registered ID |
+| `access.check.argone` | Check a declared read in a chain of two Argone modules |
+| `access.check.refused` | Refuse a write the second module did not declare |
+| `access.check.unknown` | Refuse an unknown second caller before reading a malformed grants file |
+| `access.check.plugin` | Check a plugin against an unchanged file with 200 identities |
+| `access.check.changed` | Refresh one of 20 windows and check a plugin after another window replaces the file |
+| `access.grant` | Grant a plugin two capabilities and save the file |
+| `access.withdraw` | Withdraw one of the two grants and save the file |
+| `access.remove_grants` | Remove the remaining grant for a module ID and save the file |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |
@@ -120,7 +132,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.command.undeclared` | Refuse a command ID missing from the manifest |
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
-| `host.contract.read` | Read 1 MiB from the host with the SDK's `read_to_end` and check the final result |
+| `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |

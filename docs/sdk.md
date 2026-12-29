@@ -187,6 +187,11 @@ on all arguments together except the caller. For an answer that could
 be large, check the entire result as one value. The SDK returns
 `Err(Refusal::TooLarge)` if the sum exceeds the limit.
 
+As a provider, check your answer before making any lasting change.
+If you have already changed something or read a stream, return
+`interrupted` instead of `too-large`. The caller needs to check what
+took effect before trying again.
+
 ```rust
 use argone_plugin::{Refusal, check_size, size};
 
@@ -221,7 +226,10 @@ arguments, such as the part number. For bytes, use a stream.
 ### Check the end of a stream
 
 Call `send` only inside an exported async call. Outside one it panics.
-Its closure can keep writing after the function answers. Each `write`
+Pass the stream to another module. If a module reads its own stream
+to the end, the runtime stops that module.
+
+The closure can keep writing after the function answers. Each `write`
 waits for the reader to take the bytes. Use `?` to stop if the reader
 leaves.
 
@@ -245,11 +253,14 @@ Here it returns `TooLarge` above 1 MiB. A writer that returns
 `Err(Stopped)` leaves the reader with `Interrupted`.
 
 > Receiving the last bytes does not prove the transfer succeeded.
-> With `Reader::next`, set aside each piece of up to 64 KiB. Wait for
-> `Ok(None)` before acting on the data. An error invalidates the transfer.
+> With `Reader::next`, append each piece of up to 64 KiB to one buffer.
+> Limit its total size as `read_to_end` does. Wait for `Ok(None)` before
+> acting on the data. An error invalidates the transfer.
 
 Later calls to `next` repeat the same final result, including an error.
 Finish each read. Dropping the pending read can lose bytes.
+Dropping a pending write can also lose bytes. If you drop one, the
+closure passed to `send` must return `Err(Stopped)`.
 
 ### Decide whether to retry
 
@@ -261,7 +272,7 @@ data. Check what took effect before repeating the call.
 | Refusal | What happened | When to retry |
 |---|---|---|
 | `busy` | No room for the request. The provider did not run. | When there is room |
-| `too-large` | The request exceeded the limit. The provider did not run. | With less data |
+| `too-large` | The request exceeded the limit or the provider found its answer too large. Nothing took effect. | With less data |
 | `unavailable` | No provider or no such function. Nothing ran. | When the provider offers the function |
 | `not-allowed` | A module in the chain lacks a grant. Nothing ran. | After the grants change |
 | `different-type` | The two sides declared different types. Nothing ran. | Do not retry |

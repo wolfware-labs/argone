@@ -1,9 +1,19 @@
+//! Send bytes between modules and check that the transfer finished.
+
 use crate::bindings::{wit_future, wit_stream};
 use crate::{ByteStream, Refusal};
+use std::fmt;
 use wit_bindgen::{StreamResult, StreamWriter, spawn_local};
 
 /// Start a byte stream inside an exported async call. The writer can keep
 /// running after the call answers. Returning [`Stopped`] interrupts the stream.
+///
+/// Send the stream to another module. If the sender reads its own stream
+/// to the end, the runtime stops the module.
+///
+/// # Panics
+///
+/// Panics outside an exported async call.
 pub fn send<F>(write: impl FnOnce(Writer) -> F + 'static) -> ByteStream
 where
     F: Future<Output = Result<(), Stopped>> + 'static,
@@ -26,8 +36,18 @@ pub struct Writer(StreamWriter<u8>);
 #[derive(Debug, Eq, PartialEq)]
 pub struct Stopped;
 
+impl fmt::Display for Stopped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the stream stopped before all its bytes arrived")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 impl Writer {
     /// Wait until the reader takes all the bytes or leaves.
+    /// Dropping a pending write can lose bytes. If you drop one, the closure
+    /// passed to [`send`] must return `Err(Stopped)`.
     pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), Stopped> {
         if self.0.write_all(bytes).await.is_empty() {
             Ok(())
@@ -58,9 +78,12 @@ impl Reader {
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, Refusal> {
         if let Some((reader, _)) = &mut self.stream {
             loop {
-                let (status, bytes) = reader.read(Vec::with_capacity(64 << 10)).await;
+                let (status, mut bytes) = reader.read(Vec::with_capacity(64 << 10)).await;
                 match status {
-                    StreamResult::Complete(_) if !bytes.is_empty() => return Ok(Some(bytes)),
+                    StreamResult::Complete(_) if !bytes.is_empty() => {
+                        bytes.shrink_to_fit();
+                        return Ok(Some(bytes));
+                    }
                     StreamResult::Complete(_) | StreamResult::Cancelled => continue,
                     StreamResult::Dropped => break,
                 }
@@ -81,5 +104,19 @@ impl Reader {
             bytes.extend(chunk);
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stopped;
+
+    #[test]
+    fn a_stopped_stream_explains_what_went_wrong() {
+        let error: Box<dyn std::error::Error> = Stopped.into();
+        assert_eq!(
+            error.to_string(),
+            "the stream stopped before all its bytes arrived"
+        );
     }
 }

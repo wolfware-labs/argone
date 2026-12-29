@@ -37,6 +37,10 @@ commands = [
     { id = "interrupt", label = "interrupt", requires = [], reveals = [] },
     { id = "read", label = "read", requires = [], reveals = [] },
     { id = "empty", label = "empty", requires = [], reveals = [] },
+    { id = "short", label = "short", requires = [], reveals = [] },
+    { id = "resume", label = "resume", requires = [], reveals = [] },
+    { id = "own-limit", label = "own limit", requires = [], reveals = [] },
+    { id = "withheld-empty", label = "withheld empty", requires = [], reveals = [] },
     { id = "withheld", label = "withheld", requires = [], reveals = [] },
     { id = "withheld-end", label = "withheld end", requires = [], reveals = [] },
     { id = "at-limit", label = "at limit", requires = [], reveals = [] },
@@ -55,7 +59,6 @@ pub enum Action {
     Entries(usize, Vec<(usize, usize)>),
     Read(u32),
     Write(Vec<u8>, Outcome),
-    Keep,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -141,15 +144,7 @@ pub fn link_notes(
             },
         )?;
 
-        let keep = calls.clone();
-        notes.func_wrap_concurrent("keep", move |cx, (caller,): (Resource<Chain>,)| {
-            let keep = keep.clone();
-            Box::pin(async move {
-                let chain = cx.with(|mut store| store.data_mut().take_caller(caller))?;
-                keep.send((chain, Action::Keep)).unwrap();
-                Ok((Outcome::Ok(()),))
-            })
-        })
+        Ok(())
     }
 }
 

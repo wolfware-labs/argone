@@ -1,4 +1,4 @@
-//! The settings folder and permissions for shared stores.
+//! Folders for settings and grants, and permissions for shared stores.
 
 use std::env;
 use std::io::{self, Error, ErrorKind};
@@ -7,31 +7,50 @@ use std::path::{Path, PathBuf};
 use argone_os::{Exposure, exposure};
 
 #[cfg(windows)]
-const LOCATION: (Option<&str>, Option<&str>) = (Some("LOCALAPPDATA"), None);
+const SETTINGS: (Option<&str>, Option<&str>) = (Some("LOCALAPPDATA"), None);
 #[cfg(target_os = "macos")]
-const LOCATION: (Option<&str>, Option<&str>) = (None, Some("Library/Application Support"));
+const SETTINGS: (Option<&str>, Option<&str>) = (None, Some("Library/Application Support"));
 #[cfg(all(unix, not(target_os = "macos")))]
-const LOCATION: (Option<&str>, Option<&str>) = (Some("XDG_CONFIG_HOME"), Some(".config"));
+const SETTINGS: (Option<&str>, Option<&str>) = (Some("XDG_CONFIG_HOME"), Some(".config"));
 
-/// Return the absolute path without opening or creating it.
-/// This names the folder for your settings only. Trust, grants and the other
-/// shared stores choose their place when they are added.
+#[cfg(any(windows, target_os = "macos"))]
+const ACCESS: (Option<&str>, Option<&str>) = SETTINGS;
+#[cfg(all(unix, not(target_os = "macos")))]
+const ACCESS: (Option<&str>, Option<&str>) = (Some("XDG_STATE_HOME"), Some(".local/state"));
+
+/// Return the absolute settings folder without opening or creating it.
 ///
 /// # Errors
 /// Returns [`ErrorKind::NotFound`] if no absolute location is available.
 pub fn settings() -> io::Result<PathBuf> {
-    let (variable, fallback) = LOCATION;
-    let base = variable.and_then(env::var_os).map(PathBuf::from);
-    let home = fallback.and_then(|_| env::home_dir());
-    settings_in(base, home, fallback)
-        .ok_or_else(|| Error::new(ErrorKind::NotFound, "cannot locate your settings folder"))
+    store_folder(SETTINGS, "settings")
 }
 
-fn settings_in(
-    base: Option<PathBuf>,
-    home: Option<PathBuf>,
-    fallback: Option<&str>,
-) -> Option<PathBuf> {
+/// Return the absolute folder for grants without opening or creating it.
+/// This is the local state folder on Linux and the settings folder on
+/// macOS and Windows.
+///
+/// # Errors
+/// Returns [`ErrorKind::NotFound`] if no absolute location is available.
+pub fn access() -> io::Result<PathBuf> {
+    store_folder(ACCESS, "grants")
+}
+
+fn store_folder(
+    (variable, fallback): (Option<&str>, Option<&str>),
+    name: &str,
+) -> io::Result<PathBuf> {
+    let base = variable.and_then(env::var_os).map(PathBuf::from);
+    let home = fallback.and_then(|_| env::home_dir());
+    locate(base, home, fallback).ok_or_else(|| {
+        Error::new(
+            ErrorKind::NotFound,
+            format!("cannot locate your {name} folder"),
+        )
+    })
+}
+
+fn locate(base: Option<PathBuf>, home: Option<PathBuf>, fallback: Option<&str>) -> Option<PathBuf> {
     let mut folder = match base {
         Some(path) if path.is_absolute() => path,
         _ => home.filter(|path| path.is_absolute())?.join(fallback?),
@@ -180,7 +199,7 @@ mod tests {
         let root = Path::new(ROOT);
         for home in [None, Some(root.join("home"))] {
             assert_eq!(
-                settings_in(Some(root.join("config")), home, Some(".config")),
+                locate(Some(root.join("config")), home, Some(".config")),
                 Some(root.join("config/argone"))
             );
         }
@@ -191,7 +210,7 @@ mod tests {
         let root = Path::new(ROOT);
         for variable in [None, Some("".into()), Some("config".into())] {
             assert_eq!(
-                settings_in(variable, Some(root.join("home")), Some(".config")),
+                locate(variable, Some(root.join("home")), Some(".config")),
                 Some(root.join("home/.config/argone"))
             );
         }
@@ -199,11 +218,8 @@ mod tests {
 
     #[test]
     fn never_uses_the_working_directory_as_a_fallback() {
-        assert_eq!(settings_in(None, Some(ROOT.into()), None), None);
-        assert_eq!(settings_in(None, None, Some(".config")), None);
-        assert_eq!(
-            settings_in(None, Some("home".into()), Some(".config")),
-            None
-        );
+        assert_eq!(locate(None, Some(ROOT.into()), None), None);
+        assert_eq!(locate(None, None, Some(".config")), None);
+        assert_eq!(locate(None, Some("home".into()), Some(".config")), None);
     }
 }

@@ -21,7 +21,8 @@ interface contracts {
     enum refusal {
         /// There is no room for the request yet.
         busy,
-        /// The request exceeds the message limit.
+        /// The request exceeded the limit or the provider found its answer
+        /// too large. Nothing took effect.
         too-large,
         /// The provider or the function is missing.
         unavailable,

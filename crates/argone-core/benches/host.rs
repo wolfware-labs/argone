@@ -559,7 +559,7 @@ fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
     assert_eq!(write(), notes::Action::Write(vec![7; 1 << 20], Ok(())));
     bench::measure("host.contract.write", 100, write)?;
     let read = || run("large-read");
-    assert_eq!(read(), notes::Action::Read(1 << 20));
+    assert_eq!(read(), notes::Action::Read((1 << 20) + 100));
     bench::measure("host.contract.read", 100, read)?;
     stop((host, id, reports));
     Ok(())

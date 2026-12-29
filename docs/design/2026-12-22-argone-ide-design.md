@@ -413,6 +413,10 @@ publisher changes.
 - **Storage** belongs to the module alone. It can request `storage` in its manifest but cannot
   list it in `requires` or `reveals`.
 
+Grants for `read-files`, `write-files`, `write-git`, `write-argone`, `watch-files` and `search` belong to one
+project. Grants for `network:<host>`, `run-programs`, `terminal`, `read-sources` and `storage` apply across projects.
+Running a program or opening a terminal still requires trust in the project and approval of the program.
+
 Importing a workbench shows what it would install and run, with every setting and run configuration template
 that names a program, its arguments, its environment or a network host, and asks first. An update to a workbench
 that adds or changes a plugin, such a setting or such a template shows the change and asks again; until you
