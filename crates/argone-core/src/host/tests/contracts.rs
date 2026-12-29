@@ -2,13 +2,13 @@
 
 use super::support::notes::{Action, ByteStream, MANIFEST, Options, Refusal, collect, link_notes};
 use super::support::{Caller, Files, PING, WAIT, wait};
-use crate::host::{Host, Limits, engine};
+use crate::host::{Host, Limits, Source, engine};
 use argone_abi::LABEL_BYTES;
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
-use wasmtime::component::{ComponentExportIndex, Instance, Resource};
+use wasmtime::component::{ComponentExportIndex, FutureReader, Instance, Resource, StreamReader};
 
 struct Guest {
     host: Host,
@@ -181,6 +181,40 @@ fn a_provider_writes_after_it_answered() {
     assert_eq!(bytes.len(), 300_000);
     assert!(bytes.iter().all(|&byte| byte == 7));
     guest.check_forwarded_count(&other);
+}
+
+#[test]
+fn a_provider_reports_interruption_after_reading_too_much() {
+    let guest = Guest::new(Options::default());
+    for (size, expected) in [
+        (1 << 20, Ok(1 << 20)),
+        ((1 << 20) + 1, Err(Refusal::Interrupted)),
+    ] {
+        let answer = guest.host.request(
+            &guest.id,
+            Source::User,
+            0,
+            Box::new(move |cx, instance, caller| {
+                Box::pin(async move {
+                    let (write, stream) = cx.with(|mut store| {
+                        let index = export(instance, &mut store, "write");
+                        let write = instance.get_typed_func::<
+                            (Resource<Chain>, ByteStream),
+                            (Result<u32, Refusal>,),
+                        >(&mut store, &index)?;
+                        let bytes = StreamReader::new(&mut store, vec![7_u8; size])?;
+                        let done = FutureReader::new(store, async {
+                            wasmtime::error::Ok(Ok::<(), Refusal>(()))
+                        })?;
+                        wasmtime::error::Ok((write, (bytes, done)))
+                    })?;
+                    let (result,) = write.call_concurrent(cx, (caller, stream)).await?;
+                    Ok((result, 0))
+                })
+            }),
+        );
+        assert_eq!(wait(answer), Ok(expected));
+    }
 }
 
 #[test]

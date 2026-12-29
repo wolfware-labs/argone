@@ -41,7 +41,10 @@ impl provider::Guest for Guest {
     }
 
     async fn write(_: Caller, bytes: ByteStream) -> Result<u32, Refusal> {
-        let data = Reader::from(bytes).read_to_end(1 << 20).await?;
+        let data = Reader::from(bytes)
+            .read_to_end(1 << 20)
+            .await
+            .map_err(|_| Refusal::Interrupted)?;
         Ok(data.len() as u32)
     }
 

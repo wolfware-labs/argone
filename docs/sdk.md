@@ -187,6 +187,11 @@ on all arguments together except the caller. For an answer that could
 be large, check the entire result as one value. The SDK returns
 `Err(Refusal::TooLarge)` if the sum exceeds the limit.
 
+As a provider, check your answer before making any lasting change.
+If you have already changed something or read a stream, return
+`interrupted` instead of `too-large`. The caller needs to check what
+took effect before trying again.
+
 ```rust
 use argone_plugin::{Refusal, check_size, size};
 
@@ -262,7 +267,7 @@ data. Check what took effect before repeating the call.
 | Refusal | What happened | When to retry |
 |---|---|---|
 | `busy` | No room for the request. The provider did not run. | When there is room |
-| `too-large` | The request exceeded the limit. The provider did not run. | With less data |
+| `too-large` | The request exceeded the limit or the provider found its answer too large. Nothing took effect. | With less data |
 | `unavailable` | No provider or no such function. Nothing ran. | When the provider offers the function |
 | `not-allowed` | A module in the chain lacks a grant. Nothing ran. | After the grants change |
 | `different-type` | The two sides declared different types. Nothing ran. | Do not retry |
