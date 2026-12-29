@@ -45,12 +45,12 @@ struct Reserved {
     chain: Chain,
 }
 
-enum Refusal {
+enum StartError {
     Request(RequestError),
     Launch(std::io::Error),
 }
 
-impl From<RequestError> for Refusal {
+impl From<RequestError> for StartError {
     fn from(error: RequestError) -> Self {
         Self::Request(error)
     }
@@ -354,9 +354,9 @@ impl Host {
             };
             match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
                 Ok(delivery) => deliveries.push((delivery, mark)),
-                Err(Refusal::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
-                Err(Refusal::Request(_)) => {}
-                Err(Refusal::Launch(error)) => failed.push((id, error)),
+                Err(StartError::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
+                Err(StartError::Request(_)) => {}
+                Err(StartError::Launch(error)) => failed.push((id, error)),
             }
         }
         drop(table);
@@ -416,7 +416,7 @@ impl Host {
         let mut table = self.0.table.lock().unwrap();
         let result = self.start(&mut table, module, Cause::User);
         drop(table);
-        if let Err(Refusal::Launch(error)) = result {
+        if let Err(StartError::Launch(error)) = result {
             self.launch_failed(module, error);
         }
     }
@@ -471,8 +471,8 @@ impl Host {
                     Source::User | Source::Core => answer,
                 };
             }
-            Err(Refusal::Request(error)) => error,
-            Err(Refusal::Launch(error)) => {
+            Err(StartError::Request(error)) => error,
+            Err(StartError::Launch(error)) => {
                 self.launch_failed(receiver, error);
                 RequestError::Unavailable
             }
@@ -527,7 +527,7 @@ impl Host {
         receiver: &ModuleId,
         source: Source<'_>,
         bytes: usize,
-    ) -> Result<Reserved, Refusal> {
+    ) -> Result<Reserved, StartError> {
         let (payer, cause, chain) = match source {
             Source::User => (&self.0.core, Cause::User, None),
             Source::Core => (&self.0.core, Cause::Background, None),
@@ -551,7 +551,7 @@ impl Host {
         cause: Cause,
         chain: Option<&Chain>,
         permit: Permit,
-    ) -> Result<Reserved, Refusal> {
+    ) -> Result<Reserved, StartError> {
         self.start(table, id, cause)?;
         let entry = &table.entries[id];
         let (mailbox, request) = entry.run.as_ref().unwrap().module.reserve(permit)?;
@@ -567,7 +567,7 @@ impl Host {
         })
     }
 
-    fn start(&self, table: &mut Table, id: &ModuleId, cause: Cause) -> Result<(), Refusal> {
+    fn start(&self, table: &mut Table, id: &ModuleId, cause: Cause) -> Result<(), StartError> {
         match table.registry.begin_load(id, cause) {
             Start::NotEnabled | Start::Down => Err(RequestError::Unavailable.into()),
             Start::Active | Start::Loading => Ok(()),
@@ -584,7 +584,7 @@ impl Host {
                     }
                     Err(error) => {
                         table.registry.ended(id, load);
-                        Err(Refusal::Launch(error))
+                        Err(StartError::Launch(error))
                     }
                 }
             }

@@ -1,5 +1,6 @@
 //! Stand in for a second module at the other end of the notes contract.
 
+pub use super::refusal::Refusal;
 use crate::host::State;
 use argone_policy::chain::Chain;
 use futures_channel::oneshot;
@@ -11,14 +12,6 @@ use wasmtime::component::{
     Accessor, FutureConsumer, FutureReader, Linker, Resource, Source, StreamConsumer, StreamReader,
     StreamResult, Val,
 };
-
-wasmtime::component::bindgen!({
-    path: "../../wit/core",
-    inline: "package argone:fixture;
-        world fixture {
-            use argone:core/contracts@0.1.0.{refusal};
-        }",
-});
 
 pub const MANIFEST: &str = r#"
 id = "test.contracts"

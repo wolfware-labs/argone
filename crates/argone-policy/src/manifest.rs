@@ -128,7 +128,16 @@ fn is_compatible(version: &Version) -> bool {
 
 /// Accept the full name of the core's commands interface at a version this host supports.
 pub fn is_commands(name: &str) -> bool {
-    name.strip_prefix("argone:core/commands@")
+    core_interface(name, "argone:core/commands@")
+}
+
+/// Accept the full name of the core's callers interface at a version this host supports.
+pub fn is_callers(name: &str) -> bool {
+    core_interface(name, "argone:core/callers@")
+}
+
+fn core_interface(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
         .and_then(|version| version.parse::<Version>().ok())
         .is_some_and(|version| is_compatible(&version))
 }

@@ -23,11 +23,18 @@ pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static)
 }
 
 pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    within_limit(WAIT, work)
+}
+
+pub fn within_limit<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
     });
-    receive.recv_timeout(WAIT).unwrap()
+    receive.recv_timeout(limit).unwrap()
 }
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
@@ -211,18 +218,69 @@ pub fn command_interface(exports: &str) -> String {
     ))
 }
 
+pub const CONTRACT_TYPES: &str = r#"
+    (import "argone:core/callers@0.1.0" (instance $callers
+        (export "caller" (type (sub resource)))))
+    (alias export $callers "caller" (type $caller))
+    (type $cases (enum "busy" "too-large" "unavailable" "not-allowed" "different-type"
+        "unsupported-type" "interrupted" "answer-lost" "withheld"))
+    (import "argone:core/contracts@0.1.0" (instance $contracts
+        (export "refusal" (type (eq $cases)))))
+    (alias export $contracts "refusal" (type $refusal))"#;
+
+pub const ALL_TYPES: &str = r#"
+    (type $choice-type (variant (case "missing") (case "value" (option (list string)))))
+    (import "choice" (type $choice (eq $choice-type)))
+    (type $data-type (record
+        (field "flag" bool) (field "count" u32) (field "index" u64)
+        (field "change" s32) (field "distance" s64) (field "ratio" f64)
+        (field "choice" $choice) (field "status" (result bool (error $refusal)))))
+    (import "data" (type $data (eq $data-type)))
+    (type $bytes (tuple (stream u8) (future (result (error $refusal)))))"#;
+
+pub const ALL_VALUES: &str = r#"async (param "who" (own $caller)) (param "data" $data)
+    (param "bytes" $bytes) (param "more" $bytes) (result (result $bytes (error $refusal)))"#;
+
+pub fn service(signature: &str, flat: &str) -> String {
+    let asynchronous = if signature.starts_with("async") {
+        r#"async (callback (core func $service "callback"))"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(core module $service
+            (memory (export "memory") 1)
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32) unreachable)
+            (func (export "ping") (param {flat}) (result i32) unreachable)
+            (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+        (core instance $service (instantiate $service))
+        (func $service {signature}
+            (canon lift (core func $service "ping")
+                (memory (core memory $service "memory"))
+                (realloc (core func $service "realloc")) {asynchronous}))"#
+    )
+}
+
+pub fn contract_ping(exports: &str) -> String {
+    let ping = service(
+        r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#,
+        "i32",
+    );
+    ping_with_exports(&format!("{CONTRACT_TYPES}{ping}{exports}"))
+}
+
 pub fn provider(contracts: &[&str]) -> String {
-    let mut exports = String::from(r#"(instance $contract (export "ping" (func $ping)))"#);
+    let mut exports = String::from(r#"(instance $contract (export "ping" (func $service)))"#);
     for name in contracts {
         exports.push_str(&format!(r#"(export "{name}" (instance $contract))"#));
     }
-    ping_with_exports(&exports)
+    contract_ping(&exports)
 }
 
 pub const PING_NAME: &str = "argone:test/ping@0.1.0";
 pub const BARE_PING: &str = r#"(export "argone:test/ping@0.1.0" (func $ping))"#;
 pub const NESTED_PING: &str = r#"
-    (instance $inner (export "ping" (func $ping)))
+    (instance $inner (export "ping" (func $service)))
     (instance $outer (export "inner" (instance $inner)))
     (export "argone:test/ping@0.1.0" (instance $outer))"#;
 pub const PING_WITH_TYPES: &str = r#"
@@ -231,7 +289,7 @@ pub const PING_WITH_TYPES: &str = r#"
     (instance $contract
         (export "number" (type $number))
         (export "handle" (type $handle))
-        (export "ping" (func $ping)))
+        (export "ping" (func $service)))
     (export "argone:test/ping@0.1.0" (instance $contract))"#;
 
 pub const ASYNC: &str = r#"(component

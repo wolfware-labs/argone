@@ -101,7 +101,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 |---|---|
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
-| `host.start.contract` | Start a provider whose service exports a function, a type and a resource, then read its first answer |
+| `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
@@ -114,7 +114,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse four modules and wait for their reports. They repeat a short name, export a bare function, nest an interface or provide a synchronous command |
+| `host.load.contract` | Refuse five modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command or import a function that takes `list<u8>` |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -298,6 +298,7 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `contract.parse` | Parse two short contract names with versions `0.1` and `1`. |
 | `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
 | `contract.refused` | Reject a full version, a prerelease, a different namespace and the reserved `argone:core` package, then format the four errors. |
+| `manifest.callers` | Check four callers interface names. One has a supported patch, one has a different minor version, one lacks a patch and one belongs to another package. |
 | `manifest.exports` | Match 256 full interface names to 255 services and the interface for one declared command. |
 | `manifest.exports.refused` | Format six errors. Two cover invalid and repeated names. The other four cover missing and undeclared exports for services and commands. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |

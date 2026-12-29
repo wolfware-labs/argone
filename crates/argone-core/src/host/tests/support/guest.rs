@@ -30,7 +30,7 @@ commands = [
 ]
 "#;
 
-fn guest(name: &str) -> Vec<u8> {
+pub fn guest(name: &str) -> Vec<u8> {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let folder = BUILT.get_or_init(|| {
         let target = std::env::current_exe().unwrap().with_file_name("guests");

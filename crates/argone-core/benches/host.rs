@@ -32,6 +32,8 @@ mod bench;
 mod guest;
 #[path = "../src/host/tests/support/notes.rs"]
 mod notes;
+#[path = "../src/host/refusal.rs"]
+mod refusal;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -222,8 +224,14 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
+    use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
+
     let mut files = Files::new();
-    let id = files.add_provider("typed", &ping_with_exports(PING_WITH_TYPES));
+    let ping = service(ALL_VALUES, "i32");
+    let typed = ping_with_exports(&format!(
+        "{CONTRACT_TYPES}{ALL_TYPES}{ping}{PING_WITH_TYPES}"
+    ));
+    let id = files.add_provider("typed", &typed);
     let launch = || start_small(&files, engine, &id);
     let (running, answer) = launch();
     assert_eq!(answer, 42);
@@ -232,11 +240,18 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
 
     let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);
+    let invalid = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "{PING_NAME}" (instance (export "ping" (func async
+            (param "who" (own $caller)) (param "bytes" (list u8))
+            (result (result (error $refusal)))))))"#
+    ));
     let ids = [
         files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
         files.add("bare", &ping_with_exports(BARE_PING)),
-        files.add("nested", &ping_with_exports(NESTED_PING)),
+        files.add("nested", &support::contract_ping(NESTED_PING)),
         files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
+        files.add("invalid", &invalid),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -251,6 +266,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "the module exports argone:test/ping@0.1.0, which is not an interface",
         "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
         "the module exports argone:core/commands@0.1.0, where run is not async",
+        "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
