@@ -1,11 +1,12 @@
 //! Exercise both ends of a contract with a Rust guest and a test host.
 
 use super::support::notes::{Action, ByteStream, MANIFEST, Options, Refusal, collect, link_notes};
-use super::support::{Caller, Files, PING, WAIT, wait};
+use super::support::{Caller, Files, PING, WAIT, wait, within_limit};
 use crate::host::{Host, Limits, Source, engine};
 use argone_abi::LABEL_BYTES;
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
+use futures_executor::block_on;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 use wasmtime::component::{ComponentExportIndex, FutureReader, Instance, Resource, StreamReader};
@@ -37,7 +38,12 @@ impl Guest {
     }
 
     fn run(&self, name: &str) -> Result<(), String> {
-        wait(self.host.run_command(&self.id, name)).unwrap()
+        self.run_with_limit(name, WAIT)
+    }
+
+    fn run_with_limit(&self, name: &str, limit: Duration) -> Result<(), String> {
+        let answer = self.host.run_command(&self.id, name);
+        within_limit(limit, move || block_on(answer)).unwrap()
     }
 
     fn recorded(&self) -> Action {
@@ -63,26 +69,29 @@ impl Guest {
 
 #[test]
 fn the_largest_message_crosses_and_one_more_is_refused() {
+    // Large copies need more time under load but must fail before the mutation runner's 20 s limit.
+    const LIMIT: Duration = Duration::from_secs(15);
     let guest = Guest::new(Options::default());
-    guest.run("count").unwrap();
+    let run = |name| guest.run_with_limit(name, LIMIT);
+    run("count").unwrap();
     assert_eq!(guest.recorded(), Action::Count(524_287));
-    assert_eq!(guest.run("too-many"), Err("too-large".into()));
+    assert_eq!(run("too-many"), Err("too-large".into()));
     assert_eq!(
         guest.calls.recv_timeout(Duration::ZERO),
         Err(RecvTimeoutError::Timeout)
     );
 
-    guest.run("entries").unwrap();
+    run("entries").unwrap();
     assert_eq!(
         guest.recorded(),
         Action::Entries(58_254, vec![(LABEL_BYTES, LABEL_BYTES); 8])
     );
-    assert_eq!(guest.run("extra-entry"), Err("too-large".into()));
+    assert_eq!(run("extra-entry"), Err("too-large".into()));
     assert_eq!(
         guest.calls.recv_timeout(Duration::ZERO),
         Err(RecvTimeoutError::Timeout)
     );
-    guest.run("size").unwrap();
+    run("size").unwrap();
     assert_eq!(guest.recorded(), Action::Count(1));
 }
 
