@@ -4,7 +4,7 @@ use super::support::{
     BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command,
     has_saved_code, open, ping_with_exports, provider, wait,
 };
-use super::support::{COMMANDS, command_interface};
+use super::support::{COMMANDS, CONTRACT_TYPES, command_interface, contract_ping};
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
 
@@ -157,7 +157,7 @@ fn an_interface_of_types_alone_needs_no_declaration() {
 #[test]
 fn a_service_can_export_a_resource_and_a_function() {
     let mut files = Files::new();
-    let id = files.add_provider("handles", &ping_with_exports(PING_WITH_TYPES));
+    let id = files.add_provider("handles", &contract_ping(PING_WITH_TYPES));
     let (host, reports) = open(&files);
     starts(&host, &reports, &id);
 }
@@ -176,7 +176,7 @@ fn a_bare_function_is_not_an_interface() {
 #[test]
 fn a_function_in_a_nested_interface_is_refused() {
     let mut files = Files::new();
-    let id = files.add("nested", &ping_with_exports(NESTED_PING));
+    let id = files.add("nested", &contract_ping(NESTED_PING));
     let (host, reports) = open(&files);
     assert_eq!(
         refused(&host, &reports, &id),
@@ -189,9 +189,9 @@ fn a_direct_function_does_not_hide_a_nested_interface() {
     let mut files = Files::new();
     let mixed = NESTED_PING.replace(
         "(instance $outer ",
-        r#"(instance $outer (export "ping" (func $ping)) "#,
+        r#"(instance $outer (export "ping" (func $service)) "#,
     );
-    let id = files.add_provider("mixed", &ping_with_exports(&mixed));
+    let id = files.add_provider("mixed", &contract_ping(&mixed));
     let (host, reports) = open(&files);
     assert_eq!(
         refused(&host, &reports, &id),
@@ -227,10 +227,10 @@ fn a_core_module_or_type_is_not_an_interface() {
 #[test]
 fn a_core_module_in_an_interface_is_refused() {
     let mut files = Files::new();
-    let component = ping_with_exports(
+    let component = contract_ping(
         r#"
         (instance $contract
-            (export "ping" (func $ping))
+            (export "ping" (func $service))
             (export "inner" (core module $m)))
         (export "argone:test/ping@0.1.0" (instance $contract))"#,
     );
@@ -293,17 +293,18 @@ fn a_version_suffix_does_not_complete_a_short_name() {
 #[test]
 fn imports_can_share_a_short_name() {
     let mut files = Files::new();
-    let component = PING.replacen(
-        "(component",
-        r#"(component
-        (import "argone:test/x@0.1.0" (instance (export "x" (func))))
-        (import "argone:test/x@0.1.3" (instance (export "x" (func))))"#,
-        1,
-    );
+    let component = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (type $x (func async (param "who" (own $caller)) (result (result (error $refusal)))))
+        (import "argone:test/x@0.1.0" (instance (export "x" (func (type $x)))))
+        (import "argone:test/x@0.1.3" (instance (export "x" (func (type $x)))))"#
+    ));
     let id = files.add("consumer", &component);
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
         for name in ["argone:test/x@0.1.0", "argone:test/x@0.1.3"] {
-            linker.instance(name)?.func_wrap("x", |_, ()| Ok(()))?;
+            linker
+                .instance(name)?
+                .func_new_concurrent("x", |_, _, _, _| unreachable!())?;
         }
         Ok(())
     });

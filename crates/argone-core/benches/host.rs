@@ -223,7 +223,7 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
     let mut files = Files::new();
-    let id = files.add_provider("typed", &ping_with_exports(PING_WITH_TYPES));
+    let id = files.add_provider("typed", &support::contract_ping(PING_WITH_TYPES));
     let launch = || start_small(&files, engine, &id);
     let (running, answer) = launch();
     assert_eq!(answer, 42);
@@ -235,7 +235,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
     let ids = [
         files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
         files.add("bare", &ping_with_exports(BARE_PING)),
-        files.add("nested", &ping_with_exports(NESTED_PING)),
+        files.add("nested", &support::contract_ping(NESTED_PING)),
         files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));

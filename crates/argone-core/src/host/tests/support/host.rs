@@ -211,18 +211,42 @@ pub fn command_interface(exports: &str) -> String {
     ))
 }
 
+pub const CONTRACT_TYPES: &str = r#"
+    (import "argone:core/callers@0.1.0" (instance $callers
+        (export "caller" (type (sub resource)))))
+    (alias export $callers "caller" (type $caller))
+    (type $cases (enum "busy" "too-large" "unavailable" "not-allowed" "different-type"
+        "unsupported-type" "interrupted" "answer-lost" "withheld"))
+    (import "argone:core/contracts@0.1.0" (instance $contracts
+        (export "refusal" (type (eq $cases)))))
+    (alias export $contracts "refusal" (type $refusal))"#;
+
+pub fn contract_ping(exports: &str) -> String {
+    ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (core module $service
+            (func (export "ping") (param i32) (result i32) i32.const 0)
+            (func (export "callback") (param i32 i32 i32) (result i32) i32.const 0))
+        (core instance $service (instantiate $service))
+        (func $service async (param "who" (own $caller)) (result (result (error $refusal)))
+            (canon lift (core func $service "ping")
+                async (callback (core func $service "callback"))))
+        {exports}"#
+    ))
+}
+
 pub fn provider(contracts: &[&str]) -> String {
-    let mut exports = String::from(r#"(instance $contract (export "ping" (func $ping)))"#);
+    let mut exports = String::from(r#"(instance $contract (export "ping" (func $service)))"#);
     for name in contracts {
         exports.push_str(&format!(r#"(export "{name}" (instance $contract))"#));
     }
-    ping_with_exports(&exports)
+    contract_ping(&exports)
 }
 
 pub const PING_NAME: &str = "argone:test/ping@0.1.0";
 pub const BARE_PING: &str = r#"(export "argone:test/ping@0.1.0" (func $ping))"#;
 pub const NESTED_PING: &str = r#"
-    (instance $inner (export "ping" (func $ping)))
+    (instance $inner (export "ping" (func $service)))
     (instance $outer (export "inner" (instance $inner)))
     (export "argone:test/ping@0.1.0" (instance $outer))"#;
 pub const PING_WITH_TYPES: &str = r#"
@@ -231,7 +255,7 @@ pub const PING_WITH_TYPES: &str = r#"
     (instance $contract
         (export "number" (type $number))
         (export "handle" (type $handle))
-        (export "ping" (func $ping)))
+        (export "ping" (func $service)))
     (export "argone:test/ping@0.1.0" (instance $contract))"#;
 
 pub const ASYNC: &str = r#"(component
