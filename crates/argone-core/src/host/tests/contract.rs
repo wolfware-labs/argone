@@ -327,6 +327,7 @@ fn saved_code_still_needs_the_declared_export() {
 const SERVICE: &str = r#"(instance $contract (export "ping" (func $service)))
     (export "argone:test/ping@0.1.0" (instance $contract))"#;
 const CALLER: &str = r#"(param "who" (own $caller))"#;
+const PONG_NAME: &str = "argone:test/pong@0.1.0";
 const OUTCOME: &str = "(result (result (error $refusal)))";
 const BYTES: &str = "(tuple (stream u8) (future (result (error $refusal))))";
 const NEEDS_CALLER: &str = "does not take an owned caller first";
@@ -373,8 +374,83 @@ fn named(name: &str, ty: &str) -> String {
     format!(r#"(type ${name}-type {ty}) (import "{name}" (type ${name} (eq ${name}-type)))"#)
 }
 
+fn assert_refused(component: &str, message: &str) {
+    let mut files = Files::new();
+    let id = files.add_provider("provider", component);
+    let (host, reports) = open(&files);
+    assert_eq!(refused(&host, &reports, &id), message);
+}
+
+#[test]
+fn every_function_of_every_import_needs_a_caller() {
+    let good = format!("(func async {CALLER} {OUTCOME})");
+    let bad = format!("(func async {OUTCOME})");
+    let later = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "{PING_NAME}" (instance (export "ping" {good}) (export "later" {bad})))"#
+    ));
+    assert_refused(&later, &format!("{PING_NAME} later {NEEDS_CALLER}"));
+
+    let pong = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "{PING_NAME}" (instance (export "ping" {good})))
+        (import "{PONG_NAME}" (instance (export "ping" {bad})))"#
+    ));
+    assert_refused(&pong, &format!("{PONG_NAME} ping {NEEDS_CALLER}"));
+}
+
+#[test]
+fn every_function_of_every_export_needs_a_caller() {
+    let later = contract_ping(&format!(
+        r#"(instance $contract (export "ping" (func $service)) (export "later" (func $ping)))
+        (export "{PING_NAME}" (instance $contract))"#
+    ));
+    assert_refused(&later, &format!("{PING_NAME} later {NEEDS_CALLER}"));
+
+    let pong = contract_ping(&format!(
+        r#"{SERVICE}
+        (instance $pong (export "ping" (func $ping)))
+        (export "{PONG_NAME}" (instance $pong))"#
+    ));
+    assert_refused(&pong, &format!("{PONG_NAME} ping {NEEDS_CALLER}"));
+}
+
+#[test]
+fn exports_are_checked_before_imports_and_declarations_come_last() {
+    for (function, first) in [("$ping", PONG_NAME), ("$service", PING_NAME)] {
+        let component = contract_ping(&format!(
+            r#"(import "{PING_NAME}" (instance (export "ping" (func async {OUTCOME}))))
+            (instance $pong (export "ping" (func {function})))
+            (export "{PONG_NAME}" (instance $pong))"#
+        ));
+        assert_refused(&component, &format!("{first} ping {NEEDS_CALLER}"));
+    }
+}
+
+#[test]
+fn the_import_must_be_an_interface_before_its_name_is_checked() {
+    let component = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES} (import "argone:test/ping@0.0.1" (func))"#
+    ));
+    assert_refused(
+        &component,
+        "the module imports argone:test/ping@0.0.1, which is not an interface",
+    );
+}
+
+#[test]
+fn every_argument_must_be_able_to_cross() {
+    both(
+        "",
+        &format!(r#"async {CALLER} (param "count" u32) (param "value" u8) {OUTCOME}"#),
+        "i32 i32 i32",
+        Fails("uses a type that cannot cross between modules: u8"),
+    );
+}
+
 #[test]
 fn a_contract_function_takes_the_caller_first() {
+    both("", OUTCOME, "", Fails(NEEDS_CALLER));
     both("", &format!("async {OUTCOME}"), "", Fails(NEEDS_CALLER));
     both(
         "",
