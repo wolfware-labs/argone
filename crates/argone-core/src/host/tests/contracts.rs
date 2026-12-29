@@ -1,12 +1,13 @@
 //! Exercise both ends of a contract with a Rust guest and a test host.
 
 use super::support::notes::{Action, ByteStream, MANIFEST, Options, Refusal, collect, link_notes};
-use super::support::{Caller, Files, PING, wait};
-use crate::host::{Host, Limits, Source, engine};
+use super::support::{Caller, Files, PING, WAIT, wait};
+use crate::host::{Host, Limits, engine};
 use argone_abi::LABEL_BYTES;
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
 use wasmtime::component::{ComponentExportIndex, Instance, Resource};
 
 struct Guest {
@@ -40,7 +41,14 @@ impl Guest {
     }
 
     fn recorded(&self) -> Action {
-        self.calls.try_recv().unwrap().1
+        self.calls.recv_timeout(Duration::ZERO).unwrap().1
+    }
+
+    fn check_forwarded_count(&self, other: &Caller) {
+        let (chain, action) = self.calls.recv_timeout(Duration::ZERO).unwrap();
+        assert_eq!(action, Action::Count(1));
+        let ids: Vec<_> = chain.modules().iter().map(|module| module.id()).collect();
+        assert_eq!(ids, [&other.id, &self.id]);
     }
 
     fn check_write(&self, expected: &[u8], outcome: Result<(), Refusal>) {
@@ -59,7 +67,10 @@ fn the_largest_message_crosses_and_one_more_is_refused() {
     guest.run("count").unwrap();
     assert_eq!(guest.recorded(), Action::Count(524_287));
     assert_eq!(guest.run("too-many"), Err("too-large".into()));
-    assert_eq!(guest.calls.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        guest.calls.recv_timeout(Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
 
     guest.run("entries").unwrap();
     assert_eq!(
@@ -67,7 +78,10 @@ fn the_largest_message_crosses_and_one_more_is_refused() {
         Action::Entries(58_254, vec![(LABEL_BYTES, LABEL_BYTES); 8])
     );
     assert_eq!(guest.run("extra-entry"), Err("too-large".into()));
-    assert_eq!(guest.calls.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        guest.calls.recv_timeout(Duration::ZERO),
+        Err(RecvTimeoutError::Timeout)
+    );
     guest.run("size").unwrap();
     assert_eq!(guest.recorded(), Action::Count(1));
 }
@@ -88,6 +102,7 @@ fn a_reader_gets_the_final_result() {
     for (command, size) in [
         ("read", 210_000),
         ("empty", 0),
+        ("resume", 70_000),
         ("at-limit", 70_000),
         ("over-limit", 70_001),
     ] {
@@ -102,6 +117,15 @@ fn a_reader_gets_the_final_result() {
     assert_eq!(guest.recorded(), Action::Read(70_000));
     guest.run("withheld-end").unwrap();
     assert_eq!(guest.recorded(), Action::Read(70_000));
+    guest.run("withheld-empty").unwrap();
+    assert_eq!(guest.recorded(), Action::Read(0));
+}
+
+#[test]
+fn a_writer_stops_when_the_reader_exceeds_its_limit() {
+    let guest = Guest::new(Options::default());
+    guest.run("own-limit").unwrap();
+    assert_eq!(guest.calls.recv_timeout(WAIT).unwrap().1, Action::Count(1));
 }
 
 #[test]
@@ -131,9 +155,10 @@ fn export(
 #[test]
 fn a_provider_writes_after_it_answered() {
     let guest = Guest::new(Options::default());
+    let other = Caller::get(&guest.host, &"test.other".parse().unwrap());
     let answer = guest.host.request(
         &guest.id,
-        Source::User,
+        other.source(),
         0,
         Box::new(|cx, instance, caller| {
             Box::pin(async move {
@@ -154,6 +179,7 @@ fn a_provider_writes_after_it_answered() {
     assert_eq!(result, Ok(()));
     assert_eq!(bytes.len(), 300_000);
     assert!(bytes.iter().all(|&byte| byte == 7));
+    guest.check_forwarded_count(&other);
 }
 
 #[test]
@@ -178,8 +204,5 @@ fn later_work_passes_on_the_caller_it_received() {
     );
     assert_eq!(wait(keep), Ok(Ok(())));
     guest.run("use-kept").unwrap();
-    let (chain, action) = guest.calls.try_recv().unwrap();
-    assert_eq!(action, Action::Count(1));
-    let ids: Vec<_> = chain.modules().iter().map(|module| module.id()).collect();
-    assert_eq!(ids, [&other.id, &guest.id]);
+    guest.check_forwarded_count(&other);
 }

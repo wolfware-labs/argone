@@ -33,9 +33,10 @@ impl provider::Guest for Guest {
         Ok(())
     }
 
-    async fn read(_: Caller, size: u32) -> Result<ByteStream, Refusal> {
+    async fn read(who: Caller, size: u32) -> Result<ByteStream, Refusal> {
         Ok(send(async move |mut writer| {
-            writer.write(vec![7; size as usize]).await
+            writer.write(vec![7; size as usize]).await?;
+            notes::count(who, vec![1]).await.map_err(|_| Stopped)
         }))
     }
 
@@ -127,14 +128,21 @@ async fn write(who: Caller, command: &str) -> Result<(), Refusal> {
 async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
     let size = match command {
         "read" => 210_000,
-        "empty" => 0,
+        "empty" | "withheld-empty" => 0,
         "over-limit" => 70_001,
         "large-read" => 1 << 20,
-        "at-limit" | "withheld" | "withheld-end" => 70_000,
+        "at-limit" | "withheld" | "withheld-end" | "resume" => 70_000,
         _ => unreachable!(),
     };
     let mut reader = Reader::from(notes::read(who, size).await?);
     match command {
+        "resume" => {
+            let mut first = reader.next().await?.unwrap();
+            let rest = reader.read_to_end(70_000 - first.len()).await?;
+            assert!(!rest.is_empty());
+            first.extend(rest);
+            assert_eq!(first, vec![7; 70_000]);
+        }
         "at-limit" => assert_eq!(reader.read_to_end(70_000).await?, vec![7; 70_000]),
         "over-limit" => assert_eq!(reader.read_to_end(70_000).await, Err(Refusal::TooLarge)),
         "withheld-end" => assert_eq!(reader.read_to_end(70_000).await, Err(Refusal::Withheld)),
@@ -151,7 +159,7 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
                 }
             };
             assert_eq!(bytes, vec![7; size as usize]);
-            let expected = if command == "withheld" {
+            let expected = if matches!(command, "withheld" | "withheld-empty") {
                 Err(Refusal::Withheld)
             } else {
                 Ok(None)
@@ -177,6 +185,20 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
         }
         "size" => notes::count(who, vec![count_notes()?]).await,
         "use-kept" => notes::count(KEPT.with(Option::take).unwrap(), vec![1]).await,
+        "own-limit" => {
+            let stream = send(async move |mut writer| {
+                let result = writer.write(vec![7; 70_000]).await;
+                if let Err(Stopped) = result {
+                    notes::count(who, vec![1]).await.map_err(|_| Stopped)?;
+                }
+                result
+            });
+            assert_eq!(
+                Reader::from(stream).read_to_end(999).await,
+                Err(Refusal::TooLarge)
+            );
+            Ok(())
+        }
         "write" | "interrupt" | "large-write" => write(who, command).await,
         _ => read(who, command).await,
     }
