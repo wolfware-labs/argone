@@ -6,9 +6,11 @@ loads the component or answers a request.
 
 ## Loading and first use
 
-Call `Host::new` off the UI thread. Give it the module IDs and paths
-from the core, the enabled set, the limits, an optional cache and
-callbacks for imports and exit reports. Only use paths to module files
+Call `Host::new` off the UI thread. Pass `Modules` with the module IDs
+and paths, a `Selection` and an [access store](access.md). The host
+registers each file's verified identity and declared capabilities.
+Supply the engine, limits, optional cache and callbacks for imports
+and exit reports separately. Only use paths to module files
 the core manages. A path to a pipe, for example, could block the read.
 
 The host [checks the files](manifest.md#loading-order) and returns
@@ -19,8 +21,9 @@ menus and buttons before any module runs.
 Changing a file on disk cannot change that list. Open a new host to
 pick up added or replaced files.
 
-`Host::providers` uses the services declared in the manifest. Before
-first use, it can list a module that lacks a matching export.
+`Host::providers` lists available candidates by manifest declaration.
+Before first use, it can list a module that lacks a matching export.
+Use this list to offer a choice. The host resolves calls itself.
 
 Opening a view, running a command, calling a service or delivering a
 subscribed event starts the module on first use. The thread rereads
@@ -136,6 +139,51 @@ It skips entries larger than that limit.
 
 ## Calls between modules
 
+### Choose a provider
+
+`Host::select` applies the enabled modules and provider choices together.
+Each choice maps a [short service name](manifest.md#contract-names) to a
+module ID. The chosen module must be enabled, declare the service and
+be able to take calls. A failed provider never hands its calls to another
+module. Changing the choice affects subsequent calls.
+
+Without a choice, exactly one enabled module must declare the service.
+An enabled module that stopped still counts. `Host::conflicts` lists
+services with several enabled providers and no choice, in name order.
+
+### Route a contract call
+
+1. The host takes the sender's caller handle, even if it refuses the
+   call. It finds the provider and adds its verified identity to the chain.
+2. After releasing the module table lock, it [checks grants](access.md)
+   for both `requires` and `reveals`. It counts the arguments without
+   the handle and queues the request on the sender's account.
+3. The receiver looks up the full interface and function. Compatible
+   patches can call each other. Parameter names, types and the result
+   must match. A failed lookup or comparison releases the receiver's
+   handle and returns a refusal. Both modules can keep working.
+4. The host calls the export with a new local handle, counts the answer
+   and checks `reveals` again before passing the answer back.
+
+| Refusal | Cause |
+|---|---|
+| `busy` | No space for this request or its caller handle |
+| `too-large` | The request alone exceeds the allowance |
+| `unavailable` | No single available provider, missing function, failed start or closed workbench |
+| `not-allowed` | The first grant check failed |
+| `different-type` | The two signatures differ |
+| `unsupported-type` | A stream argument or answer, pending support for streams between modules |
+| `interrupted` | The provider stopped during the call or returned a refusal |
+| `answer-lost` | The answer did not fit the allowance |
+| `withheld` | The second grant check failed |
+
+The host reports a refusal in the import's error type. For a variant
+it uses the first case holding a refusal. A refusal from the provider,
+either as the error itself or directly inside any of its cases,
+becomes `interrupted`. Elsewhere the same value is ordinary data.
+
+### Queue a request
+
 `Host::request` queues a call and returns an `Answer` future. The
 `Source` determines which account pays and which caller chain the
 receiver gets. The chain lists each module identity once, in the
@@ -152,7 +200,8 @@ A host function takes the calling module's ID and load number from
 When A then calls C, A pays and C gets A, B, C. Using the last module
 in the chain would charge B. The host refuses requests and events from
 a run that has already been replaced. The chain records who took part.
-Permission checks belong to #30.
+The contract router checks grants. Direct calls to `Host::request`
+make no permission check.
 
 The host links [`argone:core/callers@0.1.0`](../wit/core/core.wit) for
 every module. Each delivery owns a handle to its chain. Pass it to
@@ -177,8 +226,11 @@ Canceling a call, stopping the caller or trapping in it ends the
 caller's wait. The receiver can still complete the work. A caller
 must account for this when deciding whether to retry a write.
 
-An `Err` from a call stops the receiver for every caller. This includes
-a missing export. Return expected errors inside the answer.
+An `Err` from the core's Rust call stops the receiver for every caller.
+Return expected errors inside the answer. The contract router does this
+even for a missing export. A queued contract call holds only host data.
+Dropping it on refusal runs no module code, so a guest cannot panic
+during this cleanup.
 
 ### Run a command
 
@@ -392,7 +444,8 @@ The [SDK's size check](sdk.md#check-the-size-before-sending) counts
 64 bytes per value, including each container and each value inside it.
 Add the UTF-8 bytes of every string. Omit the leading caller handle.
 A byte stream and its final result count as three values. Split a
-message over 32 MiB across calls or send bytes in a stream.
+message over 32 MiB across calls. Streams between modules still return
+`unsupported-type`.
 
 The copy limit leaves room for a field name and a case name on the
 same value. Each name can take up to 40 bytes. The host checks at
