@@ -14,3 +14,13 @@ pub const VALUE_BYTES: usize = 64;
 /// Maximum length in bytes of a record field name or case name.
 /// A field that holds an enum or variant can carry both names at once.
 pub const LABEL_BYTES: usize = 40;
+
+#[cfg(test)]
+mod tests {
+    use super::MESSAGE_BYTES;
+
+    #[test]
+    fn the_message_limit_is_32_mib() {
+        assert_eq!(MESSAGE_BYTES, 32 * 1024 * 1024);
+    }
+}
