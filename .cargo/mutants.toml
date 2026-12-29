@@ -15,6 +15,9 @@ exclude_re = [
     'argone-core/guests/src/bin/.*: replace main with \(\)$',
     'argone-core/guests/src/lib\.rs:\d+:\d+: .*<impl Commands for Guest>::run\b',
     'sdk/sample/src/lib\.rs:\d+:\d+: .*<impl Commands for Sample>::run\b',
+    # Only the host tests run the SDK's stream functions in WebAssembly.
+    'sdk/argone-plugin/src/stream\.rs:\d+:\d+: replace (send|Writer::write|<impl From<ByteStream> for Reader>::from|Reader::next|Reader::read_to_end) ->',
+    'sdk/argone-plugin/src/stream\.rs:\d+:\d+: .* in (send|Writer::write|<impl From<ByteStream> for Reader>::from|Reader::next|Reader::read_to_end)$',
     # When the mark equals the current instant, the wait ends immediately either way.
     'argone-core/src/host/wasi\.rs:\d+:\d+: replace > with >= in link_wasi$',
 ]

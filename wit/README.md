@@ -6,6 +6,10 @@ modules. The [Rust SDK](../docs/sdk.md) exposes the
 
 - Import `callers` to begin a caller chain or copy a handle to one.
 - Export `commands` to run the commands your manifest declares.
+- Use the types in `contracts` for a refusal or a byte stream with a
+  final result. This interface defines no functions. See the
+  [contract guide](../docs/sdk.md#contracts-between-modules) for an
+  example you can run against a test host.
 
 Each contract between modules will have its own package, owned by the
 module that provides it.

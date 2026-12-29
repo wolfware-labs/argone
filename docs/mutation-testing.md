@@ -80,6 +80,11 @@ Exclude a mutant only if one of these conditions holds.
   changing their results.
 - It empties the `main` of a test program that another package's tests
   run. For example, the host tests run the Rust guests.
+- It changes one of the SDK functions that need a WebAssembly caller
+  to run. The host tests exercise `send`, `Writer::write`, `Reader::from`,
+  `Reader::next` and `Reader::read_to_end`. Run the contract tests by hand
+  with the writer's final result reversed, a stored error treated as
+  success and an exact fit rejected by the reader, one change at a time.
 
 Add a narrow pattern and a reason in [mutants.toml](../.cargo/mutants.toml).
 Compare `cargo mutants --list` with `cargo mutants --list --no-config`

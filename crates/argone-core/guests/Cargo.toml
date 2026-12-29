@@ -11,6 +11,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 argone-plugin.workspace = true
+wit-bindgen.workspace = true
+
+[[example]]
+name = "contracts"
+crate-type = ["cdylib"]
 
 [lints]
 workspace = true

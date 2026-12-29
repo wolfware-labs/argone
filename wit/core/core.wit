@@ -15,6 +15,35 @@ interface callers {
     begin: func() -> caller;
 }
 
+/// What every contract between modules uses.
+interface contracts {
+    /// Why a call or a stream has no result.
+    enum refusal {
+        /// There is no room for the request yet.
+        busy,
+        /// The request exceeded the limit or the provider found its answer
+        /// too large. Nothing took effect.
+        too-large,
+        /// The provider or the function is missing.
+        unavailable,
+        /// A module in the caller chain lacks a grant.
+        not-allowed,
+        /// The two sides declare different types.
+        different-type,
+        /// The function uses a type that cannot cross between modules.
+        unsupported-type,
+        /// The provider or stream writer stopped. Check what took effect.
+        interrupted,
+        /// The provider ran but the answer could not reach you. Do not repeat the call.
+        answer-lost,
+        /// A check failed after the provider started. Do not repeat the call.
+        withheld,
+    }
+
+    /// Bytes, then whether they are complete.
+    type byte-stream = tuple<stream<u8>, future<result<_, refusal>>>;
+}
+
 /// Export this to run the commands your manifest declares.
 interface commands {
     use callers.{caller};

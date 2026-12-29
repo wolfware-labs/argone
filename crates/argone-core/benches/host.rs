@@ -30,6 +30,8 @@ use support::{
 mod bench;
 #[path = "../src/host/tests/support/guest.rs"]
 mod guest;
+#[path = "../src/host/tests/support/notes.rs"]
+mod notes;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -88,6 +90,7 @@ fn main() -> io::Result<()> {
     shared(&engine)?;
     callers(&engine)?;
     commands(&engine)?;
+    sdk_contracts(&engine)?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -531,6 +534,34 @@ fn commands(engine: &TimedEngine) -> io::Result<()> {
     assert_eq!(refused(), RequestError::Unavailable);
     bench::measure("host.command.undeclared", 10_000, refused)?;
     stop(running);
+    Ok(())
+}
+
+fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add_plugin("contracts", notes::MANIFEST);
+    let (send, calls) = mpsc::channel();
+    let (host, reports) = files.open(
+        engine.clone(),
+        Limits::default(),
+        notes::link_notes(send, notes::Options::default()),
+    );
+    let run = |command| {
+        block_on(black_box(&host).run_command(&id, command))
+            .unwrap()
+            .unwrap();
+        calls.try_recv().unwrap().1
+    };
+    let size = || run("size");
+    assert_eq!(size(), notes::Action::Count(1));
+    bench::measure("host.contract.size", 1000, size)?;
+    let write = || run("large-write");
+    assert_eq!(write(), notes::Action::Write(vec![7; 1 << 20], Ok(())));
+    bench::measure("host.contract.write", 100, write)?;
+    let read = || run("large-read");
+    assert_eq!(read(), notes::Action::Read((1 << 20) + 100));
+    bench::measure("host.contract.read", 100, read)?;
+    stop((host, id, reports));
     Ok(())
 }
 

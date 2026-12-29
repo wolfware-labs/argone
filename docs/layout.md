@@ -26,7 +26,7 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 | `crates/argone-core/guests` | `argone-guests` | Rust programs for the host tests and benchmarks |
 | `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), [grants](access.md), the characters the core can draw, [module file checks](manifest.md#loading-order), [project paths](paths.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
-| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
+| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor, and the size rule for messages |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
@@ -82,7 +82,7 @@ The table lists the other paths each crate can use.
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
 | `crates/argone-abi` | None |
-| `sdk/argone-plugin` | None |
+| `sdk/argone-plugin` | `crates/argone-abi` |
 | `sdk/sample` | `sdk/argone-plugin` |
 
 The launcher, `crates/argone`, is the only crate without a row. It links

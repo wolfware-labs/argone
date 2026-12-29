@@ -21,7 +21,7 @@ ALLOWED = {
     "crates/argone-policy": {"crates/argone-os"},
     "crates/argone-os": set(),
     "crates/argone-abi": set(),
-    "sdk/argone-plugin": set(),
+    "sdk/argone-plugin": {"crates/argone-abi"},
     "sdk/sample": {"sdk/argone-plugin"},
 }
 MODULE_ROOTS = ("native", "features")

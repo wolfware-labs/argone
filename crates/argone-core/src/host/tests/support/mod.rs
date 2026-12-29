@@ -2,6 +2,7 @@
 
 mod guest;
 mod host;
+pub mod notes;
 pub use guest::*;
 pub use host::*;
 
