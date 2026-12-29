@@ -13,8 +13,9 @@ the core manages. A path to a pipe, for example, could block the read.
 
 The host [checks the files](manifest.md#loading-order) and returns
 each refused ID with its error. Other modules remain available.
-`Host::manifests` lists the enabled modules' declarations in ID order
-so the shell can draw menus and buttons before any module runs.
+`Host::manifests` pairs each enabled module's verified identity with
+its declarations in ID order. The shell can name the owner and draw
+menus and buttons before any module runs.
 Changing a file on disk cannot change that list. Open a new host to
 pick up added or replaced files.
 

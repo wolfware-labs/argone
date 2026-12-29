@@ -6,7 +6,7 @@ use super::support::{
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
-use argone_policy::module::ModuleId;
+use argone_policy::module::{ModuleId, Owner};
 use argone_policy::module_file::FileError;
 use argone_policy::registry::Selection;
 use futures_channel::oneshot;
@@ -357,6 +357,32 @@ fn a_ready_module_is_active() {
 }
 
 #[test]
+fn manifests_name_the_verified_owner() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", &PING.replace("42", "43"));
+    let (host, _) = open(&files);
+    let entries = host.manifests();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].0.owner(), entries[1].0.owner());
+    for ((identity, manifest), id) in entries.into_iter().zip([a, b]) {
+        assert_eq!(manifest.id, id);
+        assert_eq!(identity.id(), &id);
+        assert!(matches!(identity.owner(), Owner::Content(_)));
+        let inspect = without_caller(Box::new(|cx, _| {
+            Box::pin(async move {
+                let seen = cx.with(|mut cx| cx.data_mut().identity().clone());
+                Ok((seen, 0))
+            })
+        }));
+        assert_eq!(
+            wait(host.request(&id, Source::User, 0, inspect)),
+            Ok(identity)
+        );
+    }
+}
+
+#[test]
 fn manifests_are_there_before_any_module_runs() {
     let mut files = Files::new();
     let component = provider(&[PING_NAME]);
@@ -368,7 +394,7 @@ fn manifests_are_there_before_any_module_runs() {
         enabled: BTreeSet::from([a.clone(), b.clone()]),
         ..Selection::default()
     });
-    let ids: Vec<_> = host.manifests().into_iter().map(|m| m.id).collect();
+    let ids: Vec<_> = host.manifests().into_iter().map(|(_, m)| m.id).collect();
     assert_eq!(ids, [a, b]);
     assert_eq!(host.providers(&contract("ping")), ids);
     assert!(host.running().is_empty());
@@ -422,7 +448,7 @@ fn a_report_can_call_the_host() {
         |_| Ok(()),
         move |id, end| {
             let host = receive.lock().unwrap().recv_timeout(WAIT).unwrap();
-            assert_eq!(host.manifests()[0].id, *id);
+            assert_eq!(host.manifests()[0].1.id, *id);
             host.stop(id);
             done.send(end).unwrap();
         },

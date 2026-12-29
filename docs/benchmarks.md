@@ -110,7 +110,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight files that each export a service and index their declarations without starting the modules |
 | `host.open.refused` | Open a workbench with one file above its size limit |
-| `host.manifests.8` | Copy the manifests of eight enabled modules |
+| `host.manifests.8` | Copy the verified identities and manifests of eight enabled modules |
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |

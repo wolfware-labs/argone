@@ -284,13 +284,16 @@ impl Host {
         (host, errors)
     }
 
-    /// Declarations of all enabled modules in ID order, even before they run.
-    pub fn manifests(&self) -> Vec<Manifest> {
+    /// Verified identities and declarations of enabled modules in ID order, even before they run.
+    pub fn manifests(&self) -> Vec<(Identity, Manifest)> {
         let table = self.0.table.lock().unwrap();
         table
             .registry
             .enabled()
-            .map(|id| table.entries[id].file.manifest().clone())
+            .map(|id| {
+                let file = &table.entries[id].file;
+                (file.identity().clone(), file.manifest().clone())
+            })
             .collect()
     }
 
