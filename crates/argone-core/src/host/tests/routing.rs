@@ -1,6 +1,6 @@
 //! Exercise the contract router with two independent module stores.
 
-use super::contracts::keep;
+use super::contracts::{LARGE_WAIT, keep, run_with_limit};
 use super::support::routes::{NETWORK, NOTES, Observed, Pair, VALUES, provider, sender};
 use super::support::{Caller, Files, PING, WAIT, wait, without_caller};
 use crate::host::shape::size;
@@ -11,7 +11,7 @@ use wasmtime::component::Val;
 
 impl Pair {
     fn run(&self, name: &str) -> Result<(), String> {
-        wait(self.host.run_command(&self.sender, name)).unwrap()
+        run_with_limit(&self.host, &self.sender, name, WAIT)
     }
 
     fn calls(&self) -> u32 {
@@ -120,14 +120,15 @@ fn two_modules_call_each_other() {
 #[test]
 fn the_largest_messages_cross_twice() {
     let pair = Pair::new(false, false);
+    let run = |name| run_with_limit(&pair.host, &pair.sender, name, LARGE_WAIT);
     for round in 1..=2 {
-        pair.run("count").unwrap();
-        pair.run("entries").unwrap();
-        assert_eq!(pair.run("too-many"), Err("too-large".into()));
-        assert_eq!(pair.run("extra-entry"), Err("too-large".into()));
+        run("count").unwrap();
+        run("entries").unwrap();
+        assert_eq!(run("too-many"), Err("too-large".into()));
+        assert_eq!(run("extra-entry"), Err("too-large".into()));
         pair.check_alive(round * 2);
     }
-    assert_eq!(pair.run("unchecked"), Err("too-large".into()));
+    assert_eq!(run("unchecked"), Err("too-large".into()));
     pair.check_alive(4);
 }
 
