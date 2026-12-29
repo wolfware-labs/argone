@@ -221,8 +221,14 @@ fn a_provider_reports_interruption_after_reading_too_much() {
 fn later_work_passes_on_the_caller_it_received() {
     let guest = Guest::new(Options::default());
     let other = Caller::get(&guest.host, &"test.other".parse().unwrap());
-    let keep = guest.host.request(
-        &guest.id,
+    keep(&guest.host, &guest.id, &other);
+    guest.run("use-kept").unwrap();
+    guest.check_forwarded_count(&other);
+}
+
+pub(super) fn keep(host: &Host, id: &ModuleId, other: &Caller) {
+    let keep = host.request(
+        id,
         other.source(),
         0,
         Box::new(|cx, instance, caller| {
@@ -238,6 +244,4 @@ fn later_work_passes_on_the_caller_it_received() {
         }),
     );
     assert_eq!(wait(keep), Ok(Ok(())));
-    guest.run("use-kept").unwrap();
-    guest.check_forwarded_count(&other);
 }

@@ -34,6 +34,8 @@ mod guest;
 mod notes;
 #[path = "../src/host/refusal.rs"]
 mod refusal;
+#[path = "../src/host/tests/support/routes.rs"]
+mod routes;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -93,6 +95,7 @@ fn main() -> io::Result<()> {
     callers(&engine)?;
     commands(&engine)?;
     sdk_contracts(&engine)?;
+    route_calls()?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -281,8 +284,7 @@ fn load_failure(engine: &TimedEngine) -> io::Result<()> {
     let refuse = || {
         Host::new(
             engine.clone(),
-            black_box(files.paths.clone()),
-            &BTreeSet::from([id.clone()]),
+            black_box(files.modules(BTreeSet::from([id.clone()]))),
             Limits {
                 file: 1,
                 ..Limits::default()
@@ -579,6 +581,44 @@ fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.contract.read", 100, read)?;
     stop((host, id, reports));
     Ok(())
+}
+
+fn route_calls() -> io::Result<()> {
+    use routes::Pair;
+    let run = |pair: &Pair, name| {
+        block_on(black_box(&pair.host).run_command(&pair.sender, name)).unwrap()
+    };
+    let pair = Pair::new(false, false);
+    let small = || run(&pair, "small").unwrap();
+    small();
+    bench::measure("host.route.call", 1000, small)?;
+    let values = || run(&pair, "many").unwrap();
+    values();
+    bench::measure("host.route.values", 20, values)?;
+
+    let guarded = Pair::new(true, true);
+    let mismatch = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    let refused = || {
+        [
+            run(&guarded, "small").unwrap_err(),
+            run(&pair, "patch").unwrap_err(),
+            run(&mismatch, "wrong-param").unwrap_err(),
+        ]
+    };
+    assert_eq!(
+        refused(),
+        [
+            "Refusal::NotAllowed",
+            "Refusal::Unavailable",
+            "Refusal::DifferentType"
+        ]
+    );
+    bench::measure("host.route.refused", 1000, refused)?;
+
+    guarded.grant_all();
+    let granted = || run(&guarded, "small").unwrap();
+    granted();
+    bench::measure("host.route.granted", 1000, granted)
 }
 
 fn between(engine: &TimedEngine) -> io::Result<()> {

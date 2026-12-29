@@ -9,14 +9,16 @@ use super::{
     Answer, Call, CodeCache, Ended, Limits, Module, Permit, Permits, RequestError, State,
     TimedEngine, contract, start,
 };
+use argone_policy::access::Access;
 use argone_policy::chain::Chain;
-use argone_policy::manifest::Manifest;
+use argone_policy::contract::ContractName;
+use argone_policy::manifest::{Contract, Manifest};
 use argone_policy::module::{Identity, ModuleId};
 use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 use argone_policy::signer::TrustedKeys;
 use futures_util::task::AtomicWaker;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +58,16 @@ impl From<RequestError> for Refusal {
     }
 }
 
+/// The files, initial selection and grants for one workbench.
+pub struct Modules {
+    /// Module files indexed by their expected IDs.
+    pub files: BTreeMap<ModuleId, PathBuf>,
+    /// Enabled modules and any choices among service providers.
+    pub selection: Selection,
+    /// The host registers each verified file with this grants store.
+    pub access: Access,
+}
+
 /// One workbench. Dropping its last handle stops every module.
 #[derive(Clone)]
 pub struct Host(Arc<Workbench>);
@@ -64,6 +76,7 @@ type Link = dyn Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync;
 type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
 
 struct Workbench {
+    access: Access,
     engine: TimedEngine,
     limits: Limits,
     code: Option<Arc<CodeCache>>,
@@ -192,6 +205,8 @@ impl Origin {
 
     #[cfg(test)]
     pub fn isolated() -> Self {
+        use std::collections::BTreeSet;
+
         let id: ModuleId = "test.module".parse().unwrap();
         let mut registry = Registry::new(
             BTreeMap::from([(id.clone(), BTreeSet::new())]),
@@ -223,13 +238,17 @@ impl Host {
     /// table lock. Avoid capturing the host in either callback.
     pub fn new(
         engine: TimedEngine,
-        files: BTreeMap<ModuleId, PathBuf>,
-        enabled: &BTreeSet<ModuleId>,
+        modules: Modules,
         limits: Limits,
         code: Option<CodeCache>,
         link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
         report: impl Fn(&ModuleId, Ended) + Send + Sync + 'static,
     ) -> (Self, Vec<(ModuleId, FileError)>) {
+        let Modules {
+            files,
+            selection,
+            mut access,
+        } = modules;
         let budget = Budget::new(limits.total_bytes, files.len() + 1);
         let events = Budget::new(limits.total_event_bytes, files.len());
         let keys = TrustedKeys::built_in();
@@ -239,6 +258,7 @@ impl Host {
         for (id, path) in files {
             match ModuleFile::read(path, &id, &keys, limits.file) {
                 Ok(file) => {
+                    access.add(file.identity(), file.manifest().capabilities.clone());
                     catalog.insert(
                         id.clone(),
                         file.manifest()
@@ -263,16 +283,11 @@ impl Host {
             }
         }
         let table = Table {
-            registry: Registry::new(
-                catalog,
-                &Selection {
-                    enabled: enabled.clone(),
-                    ..Selection::default()
-                },
-            ),
+            registry: Registry::new(catalog, &selection),
             entries,
         };
         let host = Self(Arc::new(Workbench {
+            access,
             engine,
             limits,
             code: code.map(Arc::new),
@@ -307,6 +322,33 @@ impl Host {
                 .iter()
                 .any(|item| item.id == command)
         })
+    }
+
+    pub(super) fn provider(&self, service: &ContractName) -> Option<(Identity, Contract)> {
+        let table = self.0.table.lock().unwrap();
+        let id = table.registry.provider(service.as_str())?;
+        let file = &table.entries[id].file;
+        let contract = file
+            .manifest()
+            .services
+            .iter()
+            .find(|item| item.name == *service)?;
+        Some((file.identity().clone(), contract.clone()))
+    }
+
+    pub(super) fn access(&self) -> &Access {
+        &self.0.access
+    }
+
+    /// Services with several enabled providers and no choice, in name order.
+    pub fn conflicts(&self) -> Vec<String> {
+        let table = self.0.table.lock().unwrap();
+        table
+            .registry
+            .conflicts()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Available candidates in ID order. Never pick a provider for a call

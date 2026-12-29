@@ -301,6 +301,7 @@ fn imports_can_share_a_short_name() {
     ));
     let id = files.add("consumer", &component);
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
+        linker.allow_shadowing(true);
         for name in ["argone:test/x@0.1.0", "argone:test/x@0.1.3"] {
             linker
                 .instance(name)?
@@ -348,6 +349,7 @@ fn both(types: &str, signature: &str, flat: &str, expected: Expected<'_>) {
     let consumer = files.add("consumer", &component(&import));
     let provider = files.add_provider("provider", &component(&export));
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
+        linker.allow_shadowing(true);
         linker
             .instance(PING_NAME)?
             .func_new_concurrent("ping", |_, _, _, _| unreachable!())?;

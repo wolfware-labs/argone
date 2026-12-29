@@ -64,8 +64,7 @@ fn a_refused_file_is_returned_and_the_others_run() {
     let (send, reports) = mpsc::channel();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([good.clone(), bad.clone()]),
+        files.modules(BTreeSet::from([good.clone(), bad.clone()])),
         Limits::default(),
         None,
         |_| Ok(()),
@@ -136,8 +135,7 @@ fn the_file_limit_applies_at_open_and_again_at_launch() {
     };
     let (_, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([id.clone()]),
+        files.modules(BTreeSet::from([id.clone()])),
         limits,
         None,
         |_| Ok(()),
@@ -190,8 +188,7 @@ fn a_disabled_module_never_loads() {
     let loads = count.clone();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::new(),
+        files.modules(BTreeSet::new()),
         Limits::default(),
         None,
         move |_| {
@@ -441,8 +438,7 @@ fn a_report_can_call_the_host() {
     let (done, reports) = mpsc::channel();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([id.clone()]),
+        files.modules(BTreeSet::from([id.clone()])),
         Limits::default(),
         None,
         |_| Ok(()),

@@ -3,6 +3,7 @@
 mod guest;
 mod host;
 pub mod notes;
+pub mod routes;
 pub use guest::*;
 pub use host::*;
 

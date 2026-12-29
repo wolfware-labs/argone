@@ -201,8 +201,7 @@ fn disabled_modules_keep_their_part() {
     };
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([id.clone()]),
+        files.modules(BTreeSet::from([id.clone()])),
         limits,
         None,
         |_| Ok(()),

@@ -17,5 +17,9 @@ wit-bindgen.workspace = true
 name = "contracts"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "provider"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true

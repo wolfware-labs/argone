@@ -89,7 +89,11 @@ impl Files {
     }
 
     pub fn add_plugin(&mut self, name: &str, manifest: &str) -> ModuleId {
-        let id = self.add_packed(&guest(name), manifest);
+        self.add_component(name, &guest(name), manifest)
+    }
+
+    pub fn add_component(&mut self, name: &str, bytes: &[u8], manifest: &str) -> ModuleId {
+        let id = self.add_packed(bytes, manifest);
         self.warm_guest(&id, name);
         id
     }
@@ -99,7 +103,7 @@ impl Files {
             .unwrap()
             .with_file_name("guest-code")
             .join(name);
-        self.code = Some(folder);
+        self.code.get_or_insert(folder);
         self.compile_guest(id);
         let saved = has_saved_code(self.code.as_ref().unwrap());
         assert!(saved, "no compiled code for {id}");

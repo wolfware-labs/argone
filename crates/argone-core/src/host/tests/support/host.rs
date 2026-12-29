@@ -1,12 +1,16 @@
 //! Exercise a workbench using only the public host interface.
 
-use crate::host::{Answer, Call, CodeCache, Ended, Host, Limits, Source, State, TimedEngine};
+use crate::host::{
+    Answer, Call, CodeCache, Ended, Host, Limits, Modules, Source, State, TimedEngine,
+};
+use argone_policy::access::Access;
 use argone_policy::chain::Chain;
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
+use argone_policy::registry::Selection;
 use futures_executor::block_on;
 use futures_util::future::BoxFuture;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -101,6 +105,25 @@ impl Files {
         id
     }
 
+    pub fn grants_path(&self) -> PathBuf {
+        self.directory.join("private").join("grants.toml")
+    }
+
+    pub fn access(&self) -> Access {
+        Access::new(self.grants_path())
+    }
+
+    pub fn modules(&self, enabled: BTreeSet<ModuleId>) -> Modules {
+        Modules {
+            files: self.paths.clone(),
+            selection: Selection {
+                enabled,
+                ..Selection::default()
+            },
+            access: self.access(),
+        }
+    }
+
     pub fn open(
         &self,
         engine: TimedEngine,
@@ -110,8 +133,7 @@ impl Files {
         let (send, reports) = mpsc::channel();
         let (host, errors) = Host::new(
             engine,
-            self.paths.clone(),
-            &self.paths.keys().cloned().collect(),
+            self.modules(self.paths.keys().cloned().collect()),
             limits,
             self.code
                 .clone()

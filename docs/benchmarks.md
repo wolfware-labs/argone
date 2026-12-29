@@ -133,6 +133,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
 | `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
+| `host.route.call` | Run a command that sends one number to another module and checks the reply |
+| `host.route.values` | Send 10,000 records with text and receive them back, counting and copying both messages |
+| `host.route.granted` | Send a number between two plugins and read their grants before the request and before returning the answer |
+| `host.route.refused` | Refuse three calls for a missing grant, a missing provider and a parameter type mismatch |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
