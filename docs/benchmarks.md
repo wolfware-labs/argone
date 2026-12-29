@@ -89,8 +89,9 @@ event from one update cannot satisfy the next wait.
 ## WASM host
 
 Run the [host benchmark](../crates/argone-core/benches/host.rs) from
-the workspace root. It uses small components written as WebAssembly
-text and checks the result of each operation.
+the workspace root. It uses WebAssembly text components and Rust guests
+and checks the result of each operation. Every module start includes
+linking the caller interface.
 
 ```sh
 cargo bench --locked -p argone-core --bench host --profile release
@@ -101,6 +102,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.contract` | Start a provider whose service exports a function, a type and a resource, then read its first answer |
+| `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
 | `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
@@ -112,7 +114,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse three modules and wait for their reports. One repeats a short name, one exports a bare function and one nests an interface |
+| `host.load.contract` | Refuse four modules and wait for their reports. They repeat a short name, export a bare function, nest an interface or provide a synchronous command |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -123,7 +125,11 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.request.large` | Refuse a request that could never fit |
 | `host.answer.dropped` | Complete a request and discard its answer when the shared bytes are in use |
 | `host.caller.begin` | Create a caller handle in the guest and drop it |
+| `host.caller.copy` | Copy the handle in the guest, drop the original and consume the copy in the host |
 | `host.caller.full` | Answer a request with `Busy` when the caller table has no room |
+| `host.command.run` | Run a command that copies its caller handle and drops the copy |
+| `host.command.error` | Run a command that returns a long error, replace a line break and cut the text to 1,024 bytes |
+| `host.command.undeclared` | Refuse a command ID missing from the manifest |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
@@ -289,8 +295,8 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `contract.parse` | Parse two short contract names with versions `0.1` and `1`. |
 | `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
 | `contract.refused` | Reject a full version, a prerelease, a different namespace and the reserved `argone:core` package, then format the four errors. |
-| `manifest.exports` | Match 256 full interface names to 256 declared services. |
-| `manifest.exports.refused` | Detect an invalid name, a repeated short name, a missing service and an undeclared export, then format the four errors. |
+| `manifest.exports` | Match 256 full interface names to 255 services and the interface for one declared command. |
+| `manifest.exports.refused` | Format six errors. Two cover invalid and repeated names. The other four cover missing and undeclared exports for services and commands. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |

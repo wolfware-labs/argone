@@ -139,14 +139,17 @@ in the chain would charge B. The host refuses requests and events from
 a run that has already been replaced. The chain records who took part.
 Permission checks belong to #30.
 
-`link_callers` defines the caller resource and `begin` import. Each
-delivery owns a handle to its chain. Pass it to the guest or consume
-it with `State::take_caller`. The guest can keep a handle, drop it or
-use `begin` to start a chain with its own identity. Handles are local
-to a store. A full caller table makes a delivery return `Busy` before
-the call runs. The receiver drops the refused call. A panic in that
-cleanup ends the receiver as `Failed`. If the guest asks `begin` for
-one more handle when the table is full, the module stops.
+The host links [`argone:core/callers@0.1.0`](../wit/core/core.wit) for
+every module. Each delivery owns a handle to its chain. Pass it to
+the guest or consume it with `State::take_caller`. The guest can keep
+the handle or call `copy` to get a second handle to the same chain.
+Dropping one leaves the other valid. Use `begin` to start a chain
+with the guest's own identity.
+
+Handles are local to a store. A full caller table makes a delivery return
+`Busy` before the call runs. The receiver drops the refused call. A panic in that
+cleanup ends the receiver as `Failed`. If the guest calls `begin` or
+`copy` when the table is full, the module stops.
 
 Use **async exports and async imports** for contract calls. A module
 waiting for another module can then answer a call back from it. With
@@ -161,6 +164,21 @@ must account for this when deciding whether to retry a write.
 
 An `Err` from a call stops the receiver for every caller. This includes
 a missing export. Return expected errors inside the answer.
+
+### Run a command
+
+`Host::run_command` takes a module ID and a local command ID. An unknown
+module or undeclared command returns `Unavailable` without starting
+anything. For a declared command, the host sends a `Source::User` request
+and passes the caller handle and command ID to the plugin's async `run`.
+The host makes no permission check. The window does not offer commands yet.
+
+- A plugin error arrives inside the answer. The host charges the full
+  error length, replaces undrawable characters with spaces and returns
+  one line of at most 1,024 bytes. The module keeps running.
+- A panic or a mismatch in the parameter or result types interrupts
+  the request and ends the module. The next user command can start it
+  again. See the [sample plugin](sdk.md).
 
 ## What a request costs
 

@@ -4,6 +4,7 @@ use super::support::{
     BARE_PING, Files, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports, WAIT, command,
     has_saved_code, open, ping_with_exports, provider, wait,
 };
+use super::support::{COMMANDS, command_interface};
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
 
@@ -21,6 +22,67 @@ fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
         panic!("expected a load failure, got {end:?}");
     };
     message
+}
+
+#[test]
+fn run_must_be_async() {
+    for version in ["0.1.0", "0.1.3"] {
+        eprintln!("Checking synchronous run at {version}");
+        let mut files = Files::new();
+        let text = command_interface(r#"(export "run" (func $ping))"#).replace("0.1.0", version);
+        let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+        let (host, reports) = open(&files);
+        assert_eq!(
+            refused(&host, &reports, &id),
+            format!("the module exports argone:core/commands@{version}, where run is not async")
+        );
+    }
+}
+
+#[test]
+fn commands_need_run() {
+    for version in ["0.1.0", "0.1.3"] {
+        for exports in [r#"(export "other" (func $ping))"#, ""] {
+            eprintln!("Checking exports {exports:?} at {version}");
+            let mut files = Files::new();
+            let text = command_interface(exports).replace("0.1.0", version);
+            let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+            let (host, reports) = open(&files);
+            assert_eq!(
+                refused(&host, &reports, &id),
+                format!(
+                    "the module exports argone:core/commands@{version} without the function run"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn commands_at_another_version_are_not_a_contract() {
+    let invalid = "the module exports argone:core/commands@0.2.0, which is not a contract name";
+    let missing = "the module declares commands but does not export argone:core/commands@0.1";
+    for (exports, expected) in [
+        (r#"(export "run" (func $ping))"#, invalid),
+        (r#"(export "other" (func $ping))"#, invalid),
+        ("", missing),
+    ] {
+        eprintln!("Checking exports {exports:?}");
+        let mut files = Files::new();
+        let text = command_interface(exports).replace("commands@0.1.0", "commands@0.2.0");
+        let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+        let (host, reports) = open(&files);
+        assert_eq!(refused(&host, &reports, &id), expected, "{exports:?}");
+    }
+}
+
+#[test]
+fn an_async_run_allows_the_module_to_start() {
+    let mut files = Files::new();
+    let text = command_interface(r#"(export "run" (func $run))"#);
+    let id = files.add_packed(&wat::parse_str(text).unwrap(), COMMANDS);
+    let (host, reports) = open(&files);
+    starts(&host, &reports, &id);
 }
 
 #[test]

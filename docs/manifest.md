@@ -142,11 +142,15 @@ imports, plain export names and exports in other namespaces.
 
 Each export whose name starts with `argone:` must be an interface that
 contains only functions, types and resources. The host refuses a bare
-function or a nested interface. An interface with no functions needs
-no declaration and cannot provide a service.
+function or a nested interface. An interface with only types and resources
+needs no service declaration and cannot provide a service.
 
-When you export an `argone:` interface with functions, use its full WIT
-name and declare its short name in `services` or `subscriptions`.
+The only interface with functions a module can export from `argone:core`
+is [`commands`](#commands-and-tool-windows). List the command IDs in
+`commands` instead of declaring a service.
+
+For other `argone:` interfaces with functions, export the full WIT name
+and declare its short name in `services` or `subscriptions`.
 Publishing an event in `events` does not declare an export. Every service
 needs a matching export. For a subscription, the export is optional.
 Two exported contracts cannot share a short name. For example, the
@@ -188,6 +192,13 @@ Only the module can use its own storage. Request `storage` in
 Each command, tool window or view has an `id` of one [ID part](#module-ids)
 up to 64 bytes and a display `label`. Commands belong to the module and
 need no contract name.
+
+If you declare any commands, export `argone:core/commands@0.1.0` once.
+Another patch version in the 0.1 series also works. The host refuses
+to start the module if the interface is missing, if its `run` function
+is missing or synchronous, or if the module exports the interface
+without declaring any commands. The [Rust SDK](sdk.md) supplies the
+export through `commands!`.
 
 A menu or toolbar reference joins the module ID and command ID with a dot.
 Split at the last dot. A reference to this module's own command must match

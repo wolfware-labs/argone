@@ -112,9 +112,13 @@ fn contracts() -> io::Result<()> {
 }
 
 fn exports() -> io::Result<()> {
-    let mut text = String::from(SMALL);
+    let mut text =
+        format!("{SMALL}[[commands]]\nid='greet'\nlabel='Hello'\nrequires=[]\nreveals=[]\n");
+    let commands = manifest::parse(text.as_bytes()).unwrap();
+    let interface = "argone:core/commands@0.1.0";
     let mut names = Vec::with_capacity(MAX_ITEMS);
-    for index in 0..MAX_ITEMS {
+    names.push(interface.to_owned());
+    for index in 0..MAX_ITEMS - 1 {
         let name = format!("argone:test/s{index}@0.1");
         text.push_str(&format!(
             "[[services]]\nname='{name}'\nrequires=[]\nreveals=[]\n"
@@ -122,7 +126,8 @@ fn exports() -> io::Result<()> {
         names.push(format!("{name}.0"));
     }
     let provider = manifest::parse(text.as_bytes()).unwrap();
-    assert_eq!(provider.services.len(), MAX_ITEMS);
+    assert_eq!(provider.services.len(), MAX_ITEMS - 1);
+    assert_eq!(provider.commands.len(), 1);
     let check = || {
         black_box(&provider)
             .check_exports(black_box(&names).iter().map(String::as_str))
@@ -144,6 +149,8 @@ fn exports() -> io::Result<()> {
             listener
                 .check_exports(["argone:test/changed@0.1.0", "argone:test/ping@0.1.0"])
                 .unwrap_err(),
+            black_box(&commands).check_exports([]).unwrap_err(),
+            listener.check_exports([interface]).unwrap_err(),
         ]
     };
     assert!(matches!(
@@ -153,6 +160,8 @@ fn exports() -> io::Result<()> {
             ExportError::Repeated { .. },
             ExportError::Missing(_),
             ExportError::Undeclared(_),
+            ExportError::MissingCommands,
+            ExportError::UndeclaredCommands(_),
         ]
     ));
     bench::measure("manifest.exports.refused", 10_000, || {

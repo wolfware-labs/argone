@@ -22,7 +22,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
     ASYNC, BARE_PING, CALLERS, Files, LOOP, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports,
-    WAIT, command, contract, ping_call, ping_with_exports, provider, wait, without_caller,
+    WAIT, command, contract, ping_call, ping_with_exports, provider, swap_call, wait,
+    without_caller,
 };
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -86,6 +87,7 @@ fn main() -> io::Result<()> {
     stop_waiting(&engine)?;
     shared(&engine)?;
     callers(&engine)?;
+    commands(&engine)?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -226,10 +228,12 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.start.contract", 20, launch)?;
 
     let mut files = Files::new();
+    let sync = support::command_interface(r#"(export "run" (func $ping))"#);
     let ids = [
         files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
         files.add("bare", &ping_with_exports(BARE_PING)),
         files.add("nested", &ping_with_exports(NESTED_PING)),
+        files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -243,6 +247,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "the module exports both argone:test/ping@0.1.0 and argone:test/ping@0.1.3",
         "the module exports argone:test/ping@0.1.0, which is not an interface",
         "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
+        "the module exports argone:core/commands@0.1.0, where run is not async",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
@@ -482,9 +487,7 @@ fn callers(engine: &TimedEngine) -> io::Result<()> {
             callers,
             ..Limits::default()
         };
-        files.open(engine.clone(), limits, |linker| {
-            host::link_callers(&mut linker.instance("argone:test/core")?)
-        })
+        files.open(engine.clone(), limits, |_| Ok(()))
     };
     let (host, reports) = open(1);
     let begin = || block_on(command(black_box(&host), &id)).unwrap();
@@ -492,11 +495,42 @@ fn callers(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.caller.begin", 1000, begin)?;
     stop((host, id.clone(), reports));
 
+    let (host, reports) = open(2);
+    let copy = || block_on(black_box(&host).request(&id, Source::User, 0, swap_call())).unwrap();
+    assert_eq!(copy().modules()[0].id(), &id);
+    bench::measure("host.caller.copy", 1000, copy)?;
+    stop((host, id.clone(), reports));
+
     let (host, reports) = open(0);
     let refuse = || block_on(command(black_box(&host), &id)).unwrap_err();
     assert_eq!(refuse(), RequestError::Busy);
     bench::measure("host.caller.full", 1000, refuse)?;
     stop((host, id, reports));
+    Ok(())
+}
+
+fn commands(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add_plugin("argone_guests", guest::COMMANDS);
+    let launch = || {
+        let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        block_on(host.run_command(&id, "copy")).unwrap().unwrap();
+        (host, id.clone(), reports)
+    };
+    let running = launch();
+    bench::measure("host.start.plugin", 20, launch)?;
+
+    let run = |command| block_on(black_box(&running.0).run_command(&id, command));
+    let copy = || run("copy").unwrap().unwrap();
+    copy();
+    bench::measure("host.command.run", 1000, copy)?;
+    let error = || run("fail").unwrap().unwrap_err();
+    assert_eq!(error(), format!("a {}", "x".repeat(1022)));
+    bench::measure("host.command.error", 1000, error)?;
+    let refused = || run("unknown").unwrap_err();
+    assert_eq!(refused(), RequestError::Unavailable);
+    bench::measure("host.command.undeclared", 10_000, refused)?;
+    stop(running);
     Ok(())
 }
 

@@ -1,0 +1,10 @@
+id = "example.hello"
+name = "Hello"
+version = "0.1.0"
+interface = "0.1.0"
+
+[[commands]]
+id = "greet"
+label = "Say hello"
+requires = []
+reveals = []

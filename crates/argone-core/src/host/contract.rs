@@ -1,6 +1,6 @@
 //! Check the interfaces a module exports before it runs.
 
-use argone_policy::manifest::Manifest;
+use argone_policy::manifest::{Manifest, is_commands};
 use wasmtime::component::Component;
 use wasmtime::component::types::ComponentItem;
 
@@ -25,6 +25,15 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 _ => wasmtime::bail!(
                     "the module exports {name}, where {item} is not a function or a type"
                 ),
+            }
+        }
+        if is_commands(name) {
+            match interface.get_export(engine, "run").map(|run| run.ty) {
+                Some(ComponentItem::ComponentFunc(run)) if run.async_() => {}
+                Some(ComponentItem::ComponentFunc(_)) => {
+                    wasmtime::bail!("the module exports {name}, where run is not async")
+                }
+                _ => wasmtime::bail!("the module exports {name} without the function run"),
             }
         }
         if has_function {

@@ -132,6 +132,10 @@ fn plain(error: &wasmtime::Error) -> String {
     } else {
         error.to_string()
     };
+    one_line(&message)
+}
+
+pub(super) fn one_line(message: &str) -> String {
     let mut text = String::new();
     for c in message.chars() {
         let c = if is_drawable(c) { c } else { ' ' };
