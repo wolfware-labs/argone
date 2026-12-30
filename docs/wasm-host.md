@@ -213,6 +213,7 @@ own final result and kept the original, the original can then report
 | A grant check fails during a read | `withheld` | The next write reports that the reader left |
 | The reader takes every byte and keeps or drops the stream | The writer's result once the writer finishes, without another read | All writes completed |
 | The reader drops the stream with bytes waiting or the writer sends more bytes after the reader leaves | `interrupted` | The next write reports that the reader left |
+| The reader's module stops | Nothing further | The next write reports that the reader left |
 | The reader cancels a pending read | The next read can continue | The writer can still wait for space |
 | The writer cancels a waiting write | The reader gets the bytes already accepted | The writer can write again |
 | The host refuses the call before it runs | No stream reaches the provider | The caller gets the refusal and the next write reports that the reader left |
