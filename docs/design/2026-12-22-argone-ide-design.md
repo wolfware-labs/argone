@@ -475,7 +475,10 @@ it for a caller that lacks it.
 **What is checked.** Each service, command and event declares the capabilities its work needs and the data it
 reveals; an empty declaration must be explicit. A request has only the access that every module in its chain
 shares. The core refuses it when the declaration is missing or any of those modules lacks something it needs, and
-does so before it starts a module to answer. What a host service then touches must also fit the declaration and
+does so before it starts a module to answer. For a contract call, the core adds the chosen provider to the chain
+and checks both `requires` and `reveals` for everyone in it. Before handing back the answer it checks `reveals`
+again for the same chain. A failed second check withholds the answer. It cannot undo the work.
+What a host service then touches must also fit the declaration and
 the grants of every module in the chain. A module's own storage and settings are the exception: they are checked
 against that module alone, because no other module can hold a grant for them. The rules on declarations and content still apply to
 what a module answers a caller with. Beyond them, what it reveals from its own storage or settings is its own

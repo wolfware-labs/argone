@@ -13,6 +13,7 @@ mod limits;
 #[path = "support/loop_wait.rs"]
 pub(super) mod loop_wait;
 mod module;
+mod routing;
 pub(super) mod support;
 mod table;
 mod wasi;

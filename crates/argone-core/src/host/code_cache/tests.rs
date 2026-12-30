@@ -61,8 +61,8 @@ impl Sample {
     fn open(&self, cache: CodeCache) -> Host {
         let (host, errors) = Host::new(
             self.engine.clone(),
-            self.files.paths.clone(),
-            &self.files.paths.keys().cloned().collect(),
+            self.files
+                .modules(self.files.paths.keys().cloned().collect()),
             Limits::default(),
             Some(cache),
             |_| Ok(()),

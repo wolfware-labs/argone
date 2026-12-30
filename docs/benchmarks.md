@@ -102,6 +102,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
+| `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
@@ -110,11 +111,11 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
 | `host.open.8` | Read, check and hash eight files that each export a service and index their declarations without starting the modules |
 | `host.open.refused` | Open a workbench with one file above its size limit |
-| `host.manifests.8` | Copy the manifests of eight enabled modules |
+| `host.manifests.8` | Copy the verified identities and manifests of eight enabled modules |
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse five modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command or import a function that takes `list<u8>` |
+| `host.load.contract` | Refuse six modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>` or import 65 distinct resources |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -133,6 +134,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
 | `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
+| `host.route.call` | Run a command that sends one number to another module and checks the reply |
+| `host.route.values` | Send 10,000 records with text and receive them back, counting and copying both messages |
+| `host.route.granted` | Send a number between two plugins and read their grants before the request and before returning the answer |
+| `host.route.refused` | Refuse three calls for a missing grant, a missing provider and a parameter type mismatch |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
@@ -184,7 +189,7 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 
 | Row | One operation |
 |---|---|
-| `registry.new` | Build a three-module catalog with two modules enabled |
+| `registry.new` | Build a three-module catalog with two modules enabled and one provider choice |
 | `registry.begin` | Start loading an inactive module |
 | `registry.finish` | Mark a matching load active |
 | `registry.stop` | Stop an active module |
@@ -197,6 +202,8 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 | `registry.retry` | Start a failed module on user action and record another failure |
 | `registry.active.hit` | Check an active module |
 | `registry.active.miss` | Check a failed module |
+| `registry.provider` | Look up a unique service, a conflict and a chosen provider among 128 enabled modules |
+| `registry.conflicts` | List the unresolved conflict among 128 enabled modules with two shared services and one choice |
 | `registry.provider.hit` | Find a service with an available provider |
 | `registry.provider.miss` | Look up a service whose only provider failed |
 | `registry.enabled` | List enabled modules, including a failed one |

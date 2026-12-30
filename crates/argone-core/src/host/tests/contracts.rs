@@ -38,12 +38,7 @@ impl Guest {
     }
 
     fn run(&self, name: &str) -> Result<(), String> {
-        self.run_with_limit(name, WAIT)
-    }
-
-    fn run_with_limit(&self, name: &str, limit: Duration) -> Result<(), String> {
-        let answer = self.host.run_command(&self.id, name);
-        within_limit(limit, move || block_on(answer)).unwrap()
+        run_with_limit(&self.host, &self.id, name, WAIT)
     }
 
     fn recorded(&self) -> Action {
@@ -67,12 +62,23 @@ impl Guest {
     }
 }
 
+// Large copies need more time under load but must fail before the mutation runner's 20 s limit.
+pub(super) const LARGE_WAIT: Duration = Duration::from_secs(15);
+
+pub(super) fn run_with_limit(
+    host: &Host,
+    id: &ModuleId,
+    name: &str,
+    limit: Duration,
+) -> Result<(), String> {
+    let answer = host.run_command(id, name);
+    within_limit(limit, move || block_on(answer)).unwrap()
+}
+
 #[test]
 fn the_largest_message_crosses_and_one_more_is_refused() {
-    // Large copies need more time under load but must fail before the mutation runner's 20 s limit.
-    const LIMIT: Duration = Duration::from_secs(15);
     let guest = Guest::new(Options::default());
-    let run = |name| guest.run_with_limit(name, LIMIT);
+    let run = |name| run_with_limit(&guest.host, &guest.id, name, LARGE_WAIT);
     run("count").unwrap();
     assert_eq!(guest.recorded(), Action::Count(524_287));
     assert_eq!(run("too-many"), Err("too-large".into()));
@@ -230,8 +236,14 @@ fn a_provider_reports_interruption_after_reading_too_much() {
 fn later_work_passes_on_the_caller_it_received() {
     let guest = Guest::new(Options::default());
     let other = Caller::get(&guest.host, &"test.other".parse().unwrap());
-    let keep = guest.host.request(
-        &guest.id,
+    keep(&guest.host, &guest.id, &other);
+    guest.run("use-kept").unwrap();
+    guest.check_forwarded_count(&other);
+}
+
+pub(super) fn keep(host: &Host, id: &ModuleId, other: &Caller) {
+    let keep = host.request(
+        id,
         other.source(),
         0,
         Box::new(|cx, instance, caller| {
@@ -247,6 +259,4 @@ fn later_work_passes_on_the_caller_it_received() {
         }),
     );
     assert_eq!(wait(keep), Ok(Ok(())));
-    guest.run("use-kept").unwrap();
-    guest.check_forwarded_count(&other);
 }

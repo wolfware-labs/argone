@@ -35,7 +35,10 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
-another module.
+another module. The [host router](../crates/argone-core/src/host/route.rs)
+passes plain values between WebAssembly modules. The policy crate selects
+the provider and checks grants. Run the [tests with both guests](../crates/argone-core/src/host/tests/routing.rs)
+with `cargo test --locked -p argone-core --lib host::tests::routing`.
 
 The editor is a crate of its own that becomes part of the `argone` program.
 The editing view work (#42) links it in. Until then the launcher does not use

@@ -26,7 +26,59 @@ interface notes {
     keep: async func(who: caller) -> result<_, refusal>;
 }
 
+interface values {
+    use argone:core/callers@0.1.0.{caller};
+    use argone:core/contracts@0.1.0.{refusal};
+
+    record note { id: u32, title: string }
+    enum shade { light, dark }
+    variant change { clear, rename(string) }
+    variant failure { message(string), first(refusal), second(refusal) }
+
+    boolean: async func(who: caller, value: bool) -> result<bool, refusal>;
+    number: async func(who: caller, value: u32) -> result<u32, refusal>;
+    large: async func(who: caller, value: u64) -> result<u64, refusal>;
+    signed: async func(who: caller, value: s32) -> result<s32, refusal>;
+    negative: async func(who: caller, value: s64) -> result<s64, refusal>;
+    ratio: async func(who: caller, value: f64) -> result<f64, refusal>;
+    text: async func(who: caller, value: string) -> result<string, refusal>;
+    strings: async func(who: caller, value: list<string>) -> result<list<string>, refusal>;
+    maybe: async func(who: caller, value: option<string>) -> result<option<string>, refusal>;
+    outcome: async func(who: caller, value: result<string, u32>) -> result<result<string, u32>, refusal>;
+    item: async func(who: caller, value: note) -> result<note, refusal>;
+    color: async func(who: caller, value: shade) -> result<shade, refusal>;
+    edit: async func(who: caller, value: change) -> result<change, refusal>;
+    many: async func(who: caller, value: list<note>) -> result<list<note>, refusal>;
+    inspect: async func(who: caller, value: u32) -> result<u32, refusal>;
+    bounce: async func(who: caller) -> result<_, refusal>;
+    refuse: async func(who: caller) -> result<_, refusal>;
+    fail: async func(who: caller, mode: u32) -> result<_, failure>;
+    data: async func(who: caller) -> result<refusal, refusal>;
+}
+
+interface copies {
+    use argone:core/callers@0.1.0.{caller};
+    use argone:core/contracts@0.1.0.{refusal};
+
+    number: async func(who: caller, value: u32) -> result<u32, refusal>;
+    signed: async func(who: caller, other: s32) -> result<s32, refusal>;
+    negative: async func(origin: caller, value: s64) -> result<s64, refusal>;
+    large: async func(who: caller, value: u32) -> result<u64, refusal>;
+    text: async func(who: caller, value: string) -> result<u32, refusal>;
+    absent: async func(who: caller) -> result<_, refusal>;
+}
+
 world contracts {
     import notes;
+    import values;
+    import copies;
     export notes;
+}
+
+world provider {
+    use argone:core/callers@0.1.0.{caller};
+    import observed: async func(who: caller);
+    import notes;
+    export notes;
+    export values;
 }

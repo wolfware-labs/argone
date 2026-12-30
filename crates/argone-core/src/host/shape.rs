@@ -1,8 +1,9 @@
 //! Types that the host can pass between modules.
 
 use super::refusal::Refusal;
-use argone_abi::LABEL_BYTES;
-use wasmtime::component::Type;
+use argone_abi::{LABEL_BYTES, VALUE_BYTES};
+use wasmtime::component::types::Case;
+use wasmtime::component::{Type, Val};
 
 const REFUSALS: [(&str, Refusal); 9] = [
     ("busy", Refusal::Busy),
@@ -15,6 +16,65 @@ const REFUSALS: [(&str, Refusal); 9] = [
     ("answer-lost", Refusal::AnswerLost),
     ("withheld", Refusal::Withheld),
 ];
+
+pub(super) fn total_size<'a>(values: impl IntoIterator<Item = &'a Val>) -> usize {
+    values.into_iter().map(size).fold(0, usize::saturating_add)
+}
+
+pub(super) fn size(value: &Val) -> usize {
+    let contents = match value {
+        Val::String(text) => text.len(),
+        Val::List(items) => total_size(items),
+        Val::Record(fields) => total_size(fields.iter().map(|(_, value)| value)),
+        Val::Variant(_, payload)
+        | Val::Option(payload)
+        | Val::Result(Ok(payload) | Err(payload)) => payload.as_deref().map_or(0, size),
+        Val::Bool(_)
+        | Val::U32(_)
+        | Val::U64(_)
+        | Val::S32(_)
+        | Val::S64(_)
+        | Val::Float64(_)
+        | Val::Enum(_) => 0,
+        _ => unreachable!("only checked plain values cross between modules"),
+    };
+    VALUE_BYTES.saturating_add(contents)
+}
+
+pub(super) fn refusal(error: &Type, reason: Refusal) -> Val {
+    let (name, _) = REFUSALS.iter().find(|(_, value)| *value == reason).unwrap();
+    let value = Box::new(Val::Enum((*name).into()));
+    let error = match error {
+        Type::Variant(variant) => {
+            let case = variant
+                .cases()
+                .find(is_refusal_case)
+                .expect("the contract check found a refusal case");
+            Box::new(Val::Variant(case.name.into(), Some(value)))
+        }
+        _ => value,
+    };
+    Val::Result(Err(Some(error)))
+}
+
+pub(super) fn replace_refusal(error: &Type, answer: &mut Val) {
+    let Val::Result(Err(Some(value))) = answer else {
+        return;
+    };
+    let refused = match (error, value.as_ref()) {
+        (Type::Variant(variant), Val::Variant(name, _)) => variant
+            .cases()
+            .any(|case| case.name == name && is_refusal_case(&case)),
+        _ => is_refusal(error),
+    };
+    if refused {
+        *answer = refusal(error, Refusal::Interrupted);
+    }
+}
+
+pub(super) fn is_refusal_case(case: &Case<'_>) -> bool {
+    case.ty.as_ref().is_some_and(is_refusal)
+}
 
 pub(super) fn is_refusal(ty: &Type) -> bool {
     matches!(ty, Type::Enum(cases) if cases.names().eq(REFUSALS.iter().map(|&(name, _)| name)))

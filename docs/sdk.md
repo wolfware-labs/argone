@@ -3,8 +3,8 @@
 Build the [sample plugin](../sdk/sample/) and turn it into one WebAssembly
 file. Its `greet` command writes a line to the module log. You can run the
 command in the host tests. Argone's window cannot run commands yet, and
-modules have no access to settings yet. Argone does not yet pass calls
-between modules. You can try a contract against a test host.
+modules have no access to settings yet. Two WebAssembly modules can
+call each other using plain values.
 
 ## Try the command
 
@@ -135,13 +135,16 @@ Entering the same state from inside the closure or initializer panics.
 
 ## Contracts between modules
 
-**Argone does not pass contract calls between modules yet.** You can
-try both sides in the
-[test guest](../crates/argone-core/guests/examples/contracts.rs).
-The [test host](../crates/argone-core/src/host/tests/support/notes.rs)
-stands in for the other module. Run the tests from the workspace root.
+The [caller](../crates/argone-core/guests/examples/contracts.rs) and
+[provider](../crates/argone-core/guests/examples/provider.rs) share a
+WIT contract. They run in separate stores. Run the first test suite
+to see plain values cross between them. For now a stream argument or
+stream answer gives `unsupported-type` before the provider runs. The
+second suite tries streams against a
+[test host](../crates/argone-core/src/host/tests/support/notes.rs).
 
 ```sh
+cargo test --locked -p argone-core --lib host::tests::routing
 cargo test --locked -p argone-core --lib host::tests::contracts
 ```
 
@@ -184,7 +187,8 @@ result or error does not load.
 Keep each record field name and case name within 40 UTF-8 bytes.
 A field holding an enum or variant can carry two names at once. For
 binary data use `byte-stream`, which pairs a stream of bytes with its
-final result.
+final result. For now, try this with the test host. Calls between
+modules support plain values only.
 
 ### Check the size before sending
 
@@ -194,9 +198,10 @@ be large, check the entire result as one value. The SDK returns
 `Err(Refusal::TooLarge)` if the sum exceeds the limit.
 
 As a provider, check your answer before making any lasting change.
-If you have already changed something or read a stream, return
-`interrupted` instead of `too-large`. The caller needs to check what
-took effect before trying again.
+If that check fails and you return `too-large`, the caller sees
+`interrupted`. The host treats any refusal from a provider this way
+because it cannot tell what took effect. Use a separate case of your
+error variant to report an ordinary application error.
 
 ```rust
 use argone_plugin::{Refusal, check_size, size};
@@ -278,12 +283,12 @@ data. Check what took effect before repeating the call.
 | Refusal | What happened | When to retry |
 |---|---|---|
 | `busy` | No room for the request. The provider did not run. | When there is room |
-| `too-large` | The request exceeded the limit or the provider found its answer too large. Nothing took effect. | With less data |
+| `too-large` | The request exceeded the limit. The provider did not run. | With less data |
 | `unavailable` | No provider or no such function. Nothing ran. | When the provider offers the function |
 | `not-allowed` | A module in the chain lacks a grant. Nothing ran. | After the grants change |
-| `different-type` | The two sides declared different types. Nothing ran. | Do not retry |
+| `different-type` | Parameter names, types or results differed. Nothing ran. | Do not retry |
 | `unsupported-type` | A type cannot cross between modules. Nothing ran. | Do not retry |
-| `interrupted` | The provider or stream writer stopped. Some work may have finished. | Check what took effect first |
+| `interrupted` | The provider or stream writer stopped, or the provider returned a refusal, including one for an oversized answer. | Check what took effect first |
 | `answer-lost` | The provider ran but the answer could not reach you. | Do not retry |
 | `withheld` | A check failed after the provider started. | Do not retry |
 

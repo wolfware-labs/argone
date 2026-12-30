@@ -2,8 +2,15 @@
 
 [`Access::check`](../crates/argone-policy/src/access.rs) answers one question.
 May every module behind this request use all the capabilities it needs?
-The policy crate can make this decision. The WASM host does not yet call
-it, and there is no permission prompt yet.
+The WASM host runs this check for [contract calls](wasm-host.md#calls-between-modules).
+Commands and events do not use it yet. There is no permission prompt.
+
+The host adds the provider to the chain. Before starting the request,
+it checks both `requires` and `reveals` from the provider's service
+declaration. Failure returns `not-allowed` without running the function.
+Before handing back the answer, the host checks `reveals` again for the
+same chain. If a grant for that data was withdrawn, the caller gets `withheld` and
+the work may already have taken effect.
 
 ## Who needs a grant
 

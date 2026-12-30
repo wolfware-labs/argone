@@ -1,11 +1,13 @@
 //! Check the interfaces a module imports and exports before it runs.
 
-use super::shape::{check_type, is_refusal, is_stream};
+use super::shape::{check_type, is_refusal, is_refusal_case, is_stream};
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::{Manifest, is_callers, is_commands};
 use wasmtime::Engine;
 use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ResourceType, Type};
+
+const MAX_RESOURCES: usize = 64;
 
 /// Before enabling `implements`, check `ComponentExtern::implements` here too.
 /// Before enabling canonical names, join each name with its version suffix.
@@ -13,13 +15,23 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
     let engine = component.engine();
     let ty = component.component_type();
     let mut callers = Vec::new();
+    let mut resources = Vec::new();
     for (name, import) in ty.imports(engine) {
-        if is_callers(name)
-            && let ComponentItem::ComponentInstance(interface) = import.ty
-            && let Some(ComponentItem::Resource(caller)) =
-                interface.get_export(engine, "caller").map(|item| item.ty)
-        {
-            callers.push(caller);
+        let ComponentItem::ComponentInstance(interface) = import.ty else {
+            continue;
+        };
+        for (item, member) in interface.exports(engine) {
+            if let ComponentItem::Resource(resource) = member.ty
+                && !resources.contains(&resource)
+            {
+                if resources.len() == MAX_RESOURCES {
+                    wasmtime::bail!("the module imports more than {MAX_RESOURCES} resources");
+                }
+                resources.push(resource);
+                if item == "caller" && is_callers(name) {
+                    callers.push(resource);
+                }
+            }
         }
     }
     let mut contracts = Vec::new();
@@ -122,5 +134,5 @@ fn check_function(function: &ComponentFunc, callers: &[ResourceType]) -> Result<
 fn can_refuse(error: &Type) -> bool {
     is_refusal(error)
         || matches!(error, Type::Variant(variant)
-            if variant.cases().any(|case| case.ty.as_ref().is_some_and(is_refusal)))
+            if variant.cases().any(|case| is_refusal_case(&case)))
 }

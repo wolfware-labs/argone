@@ -159,7 +159,9 @@ module above can export `argone:text/changes@0.1.0` or
 
 Use the full WIT name for imports too. An imported contract needs a
 valid short form but no manifest entry. You can import two patch
-versions with the same short name.
+versions with the same short name. Across all imported interfaces,
+including system interfaces, a module can import at most 64 distinct
+resources.
 
 The host checks functions on both sides of each contract outside
 `argone:core`, including subscription exports. Each function must be
@@ -171,9 +173,9 @@ must be a whole argument or the whole success value.
 
 ## Capabilities
 
-A declaration requests permission. The policy crate can
-[check grants](access.md) against these declarations. The host does
-not yet call it (#30). The reader accepts only these names.
+A declaration requests permission. The host [checks grants](access.md)
+for contract calls. Commands and events do not use this check yet.
+The reader accepts only these names.
 
 - `read-files`, `write-files`, `watch-files`, `search` and `read-sources`
 - `write-git` for writes to `.git` and `write-argone` for writes to `.argone`

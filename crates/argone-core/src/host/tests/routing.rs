@@ -1,0 +1,492 @@
+//! Exercise the contract router with two independent module stores.
+
+use super::contracts::{LARGE_WAIT, keep, run_with_limit};
+use super::support::routes::{NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender};
+use super::support::{
+    Caller, Files, PING, WAIT, command, number_call, open, ping_with_exports, resource_imports,
+    wait, without_caller,
+};
+use crate::host::shape::size;
+use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
+use argone_policy::module::{Identity, ModuleId};
+use std::sync::mpsc::Receiver;
+use wasmtime::component::Val;
+
+impl Pair {
+    fn run(&self, name: &str) -> Result<(), String> {
+        run_with_limit(&self.host, &self.sender, name, WAIT)
+    }
+
+    fn calls(&self) -> u32 {
+        calls(&self.host, &self.provider)
+    }
+
+    fn identity(&self, id: &ModuleId) -> Identity {
+        self.host
+            .manifests()
+            .into_iter()
+            .find(|(owner, _)| owner.id() == id)
+            .unwrap()
+            .0
+    }
+
+    fn check_alive(&self, expected: u32) {
+        for id in [&self.sender, &self.provider] {
+            let count = without_caller(Box::new(|cx, _| {
+                Box::pin(async move {
+                    let count = cx.with(|mut store| store.data_mut().callers.len());
+                    Ok((count, 0))
+                })
+            }));
+            assert_eq!(
+                wait(self.host.request(id, Source::Core, 0, count)),
+                Ok(0),
+                "{id}"
+            );
+        }
+        assert_eq!(self.run("alive"), Ok(()));
+        assert_eq!(self.calls(), expected);
+    }
+}
+
+fn calls(host: &Host, id: &ModuleId) -> u32 {
+    wait(host.run_command(id, "calls"))
+        .unwrap()
+        .unwrap_err()
+        .parse()
+        .unwrap()
+}
+
+fn observed(limits: Limits) -> (Pair, Receiver<Observed>) {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    Pair::open(files, sender, provider, limits)
+}
+
+#[test]
+fn an_import_can_define_its_own_resource() {
+    let mut files = Files::new();
+    let component = ping_with_exports(
+        r#"(import "argone:test/things@0.1.0" (instance (export "handle" (type (sub resource)))))"#,
+    );
+    let id = files.add("things", &component);
+    let (host, _) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+}
+
+#[test]
+fn a_call_can_use_an_interface_that_defines_and_reuses_resources() {
+    let mut files = Files::new();
+    let sender = files.add("caller", &resource_imports());
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let (pair, _) = Pair::open(files, sender, provider, Limits::default());
+    let answer = pair
+        .host
+        .request(&pair.sender, Source::User, 0, number_call("call"));
+    assert_eq!(wait(answer), Ok(42));
+    assert_eq!(pair.calls(), 1);
+}
+
+#[test]
+fn a_call_reaches_the_other_module() {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let third = files.add("third", PING);
+    let (pair, observed) = Pair::open(files, sender, provider, Limits::default());
+    let first = pair.identity(&pair.sender);
+    let last = pair.identity(&pair.provider);
+    let answer = pair.host.run_command(&pair.sender, "inspect");
+    let (chain, resume) = observed.recv_timeout(WAIT).unwrap();
+    assert_eq!(chain.modules(), [first.clone(), last.clone()]);
+    resume.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(Ok(())));
+
+    let third = Caller::get(&pair.host, &third);
+    keep(&pair.host, &pair.sender, &third);
+    let answer = pair.host.run_command(&pair.sender, "use-kept");
+    let (chain, resume) = observed.recv_timeout(WAIT).unwrap();
+    assert_eq!(chain.modules(), [pair.identity(&third.id), first, last]);
+    resume.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(Ok(())));
+    pair.check_alive(2);
+}
+
+#[test]
+fn a_refusal_from_a_module_reads_as_interrupted() {
+    let pair = Pair::new(false, false);
+    for (index, (name, error)) in [
+        ("refuse", "Refusal::Interrupted"),
+        ("first", "first Refusal::Interrupted"),
+        ("second", "first Refusal::Interrupted"),
+        ("message", "a plain error"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(pair.run(name), Err((*error).into()));
+        pair.check_alive(index as u32 + 1);
+    }
+    pair.run("data").unwrap();
+    pair.check_alive(5);
+}
+
+#[test]
+fn two_modules_call_each_other() {
+    let pair = Pair::new(false, false);
+    let mut selection = pair.selection();
+    selection
+        .providers
+        .insert(NOTES.into(), pair.sender.clone());
+    pair.host.select(&selection);
+    pair.run("bounce").unwrap();
+    pair.check_alive(1);
+}
+
+#[test]
+fn the_largest_messages_cross_twice() {
+    let pair = Pair::new(false, false);
+    let run = |name| run_with_limit(&pair.host, &pair.sender, name, LARGE_WAIT);
+    for round in 1..=2 {
+        run("count").unwrap();
+        run("entries").unwrap();
+        assert_eq!(run("too-many"), Err("too-large".into()));
+        assert_eq!(run("extra-entry"), Err("too-large".into()));
+        pair.check_alive(round * 2);
+    }
+    assert_eq!(run("unchecked"), Err("too-large".into()));
+    pair.check_alive(4);
+}
+
+#[test]
+fn a_copy_above_the_store_limit_ends_only_its_sender() {
+    let pair = Pair::new(false, false);
+    assert_eq!(
+        wait(pair.host.run_command(&pair.sender, "oversize")),
+        Err(RequestError::Interrupted)
+    );
+    assert_eq!(pair.calls(), 0);
+}
+
+#[test]
+fn a_stream_is_refused_before_the_provider_runs() {
+    let pair = Pair::new(false, false);
+    for name in ["empty", "write"] {
+        assert_eq!(pair.run(name), Err("Refusal::UnsupportedType".into()));
+        pair.check_alive(0);
+    }
+}
+
+#[test]
+fn a_refused_stream_releases_both_handles() {
+    let limits = Limits {
+        requests: Allowance {
+            requests: 2,
+            requests_per_peer: 2,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (pair, _) = observed(limits);
+    for _ in 0..4 {
+        assert_eq!(pair.run("write"), Err("Refusal::UnsupportedType".into()));
+    }
+    pair.check_alive(0);
+}
+
+#[test]
+fn an_answer_lost_to_the_budget_ran_once() {
+    let limits = Limits {
+        requests: Allowance {
+            bytes: 191,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (pair, _) = observed(limits);
+    assert_eq!(pair.run("small"), Err("Refusal::AnswerLost".into()));
+    pair.check_alive(1);
+}
+
+#[test]
+fn each_service_has_its_own_grant_check() {
+    let pair = Pair::with_services(NO_NEEDS, (true, false));
+    pair.run("size").unwrap();
+    assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    pair.check_alive(1);
+}
+
+fn with_third_caller(requires: bool, reveals: bool) -> (Pair, Caller, Receiver<Observed>) {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let needs = (requires, reveals);
+    let provider = provider(&mut files, "test.provider", needs, needs);
+    let third = files.add_packed(&wat::parse_str(PING).unwrap(), &format!(
+        "id='test.third'\nname='Third'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']"
+    ));
+    let (pair, calls) = Pair::open(files, sender, provider, Limits::default());
+    let third = Caller::get(&pair.host, &third);
+    (pair, third, calls)
+}
+
+#[test]
+fn a_missing_grant_starts_nothing() {
+    for (requires, reveals) in [(true, false), (false, true)] {
+        let (pair, third, _) = with_third_caller(requires, reveals);
+        for id in [&pair.sender, &pair.provider, &third.id] {
+            pair.grant_all();
+            pair.grants
+                .withdraw(&pair.identity(id), &NETWORK.parse().unwrap())
+                .unwrap();
+            keep(&pair.host, &pair.sender, &third);
+            assert_eq!(
+                pair.run("use-kept"),
+                Err("Refusal::NotAllowed".into()),
+                "{id}"
+            );
+            assert!(!pair.host.running().contains_key(&pair.provider));
+        }
+        pair.check_alive(0);
+        pair.grant_all();
+        pair.run("small").unwrap();
+        pair.check_alive(1);
+    }
+}
+
+#[test]
+fn only_reveals_is_checked_again_for_every_module_in_the_chain() {
+    for (requires, reveals, expected) in [
+        (false, true, Err("Refusal::Withheld".into())),
+        (true, false, Ok(())),
+    ] {
+        let (pair, third, calls) = with_third_caller(requires, reveals);
+        for id in [&pair.sender, &pair.provider, &third.id] {
+            pair.grant_all();
+            keep(&pair.host, &pair.sender, &third);
+            let answer = pair.host.run_command(&pair.sender, "use-kept");
+            let (_, resume) = calls.recv_timeout(WAIT).unwrap();
+            pair.grants
+                .withdraw(&pair.identity(id), &NETWORK.parse().unwrap())
+                .unwrap();
+            resume.send(()).unwrap();
+            assert_eq!(wait(answer).unwrap(), expected, "{id}");
+        }
+        pair.check_alive(3);
+    }
+}
+
+#[test]
+fn a_full_table_is_busy_until_the_provider_releases_a_caller() {
+    let (pair, _) = observed(Limits {
+        callers: 1,
+        ..Limits::default()
+    });
+    pair.run("small").unwrap();
+    let (send, ready) = std::sync::mpsc::channel();
+    let (resume, held) = futures_channel::oneshot::channel();
+    let hold = pair.host.request(
+        &pair.provider,
+        Source::User,
+        0,
+        Box::new(move |cx, _, who| {
+            Box::pin(async move {
+                send.send(()).unwrap();
+                held.await.unwrap();
+                cx.with(|mut store| store.data_mut().take_caller(who))?;
+                Ok(((), 0))
+            })
+        }),
+    );
+    ready.recv_timeout(WAIT).unwrap();
+    assert_eq!(pair.run("small"), Err("Refusal::Busy".into()));
+    resume.send(()).unwrap();
+    assert_eq!(wait(hold), Ok(()));
+    pair.check_alive(1);
+}
+
+#[test]
+fn a_stopped_provider_interrupts() {
+    let (pair, calls) = observed(Limits::default());
+    let answer = pair.host.run_command(&pair.sender, "inspect");
+    let (_, resume) = calls.recv_timeout(WAIT).unwrap();
+    assert_eq!(pair.calls(), 1);
+    pair.host.stop(&pair.provider);
+    assert_eq!(wait(answer), Ok(Err("Refusal::Interrupted".into())));
+    assert!(resume.send(()).is_err());
+    assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+    pair.run("alive").unwrap();
+}
+
+#[test]
+fn a_stopped_sender_leaves_the_provider_running() {
+    let (pair, calls) = observed(Limits::default());
+    let answer = pair.host.run_command(&pair.sender, "inspect");
+    let (_, resume) = calls.recv_timeout(WAIT).unwrap();
+    let run = pair.host.running()[&pair.provider];
+    pair.host.stop(&pair.sender);
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+    resume.send(()).unwrap();
+    assert_eq!(pair.calls(), 1);
+    assert_eq!(pair.host.running()[&pair.provider], run);
+}
+
+#[test]
+fn a_refused_call_ends_nobody() {
+    let pair = Pair::new(true, false);
+    pair.check_alive(0);
+    let mut selection = pair.selection();
+    selection
+        .providers
+        .insert(VALUES.into(), pair.sender.clone());
+    pair.host.select(&selection);
+    assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+    assert_eq!(pair.run("first"), Err("first Refusal::Unavailable".into()));
+    pair.check_alive(0);
+    pair.host.select(&pair.selection());
+    assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    pair.check_alive(0);
+    pair.grant_all();
+    pair.run("small").unwrap();
+    pair.check_alive(1);
+}
+
+#[test]
+fn a_provider_that_fails_to_load_is_unavailable() {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let (pair, _, reports) = Pair::open_with_reports(files, sender, provider, Limits::default());
+    std::fs::write(&pair.files.paths[&pair.provider], []).unwrap();
+    for attempt in 0..2 {
+        assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+        if attempt == 0 {
+            let (id, end) = reports.recv_timeout(WAIT).unwrap();
+            assert_eq!(id, pair.provider);
+            assert!(matches!(end, Ended::Failed(_)), "{end:?}");
+        }
+        assert!(!pair.host.running().contains_key(&pair.provider));
+        pair.run("alive").unwrap();
+    }
+}
+
+#[test]
+fn a_choice_settles_a_conflict_while_running() {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let first = provider(&mut files, "test.first", NO_NEEDS, NO_NEEDS);
+    let other = provider(&mut files, "test.other", NO_NEEDS, NO_NEEDS);
+    let (pair, observed) = Pair::open(files, sender, first, Limits::default());
+    let mut selection = pair.selection();
+    selection
+        .providers
+        .insert(NOTES.into(), pair.sender.clone());
+    selection.enabled.remove(&other);
+    pair.host.select(&selection);
+    pair.run("small").unwrap();
+    let pending = pair.host.run_command(&pair.sender, "inspect");
+    let (_, resume) = observed.recv_timeout(WAIT).unwrap();
+    selection.enabled.insert(other.clone());
+    pair.host.select(&selection);
+    assert_eq!(pair.host.conflicts(), [VALUES]);
+    assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+    selection.providers.insert(VALUES.into(), other.clone());
+    pair.host.select(&selection);
+    assert!(pair.host.conflicts().is_empty());
+    pair.run("small").unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(wait(pending), Ok(Ok(())));
+    pair.check_alive(2);
+    assert_eq!(calls(&pair.host, &other), 1);
+    pair.host.stop(&other);
+    assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+    selection.enabled.remove(&other);
+    pair.host.select(&selection);
+    assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+    pair.check_alive(2);
+}
+
+#[test]
+fn every_allowed_type_crosses_both_ways() {
+    let pair = Pair::new(false, false);
+    pair.run("values").unwrap();
+    pair.check_alive(17);
+    let output = pair.host.output(&pair.sender).unwrap();
+    let note = |id, title: &str| {
+        Val::Record(vec![
+            ("id".into(), Val::U32(id)),
+            ("title".into(), Val::String(title.into())),
+        ])
+    };
+    let string = |text: &str| Val::String(text.into());
+    let values = [
+        Val::Bool(true),
+        Val::U32(42),
+        Val::U64(u64::MAX),
+        Val::S32(-123),
+        Val::S64(i64::MIN),
+        Val::Float64(1.25),
+        string("café"),
+        Val::List(vec![string("a"), string("b")]),
+        Val::Option(Some(Box::new(string("note")))),
+        Val::Result(Err(Some(Box::new(Val::U32(7))))),
+        note(7, "new"),
+        Val::Enum("dark".into()),
+        Val::Variant("rename".into(), Some(Box::new(string("draft")))),
+        Val::List(vec![note(5, "memo")]),
+        Val::Option(None),
+        Val::Result(Ok(Some(Box::new(string("ok"))))),
+        Val::Variant("clear".into(), None),
+    ];
+    let mut lines = output.text.lines();
+    for value in values {
+        let request = size(&value);
+        let answer = size(&Val::Result(Ok(Some(Box::new(value)))));
+        assert_eq!(lines.next().unwrap(), format!("{request} {answer}"));
+    }
+    assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn patches_of_one_contract_work_together() {
+    let later = "argone:test/values@0.1.3";
+    for export in ["argone:test/values@0.1.0", later] {
+        let pair = Pair::version(later, export);
+        pair.run("small").unwrap();
+        pair.run("patch").unwrap();
+        pair.check_alive(2);
+    }
+    let pair = Pair::version("argone:test/values@0.2.0", later);
+    assert_eq!(pair.run("patch"), Err("Refusal::Unavailable".into()));
+    pair.check_alive(0);
+}
+
+#[test]
+fn a_mismatched_signature_is_a_different_type() {
+    let pair = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    for command in ["wrong-name", "wrong-caller", "wrong-param", "wrong-result"] {
+        assert_eq!(
+            pair.run(command),
+            Err("Refusal::DifferentType".into()),
+            "{command}"
+        );
+        pair.check_alive(0);
+    }
+}
+
+#[test]
+fn a_missing_function_is_unavailable() {
+    let pair = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    assert_eq!(pair.run("absent"), Err("Refusal::Unavailable".into()));
+    pair.check_alive(0);
+}
+
+#[test]
+fn an_unreadable_grants_file_refuses_the_call() {
+    let pair = Pair::new(true, true);
+    pair.grant_all();
+    pair.run("small").unwrap();
+    std::fs::write(pair.files.grants_path(), "[").unwrap();
+    assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    pair.check_alive(1);
+}

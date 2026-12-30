@@ -20,6 +20,25 @@ version = "1.0.0"
 interface = "0.1.0"
 services = [{name = "argone:test/notes@0.1", requires = [], reveals = []}]
 commands = [
+    { id = "patch", label = "patch", requires = [], reveals = [] },
+    { id = "wrong-name", label = "wrong-name", requires = [], reveals = [] },
+    { id = "wrong-caller", label = "wrong-caller", requires = [], reveals = [] },
+    { id = "wrong-param", label = "wrong-param", requires = [], reveals = [] },
+    { id = "wrong-result", label = "wrong-result", requires = [], reveals = [] },
+    { id = "absent", label = "absent", requires = [], reveals = [] },
+    { id = "small", label = "small", requires = [], reveals = [] },
+    { id = "inspect", label = "inspect", requires = [], reveals = [] },
+    { id = "values", label = "values", requires = [], reveals = [] },
+    { id = "many", label = "many", requires = [], reveals = [] },
+    { id = "bounce", label = "bounce", requires = [], reveals = [] },
+    { id = "refuse", label = "refuse", requires = [], reveals = [] },
+    { id = "first", label = "first", requires = [], reveals = [] },
+    { id = "second", label = "second", requires = [], reveals = [] },
+    { id = "message", label = "message", requires = [], reveals = [] },
+    { id = "data", label = "data", requires = [], reveals = [] },
+    { id = "unchecked", label = "unchecked", requires = [], reveals = [] },
+    { id = "oversize", label = "oversize", requires = [], reveals = [] },
+    { id = "alive", label = "alive", requires = [], reveals = [] },
     { id = "count", label = "count", requires = [], reveals = [] },
     { id = "too-many", label = "too many", requires = [], reveals = [] },
     { id = "entries", label = "entries", requires = [], reveals = [] },
@@ -65,6 +84,7 @@ pub fn link_notes(
     options: Options,
 ) -> impl Fn(&mut Linker<State>) -> wasmtime::Result<()> {
     move |linker| {
+        linker.allow_shadowing(true);
         let mut notes = linker.instance("argone:test/notes@0.1.0")?;
         for name in ["count", "entries"] {
             let calls = calls.clone();

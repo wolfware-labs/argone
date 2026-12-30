@@ -21,8 +21,7 @@ interface contracts {
     enum refusal {
         /// There is no room for the request yet.
         busy,
-        /// The request exceeded the limit or the provider found its answer
-        /// too large. Nothing took effect.
+        /// The request exceeded the limit. The provider did not run.
         too-large,
         /// The provider or the function is missing.
         unavailable,
@@ -32,7 +31,8 @@ interface contracts {
         different-type,
         /// The function uses a type that cannot cross between modules.
         unsupported-type,
-        /// The provider or stream writer stopped. Check what took effect.
+        /// The provider or stream writer stopped, or the provider returned
+        /// a refusal, even for an oversized answer. Check what took effect.
         interrupted,
         /// The provider ran but the answer could not reach you. Do not repeat the call.
         answer-lost,

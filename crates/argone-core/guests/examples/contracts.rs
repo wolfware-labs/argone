@@ -3,7 +3,9 @@
 use argone_plugin::{
     ByteStream, Caller, Commands, Reader, Refusal, Size, State, Stopped, check_size, send, size,
 };
+use bindings::argone::test::copies;
 use bindings::argone::test::notes::{self, Entry, Kind};
+use bindings::argone::test::values::{self, Change, Failure, Note, Shade};
 use bindings::exports::argone::test::notes as provider;
 
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
@@ -11,6 +13,7 @@ mod bindings {
     wit_bindgen::generate!({
         path: ["../../../wit/core", "wit"],
         world: "argone:test/contracts",
+        additional_derives: [PartialEq],
         with: {
             "argone:core/callers@0.1.0": argone_plugin::bindings::argone::core::callers,
             "argone:core/contracts@0.1.0": argone_plugin::bindings::argone::core::contracts,
@@ -80,12 +83,52 @@ fn entry() -> Entry {
     }
 }
 
-struct Note {
-    id: u32,
-    title: String,
-}
-
 size!(record Note { id, title });
+size!(variant Shade { Light, Dark });
+size!(variant Change { Clear, Rename(text) });
+
+async fn round_trip(who: Caller) -> Result<(), Refusal> {
+    macro_rules! check {
+        ($name:ident, $value:expr) => {{
+            let value = $value;
+            check_size(&[&value])?;
+            let answer = values::$name(who.copy(), value.clone()).await;
+            check_size(&[&answer])?;
+            println!("{} {}", value.size(), answer.size());
+            assert_eq!(answer?, value);
+        }};
+    }
+    check!(boolean, true);
+    check!(number, 42_u32);
+    check!(large, u64::MAX);
+    check!(signed, -123_i32);
+    check!(negative, i64::MIN);
+    check!(ratio, 1.25_f64);
+    check!(text, "café".to_owned());
+    check!(strings, vec!["a".to_owned(), "b".to_owned()]);
+    check!(maybe, Some("note".to_owned()));
+    check!(outcome, Err::<String, u32>(7));
+    check!(
+        item,
+        Note {
+            id: 7,
+            title: "new".into()
+        }
+    );
+    check!(color, Shade::Dark);
+    check!(edit, Change::Rename("draft".into()));
+    check!(
+        many,
+        vec![Note {
+            id: 5,
+            title: "memo".into()
+        }]
+    );
+    check!(maybe, None::<String>);
+    check!(outcome, Ok::<String, u32>("ok".into()));
+    check!(edit, Change::Clear);
+    Ok(())
+}
 
 fn count_notes() -> Result<u32, Refusal> {
     static NOTES: State<Vec<Note>> = State::new(|| {
@@ -192,6 +235,45 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
 
 async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
     match command {
+        "alive" => Ok(()),
+        "patch" => {
+            assert_eq!(copies::number(who, 21).await?, 21);
+            Ok(())
+        }
+        "wrong-name" => copies::signed(who, -1).await.map(drop),
+        "wrong-caller" => copies::negative(who, -2).await.map(drop),
+        "wrong-param" => copies::large(who, 42).await.map(drop),
+        "wrong-result" => copies::text(who, "test".into()).await.map(drop),
+        "absent" => copies::absent(who).await,
+        "small" => {
+            assert_eq!(values::number(who, 42).await?, 42);
+            Ok(())
+        }
+        "inspect" => {
+            assert_eq!(values::inspect(who, 42).await?, 43);
+            Ok(())
+        }
+        "bounce" => values::bounce(who).await,
+        "values" => round_trip(who).await,
+        "many" => {
+            let notes: Vec<_> = (0..10_000)
+                .map(|id| Note {
+                    id,
+                    title: format!("Note {id}"),
+                })
+                .collect();
+            let returned = values::many(who, notes).await?;
+            assert_eq!(returned.len(), 10_000);
+            assert_eq!(returned[9999].title, "Note 9999");
+            Ok(())
+        }
+        "unchecked" => notes::count(who, vec![0; 524_288]).await,
+        "oversize" => notes::count(who, vec![0; 2_000_000]).await,
+        "refuse" => values::refuse(who).await,
+        "data" => {
+            assert_eq!(values::data(who).await?, Refusal::Busy);
+            Ok(())
+        }
         "count" | "too-many" => {
             let numbers = vec![0; if command == "count" { 524_287 } else { 524_288 }];
             check_size(&[&numbers])?;
@@ -225,6 +307,18 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
 
 impl Commands for Guest {
     async fn run(who: Caller, command: String) -> Result<(), String> {
+        if let Some(mode) = ["message", "first", "second"]
+            .iter()
+            .position(|&name| name == command)
+        {
+            return values::fail(who, mode as u32)
+                .await
+                .map_err(|error| match error {
+                    Failure::Message(text) => text,
+                    Failure::First(reason) => format!("first {reason:?}"),
+                    Failure::Second(reason) => format!("second {reason:?}"),
+                });
+        }
         run(who, &command).await.map_err(|reason| match reason {
             Refusal::TooLarge => "too-large".into(),
             other => format!("{other:?}"),

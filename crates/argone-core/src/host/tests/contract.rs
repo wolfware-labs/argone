@@ -3,7 +3,7 @@
 use super::support::{
     ALL_TYPES, ALL_VALUES, BARE_PING, COMMANDS, CONTRACT_TYPES, Files, NESTED_PING, PING,
     PING_NAME, PING_WITH_TYPES, Reports, WAIT, command, command_interface, contract_ping,
-    has_saved_code, open, ping_with_exports, provider, service, wait,
+    has_saved_code, imported_resources, open, ping_with_exports, provider, service, wait,
 };
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
@@ -22,6 +22,25 @@ fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
         panic!("expected a load failure, got {end:?}");
     };
     message
+}
+
+#[test]
+fn a_module_can_import_64_distinct_resources_and_reuse_them() {
+    let mut files = Files::new();
+    let id = files.add("resources", &imported_resources(63));
+    let (host, reports) = open(&files);
+    starts(&host, &reports, &id);
+}
+
+#[test]
+fn a_module_cannot_import_a_65th_resource() {
+    let mut files = Files::new();
+    let id = files.add("resources", &imported_resources(64));
+    let (host, reports) = open(&files);
+    assert_eq!(
+        refused(&host, &reports, &id),
+        "the module imports more than 64 resources"
+    );
 }
 
 #[test]
@@ -301,6 +320,7 @@ fn imports_can_share_a_short_name() {
     ));
     let id = files.add("consumer", &component);
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
+        linker.allow_shadowing(true);
         for name in ["argone:test/x@0.1.0", "argone:test/x@0.1.3"] {
             linker
                 .instance(name)?
@@ -349,6 +369,7 @@ fn both(types: &str, signature: &str, flat: &str, expected: Expected<'_>) {
     let consumer = files.add("consumer", &component(&import));
     let provider = files.add_provider("provider", &component(&export));
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), |linker| {
+        linker.allow_shadowing(true);
         linker
             .instance(PING_NAME)?
             .func_new_concurrent("ping", |_, _, _, _| unreachable!())?;

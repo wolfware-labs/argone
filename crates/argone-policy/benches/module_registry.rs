@@ -5,7 +5,7 @@ use std::hint::black_box;
 use std::io;
 
 use argone_policy::module::ModuleId;
-use argone_policy::registry::{Cause, LoadId, Registry, Start};
+use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
@@ -29,8 +29,11 @@ fn main() -> io::Result<()> {
         ),
         (terminal.clone(), BTreeSet::from(["shell".into()])),
     ]);
-    let enabled = BTreeSet::from([editor.clone(), git.clone()]);
-    let create = || Registry::new(black_box(&catalog).clone(), black_box(&enabled));
+    let selection = Selection {
+        enabled: BTreeSet::from([editor.clone(), git.clone()]),
+        providers: BTreeMap::from([("text".into(), editor.clone())]),
+    };
+    let create = || Registry::new(black_box(&catalog).clone(), black_box(&selection));
     let mut registry = create();
     assert!(!registry.is_active(&editor));
     assert!(registry.has_provider("text"));
@@ -77,7 +80,10 @@ fn main() -> io::Result<()> {
         let (entry, _) = entries.next().expect("one registry per stop");
         entry.stop(black_box(&editor))
     })?;
-    let next = BTreeSet::from([terminal.clone()]);
+    let next = Selection {
+        enabled: BTreeSet::from([terminal.clone()]),
+        ..Selection::default()
+    };
     let prepare = |entry: &mut Registry| {
         begin(entry, &editor);
         let load = begin(entry, &git);
@@ -89,11 +95,11 @@ fn main() -> io::Result<()> {
     }
     let mut check = create();
     prepare(&mut check);
-    assert_eq!(check.set_enabled(&next), [editor.clone(), git.clone()]);
+    assert_eq!(check.select(&next), [editor.clone(), git.clone()]);
     let mut entries = fresh.iter_mut();
     bench::measure("registry.enable", 10_000, || {
         let (entry, _) = entries.next().expect("one registry per selection");
-        entry.set_enabled(black_box(&next))
+        entry.select(black_box(&next))
     })?;
     assert!(
         fresh
@@ -145,5 +151,31 @@ fn main() -> io::Result<()> {
     bench::measure("registry.available", 100_000, available)?;
     bench::measure("registry.providers", 100_000, || {
         loading.providers(black_box("text")).collect::<Vec<_>>()
-    })
+    })?;
+    choices()
+}
+
+fn choices() -> io::Result<()> {
+    let mut catalog = BTreeMap::new();
+    for index in 0..128 {
+        let id = format!("module{index}").parse().unwrap();
+        let mut services = BTreeSet::from([format!("service{index}")]);
+        if index < 2 {
+            services.extend(["shared".into(), "chosen".into()]);
+        }
+        catalog.insert(id, services);
+    }
+    let first: ModuleId = "module0".parse().unwrap();
+    let selection = Selection {
+        enabled: catalog.keys().cloned().collect(),
+        providers: BTreeMap::from([("chosen".into(), first.clone())]),
+    };
+    let registry = Registry::new(catalog, &selection);
+    let resolve =
+        || black_box(["service0", "shared", "chosen"]).map(|name| registry.provider(name));
+    assert_eq!(resolve(), [Some(&first), None, Some(&first)]);
+    bench::measure("registry.provider", 10_000, resolve)?;
+    let conflicts = || black_box(&registry).conflicts();
+    assert_eq!(conflicts(), ["shared"]);
+    bench::measure("registry.conflicts", 1_000, conflicts)
 }

@@ -113,7 +113,7 @@ impl Permits {
         let usage = account.peers.get(&peer).copied().unwrap_or_default();
         if usage.requests >= limits.requests_per_peer
             || account.total.requests >= limits.requests
-            || !account.charge(usage, bytes)
+            || !account.charge(usage, bytes, bytes)
         {
             return Err(RequestError::Busy);
         }
@@ -124,6 +124,7 @@ impl Permits {
         Ok(Permit {
             account: self.0.clone(),
             peer,
+            peer_bytes: bytes,
             bytes,
         })
     }
@@ -134,8 +135,8 @@ impl Account {
         bytes.saturating_sub(self.part)
     }
 
-    fn charge(&mut self, peer: Usage, bytes: usize) -> bool {
-        if bytes > self.limits.bytes_per_peer - peer.bytes
+    fn charge(&mut self, peer: Usage, peer_bytes: usize, bytes: usize) -> bool {
+        if peer_bytes > self.limits.bytes_per_peer - peer.bytes
             || bytes > self.limits.bytes - self.total.bytes
         {
             return false;
@@ -168,6 +169,7 @@ impl Account {
 pub(crate) struct Permit {
     account: Arc<Mutex<Account>>,
     peer: ModuleId,
+    peer_bytes: usize,
     bytes: usize,
 }
 
@@ -177,11 +179,13 @@ impl Permit {
     pub fn grow(&mut self, bytes: usize) -> Result<(), RequestError> {
         let mut account = self.account.lock().unwrap();
         let usage = account.peers[&self.peer];
-        if !account.charge(usage, bytes) {
+        let extra = bytes.saturating_sub(self.peer_bytes);
+        if !account.charge(usage, extra, bytes) {
             return Err(RequestError::AnswerDropped);
         }
         self.bytes += bytes;
-        account.peers.get_mut(&self.peer).unwrap().bytes += bytes;
+        self.peer_bytes += extra;
+        account.peers.get_mut(&self.peer).unwrap().bytes += extra;
         Ok(())
     }
 }
@@ -192,7 +196,7 @@ impl Drop for Permit {
         account.release(self.bytes);
         let usage = account.peers.get_mut(&self.peer).unwrap();
         usage.requests -= 1;
-        usage.bytes -= self.bytes;
+        usage.bytes -= self.peer_bytes;
         if usage.requests == 0 {
             account.peers.remove(&self.peer);
         }

@@ -8,7 +8,7 @@ use argone_policy::chain::Chain;
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
-use argone_policy::registry::LoadId;
+use argone_policy::registry::{LoadId, Selection};
 use futures_executor::block_on;
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -34,6 +34,8 @@ mod guest;
 mod notes;
 #[path = "../src/host/refusal.rs"]
 mod refusal;
+#[path = "../src/host/tests/support/routes.rs"]
+mod routes;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -55,7 +57,7 @@ fn main() -> io::Result<()> {
     measure_stop("host.stop.idle", launch().0)?;
 
     let disable = |(host, id, reports): Running| {
-        host.set_enabled(&BTreeSet::new());
+        host.select(&Selection::default());
         assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
     };
     disable(launch().0);
@@ -93,6 +95,7 @@ fn main() -> io::Result<()> {
     callers(&engine)?;
     commands(&engine)?;
     sdk_contracts(&engine)?;
+    route_calls()?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -226,17 +229,24 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
     use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
 
+    let measure_start = |row: &str, files: &Files, id: &ModuleId| {
+        let launch = || start_small(files, engine, id);
+        let (running, answer) = launch();
+        assert_eq!(answer, 42);
+        stop(running);
+        bench::measure(row, 20, launch)
+    };
     let mut files = Files::new();
     let ping = service(ALL_VALUES, "i32");
     let typed = ping_with_exports(&format!(
         "{CONTRACT_TYPES}{ALL_TYPES}{ping}{PING_WITH_TYPES}"
     ));
     let id = files.add_provider("typed", &typed);
-    let launch = || start_small(&files, engine, &id);
-    let (running, answer) = launch();
-    assert_eq!(answer, 42);
-    stop(running);
-    bench::measure("host.start.contract", 20, launch)?;
+    measure_start("host.start.contract", &files, &id)?;
+
+    let mut files = Files::new();
+    let id = files.add("caller", &support::resource_imports());
+    measure_start("host.start.import", &files, &id)?;
 
     let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);
@@ -252,6 +262,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         files.add("nested", &support::contract_ping(NESTED_PING)),
         files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
         files.add("invalid", &invalid),
+        files.add("resources", &support::imported_resources(64)),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -267,6 +278,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
         "the module exports argone:core/commands@0.1.0, where run is not async",
         "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
+        "the module imports more than 64 resources",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
@@ -281,8 +293,7 @@ fn load_failure(engine: &TimedEngine) -> io::Result<()> {
     let refuse = || {
         Host::new(
             engine.clone(),
-            black_box(files.paths.clone()),
-            &BTreeSet::from([id.clone()]),
+            black_box(files.modules(BTreeSet::from([id.clone()]))),
             Limits {
                 file: 1,
                 ..Limits::default()
@@ -579,6 +590,44 @@ fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.contract.read", 100, read)?;
     stop((host, id, reports));
     Ok(())
+}
+
+fn route_calls() -> io::Result<()> {
+    use routes::Pair;
+    let run = |pair: &Pair, name| {
+        block_on(black_box(&pair.host).run_command(&pair.sender, name)).unwrap()
+    };
+    let pair = Pair::new(false, false);
+    let small = || run(&pair, "small").unwrap();
+    small();
+    bench::measure("host.route.call", 1000, small)?;
+    let values = || run(&pair, "many").unwrap();
+    values();
+    bench::measure("host.route.values", 20, values)?;
+
+    let guarded = Pair::new(true, true);
+    let mismatch = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    let refused = || {
+        [
+            run(&guarded, "small").unwrap_err(),
+            run(&pair, "patch").unwrap_err(),
+            run(&mismatch, "wrong-param").unwrap_err(),
+        ]
+    };
+    assert_eq!(
+        refused(),
+        [
+            "Refusal::NotAllowed",
+            "Refusal::Unavailable",
+            "Refusal::DifferentType"
+        ]
+    );
+    bench::measure("host.route.refused", 1000, refused)?;
+
+    guarded.grant_all();
+    let granted = || run(&guarded, "small").unwrap();
+    granted();
+    bench::measure("host.route.granted", 1000, granted)
 }
 
 fn between(engine: &TimedEngine) -> io::Result<()> {
