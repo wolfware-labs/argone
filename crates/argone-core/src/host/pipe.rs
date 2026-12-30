@@ -34,11 +34,21 @@ struct Buffer {
     bytes: VecDeque<u8>,
     request: Option<Arc<Request>>,
     ended: bool,
+    drained: Option<oneshot::Sender<Outcome>>,
     reader: Option<Waker>,
     writer: Option<Waker>,
 }
 
 impl Buffer {
+    fn finish_if_drained(&mut self) -> Option<oneshot::Sender<Outcome>> {
+        if self.ended && self.bytes.is_empty() {
+            self.release();
+            self.drained.take()
+        } else {
+            None
+        }
+    }
+
     fn release(&mut self) {
         self.bytes = VecDeque::new();
         self.request = None;
@@ -50,7 +60,6 @@ struct Input(Arc<Mutex<Buffer>>);
 struct Output {
     buffer: Arc<Mutex<Buffer>>,
     check: Arc<Check>,
-    drained: Option<oneshot::Sender<Outcome>>,
 }
 
 struct Finish(Option<oneshot::Sender<Outcome>>);
@@ -69,15 +78,16 @@ impl Pipe {
         request: &Arc<Request>,
         check: Arc<Check>,
     ) -> Result<Self> {
+        let (send, drained) = oneshot::channel();
         let buffer = Arc::new(Mutex::new(Buffer {
             bytes: VecDeque::with_capacity(CAPACITY),
             request: Some(request.clone()),
             ended: false,
+            drained: Some(send),
             reader: None,
             writer: None,
         }));
         let (finish, status) = oneshot::channel();
-        let (send, drained) = oneshot::channel();
         cx.with(|mut store| {
             bytes
                 .clone()
@@ -88,11 +98,7 @@ impl Pipe {
                 .pipe(&mut store, Finish(Some(finish)))
         })?;
         Ok(Self {
-            output: Output {
-                buffer,
-                check,
-                drained: Some(send),
-            },
+            output: Output { buffer, check },
             drained,
             status,
         })
@@ -148,6 +154,13 @@ impl StreamConsumer<State> for Input {
         let host = store.data().host();
         let mut buffer = self.0.lock().unwrap();
         if buffer.request.is_none() {
+            if source.remaining(store)? != 0 {
+                let drained = buffer.drained.take();
+                drop(buffer);
+                if let Some(send) = drained {
+                    let _ = send.send(Err(Refusal::Interrupted));
+                }
+            }
             return Poll::Ready(Ok(StreamResult::Dropped));
         }
         if finish {
@@ -181,11 +194,12 @@ impl Drop for Input {
     fn drop(&mut self) {
         let mut buffer = self.0.lock().unwrap();
         buffer.ended = true;
-        if buffer.bytes.is_empty() {
-            buffer.release();
-        }
+        let drained = buffer.finish_if_drained();
         let reader = buffer.reader.take();
         drop(buffer);
+        if let Some(send) = drained {
+            let _ = send.send(Ok(()));
+        }
         if let Some(reader) = reader {
             reader.wake();
         }
@@ -193,13 +207,18 @@ impl Drop for Input {
 }
 
 impl Output {
-    fn close(&mut self, outcome: Outcome) {
+    fn close(&self, reason: Refusal) {
         let mut buffer = self.buffer.lock().unwrap();
+        let drained = if buffer.bytes.is_empty() {
+            None
+        } else {
+            buffer.drained.take()
+        };
         buffer.release();
         let writer = buffer.writer.take();
         drop(buffer);
-        if let Some(send) = self.drained.take() {
-            let _ = send.send(outcome);
+        if let Some(send) = drained {
+            let _ = send.send(Err(reason));
         }
         if let Some(writer) = writer {
             writer.wake();
@@ -209,7 +228,7 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
-        self.close(Err(Refusal::Interrupted));
+        self.close(Refusal::Interrupted);
     }
 }
 
@@ -218,7 +237,7 @@ impl StreamProducer<State> for Output {
     type Buffer = Option<u8>;
 
     fn poll_produce<'a>(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         mut store: StoreContextMut<'a, State>,
         destination: Destination<'a, u8, Self::Buffer>,
@@ -230,9 +249,7 @@ impl StreamProducer<State> for Output {
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
         if buffer.bytes.is_empty() {
-            if buffer.ended {
-                drop(buffer);
-                self.close(Ok(()));
+            if buffer.request.is_none() {
                 return Poll::Ready(Ok(StreamResult::Dropped));
             }
             buffer.reader = Some(cx.waker().clone());
@@ -248,7 +265,7 @@ impl StreamProducer<State> for Output {
             self.check.allows(&host)
         });
         if !allowed {
-            self.close(Err(Refusal::Withheld));
+            self.close(Refusal::Withheld);
             return Poll::Ready(Ok(StreamResult::Dropped));
         }
         let mut destination = destination.as_direct(store, CAPACITY);
@@ -261,11 +278,12 @@ impl StreamProducer<State> for Output {
         bytes[first..count].copy_from_slice(&back[..count - first]);
         buffer.bytes.drain(..count);
         destination.mark_written(count);
-        if buffer.ended && buffer.bytes.is_empty() {
-            buffer.release();
-        }
+        let drained = buffer.finish_if_drained();
         let writer = buffer.writer.take();
         drop(buffer);
+        if let Some(send) = drained {
+            let _ = send.send(Ok(()));
+        }
         if let Some(writer) = writer {
             writer.wake();
         }

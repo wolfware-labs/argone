@@ -11,7 +11,41 @@ fn data(size: u32) -> Vec<u8> {
     (0..size).map(|n| (n % 251) as u8).collect()
 }
 
+fn ends_late(mode: &str) -> bool {
+    matches!(mode, "exact-late" | "exact-more" | "exact-empty")
+}
+
+fn write_exact(who: Caller, mode: &str, size: u32) -> ByteStream {
+    let (mut writer, reader) = wit_stream::new();
+    let (finish, result) = wit_future::new(|| Err(Refusal::Interrupted));
+    let mode = mode.to_owned();
+    drop(wit_bindgen::spawn_local(async move {
+        assert!(writer.write_all(data(size)).await.is_empty());
+        if ends_late(&mode) {
+            observed(who).await;
+            match mode.as_str() {
+                "exact-more" => {
+                    let _ = writer.write(vec![1]).await;
+                }
+                "exact-empty" => {
+                    let _ = writer.write(Vec::new()).await;
+                }
+                _ => {}
+            }
+            drop(writer);
+        } else {
+            drop(writer);
+            observed(who).await;
+        }
+        let _ = finish.write(Ok(())).await;
+    }));
+    (reader, result)
+}
+
 pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
+    if mode.starts_with("exact") {
+        return write_exact(who, mode, size);
+    }
     if mode == "writer-cancel" {
         let (mut writer, reader) = wit_stream::new();
         let (finish, result) = wit_future::new(|| Err(Refusal::Interrupted));
@@ -100,8 +134,48 @@ pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
     })
 }
 
+async fn take(bytes: &mut wit_bindgen::StreamReader<u8>, mut expected: &[u8]) {
+    while !expected.is_empty() {
+        let (status, piece) = bytes.read(Vec::with_capacity(expected.len())).await;
+        assert!(matches!(status, wit_bindgen::StreamResult::Complete(_)));
+        assert!(!piece.is_empty());
+        assert_eq!(piece, &expected[..piece.len()]);
+        expected = &expected[piece.len()..];
+    }
+}
+
+async fn read_exact(who: Caller, mode: &str, size: u32, (mut bytes, finish): ByteStream) {
+    let expected = data(size);
+    if ends_late(mode) {
+        take(&mut bytes, &expected).await;
+        drop(bytes);
+        observed(who).await;
+    } else {
+        let (first, last) = expected.split_at(expected.len() - 1);
+        take(&mut bytes, first).await;
+        observed(who.copy()).await;
+        if mode != "exact-unread" {
+            take(&mut bytes, last).await;
+        }
+        if mode == "exact-held" {
+            assert_eq!(finish.await, Ok(()));
+            observed(who).await;
+            drop(bytes);
+            return;
+        }
+        drop(bytes);
+    }
+    let result = if matches!(mode, "exact-more" | "exact-unread") {
+        Err(Refusal::Interrupted)
+    } else {
+        Ok(())
+    };
+    assert_eq!(finish.await, result, "{mode} {size}");
+}
+
 pub async fn read(who: Caller, mode: &str, size: u32, mut stream: ByteStream) {
     match mode {
+        mode if mode.starts_with("exact") => return read_exact(who, mode, size, stream).await,
         "drop" => return,
         "stop-reader" | "stop-reader-large" | "slow" | "gather" | "charge" | "writer-cancel" => {
             observed(who.copy()).await;

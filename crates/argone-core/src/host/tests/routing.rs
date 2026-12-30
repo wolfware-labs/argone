@@ -213,6 +213,64 @@ fn canceling_one_read_keeps_the_stream_open() {
     }
 }
 
+fn check_final_result(modes: &[&str]) {
+    let (pair, pauses) = observed(Limits::default(), false);
+    pair.select_sender();
+    for &mode in modes {
+        for direction in ["upload", "download"] {
+            let name = format!("{direction}-{mode}");
+            let answer = pair.host.run_command(&pair.sender, &name);
+            for _ in 0..2 {
+                release_both(&pauses, || {});
+                if mode == "exact-held" {
+                    let (_, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+                    if direction == "download" {
+                        let (requests, bytes, _) = pair.host.usage(&pair.sender);
+                        assert_eq!((requests, bytes), (0, 0));
+                    }
+                    resume.send(()).unwrap();
+                }
+            }
+            assert_eq!(
+                within_limit(LARGE_WAIT, move || block_on(answer)),
+                Ok(Ok(())),
+                "{name}"
+            );
+        }
+    }
+    pair.check_alive(4 * modes.len() as u32);
+}
+
+#[test]
+fn the_last_byte_is_enough_to_get_the_result() {
+    check_final_result(&["exact", "forward-exact"]);
+}
+
+#[test]
+fn a_reader_can_hold_the_stream_while_waiting_for_the_result() {
+    check_final_result(&["exact-held"]);
+}
+
+#[test]
+fn a_writer_can_finish_after_the_reader_leaves() {
+    check_final_result(&["exact-late", "forward-exact-late"]);
+}
+
+#[test]
+fn an_empty_write_after_the_reader_leaves_loses_no_bytes() {
+    check_final_result(&["exact-empty"]);
+}
+
+#[test]
+fn a_write_after_the_reader_leaves_loses_bytes() {
+    check_final_result(&["exact-more", "forward-exact-more"]);
+}
+
+#[test]
+fn leaving_bytes_in_the_buffer_interrupts_the_stream() {
+    check_final_result(&["exact-unread"]);
+}
+
 #[test]
 fn a_module_can_pass_on_a_stream() {
     for direction in ["upload", "download"] {
