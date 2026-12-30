@@ -1,6 +1,6 @@
 //! Check the interfaces a module imports and exports before it runs.
 
-use super::shape::{check_type, is_refusal, is_stream};
+use super::shape::{check_type, is_refusal, is_refusal_case, is_stream};
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::{Manifest, is_callers, is_commands};
 use wasmtime::Engine;
@@ -122,5 +122,5 @@ fn check_function(function: &ComponentFunc, callers: &[ResourceType]) -> Result<
 fn can_refuse(error: &Type) -> bool {
     is_refusal(error)
         || matches!(error, Type::Variant(variant)
-            if variant.cases().any(|case| case.ty.as_ref().is_some_and(is_refusal)))
+            if variant.cases().any(|case| is_refusal_case(&case)))
 }

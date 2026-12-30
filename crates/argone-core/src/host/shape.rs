@@ -2,6 +2,7 @@
 
 use super::refusal::Refusal;
 use argone_abi::{LABEL_BYTES, VALUE_BYTES};
+use wasmtime::component::types::Case;
 use wasmtime::component::{Type, Val};
 
 const REFUSALS: [(&str, Refusal); 9] = [
@@ -16,15 +17,16 @@ const REFUSALS: [(&str, Refusal); 9] = [
     ("withheld", Refusal::Withheld),
 ];
 
+pub(super) fn total_size<'a>(values: impl IntoIterator<Item = &'a Val>) -> usize {
+    values.into_iter().map(size).fold(0, usize::saturating_add)
+}
+
 pub(super) fn size(value: &Val) -> usize {
     let contents = match value {
         Val::String(text) => text.len(),
         Val::Tuple(_) => 2 * VALUE_BYTES,
-        Val::List(items) => items.iter().map(size).fold(0, usize::saturating_add),
-        Val::Record(fields) => fields
-            .iter()
-            .map(|(_, value)| size(value))
-            .fold(0, usize::saturating_add),
+        Val::List(items) => total_size(items),
+        Val::Record(fields) => total_size(fields.iter().map(|(_, value)| value)),
         Val::Variant(_, payload)
         | Val::Option(payload)
         | Val::Result(Ok(payload) | Err(payload)) => payload.as_deref().map_or(0, size),
@@ -47,7 +49,7 @@ pub(super) fn refusal(error: &Type, reason: Refusal) -> Val {
         Type::Variant(variant) => {
             let case = variant
                 .cases()
-                .find(|case| case.ty.as_ref().is_some_and(is_refusal))
+                .find(is_refusal_case)
                 .expect("the contract check found a refusal case");
             Box::new(Val::Variant(case.name.into(), Some(value)))
         }
@@ -63,12 +65,16 @@ pub(super) fn replace_refusal(error: &Type, answer: &mut Val) {
     let refused = match (error, value.as_ref()) {
         (Type::Variant(variant), Val::Variant(name, _)) => variant
             .cases()
-            .any(|case| case.name == name && case.ty.as_ref().is_some_and(is_refusal)),
+            .any(|case| case.name == name && is_refusal_case(&case)),
         _ => is_refusal(error),
     };
     if refused {
         *answer = refusal(error, Refusal::Interrupted);
     }
+}
+
+pub(super) fn is_refusal_case(case: &Case<'_>) -> bool {
+    case.ty.as_ref().is_some_and(is_refusal)
 }
 
 pub(super) fn is_refusal(ty: &Type) -> bool {

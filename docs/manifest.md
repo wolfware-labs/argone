@@ -171,9 +171,9 @@ must be a whole argument or the whole success value.
 
 ## Capabilities
 
-A declaration requests permission. The policy crate can
-[check grants](access.md) against these declarations. The host does
-not yet call it (#30). The reader accepts only these names.
+A declaration requests permission. The host [checks grants](access.md)
+for contract calls. Commands and events do not use this check yet.
+The reader accepts only these names.
 
 - `read-files`, `write-files`, `watch-files`, `search` and `read-sources`
 - `write-git` for writes to `.git` and `write-argone` for writes to `.argone`

@@ -3,13 +3,17 @@
 use super::pipe::{CAPACITY, Check, Pipe};
 use super::refusal::Refusal;
 use super::request::Request;
-use super::shape::{is_stream, refusal, replace_refusal, size};
+use super::shape::{is_stream, refusal, replace_refusal, size, total_size};
 use super::{Call, RequestError, Source, State};
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use std::sync::Arc;
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
-use wasmtime::component::{Accessor, Component, Func, Instance, Linker, Resource, Type, Val};
+use wasmtime::component::{
+    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, Type, Val,
+};
+
+enum UnusedResource {}
 
 struct Import {
     service: ContractName,
@@ -67,16 +71,28 @@ impl Arguments {
 
 pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
     let engine = component.engine();
+    let mut resources = Vec::new();
     for (interface, import) in component.component_type().imports(engine) {
-        let Ok(service) = ContractName::from_interface(interface) else {
-            continue;
-        };
         let ComponentItem::ComponentInstance(instance) = import.ty else {
             continue;
         };
-        let mut target = linker.instance(interface)?;
+        let mut contract = match ContractName::from_interface(interface) {
+            Ok(service) => Some((service, linker.instance(interface)?)),
+            Err(_) => None,
+        };
         for (name, item) in instance.exports(engine) {
-            let ComponentItem::ComponentFunc(function) = item.ty else {
+            if let ComponentItem::Resource(resource) = item.ty
+                && !resources.contains(&resource)
+            {
+                resources.push(resource);
+                // Wasmtime needs a definition even if no contract function can use the resource.
+                if let Some((_, target)) = &mut contract {
+                    target.resource(name, ResourceType::host::<UnusedResource>(), |_, _| Ok(()))?;
+                }
+            }
+            let (Some((service, target)), ComponentItem::ComponentFunc(function)) =
+                (&mut contract, item.ty)
+            else {
                 continue;
             };
             let Some(Type::Result(result)) = function.results().next() else {
@@ -159,7 +175,7 @@ impl Import {
             if host.access().check(&chain, &needed).is_err() {
                 return reject(Refusal::NotAllowed);
             }
-            let bytes = args.iter().map(size).fold(0, usize::saturating_add);
+            let bytes = total_size(args);
             let source = Source::Module {
                 caller: &sender,
                 load,

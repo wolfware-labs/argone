@@ -15,6 +15,7 @@ use wasmtime::component::Resource;
 pub const VALUES: &str = "argone:test/values@0.1";
 pub const NOTES: &str = "argone:test/notes@0.1";
 pub const NETWORK: &str = "network:api.example.org";
+pub const NO_NEEDS: (bool, bool) = (false, false);
 
 pub struct Pair {
     pub host: Host,
@@ -48,15 +49,20 @@ fn renamed(name: &str, from: &str, to: &str) -> Vec<u8> {
     bytes
 }
 
-pub fn provider(files: &mut Files, name: &str, requires: bool, reveals: bool) -> ModuleId {
-    provider_at(files, name, requires, reveals, &guest("provider"))
+pub fn provider(
+    files: &mut Files,
+    name: &str,
+    notes: (bool, bool),
+    values: (bool, bool),
+) -> ModuleId {
+    provider_at(files, name, notes, values, &guest("provider"))
 }
 
 fn provider_at(
     files: &mut Files,
     name: &str,
-    requires: bool,
-    reveals: bool,
+    notes: (bool, bool),
+    values: (bool, bool),
     bytes: &[u8],
 ) -> ModuleId {
     let needed = |check| {
@@ -66,8 +72,15 @@ fn provider_at(
             "[]".into()
         }
     };
-    let requires = needed(requires);
-    let reveals = needed(reveals);
+    let service = |name: &str, (requires, reveals)| {
+        format!(
+            r#"{{ name = "{name}", requires = {}, reveals = {} }}"#,
+            needed(requires),
+            needed(reveals)
+        )
+    };
+    let notes = service(NOTES, notes);
+    let values = service(VALUES, values);
     let manifest = format!(
         r#"
 id = "{name}"
@@ -75,10 +88,7 @@ name = "Provider"
 version = "1.0.0"
 interface = "0.1.0"
 capabilities = ['{NETWORK}']
-services = [
-    {{ name = "{NOTES}", requires = {requires}, reveals = {reveals} }},
-    {{ name = "{VALUES}", requires = {requires}, reveals = {reveals} }},
-]
+services = [{notes}, {values}]
 commands = [{{ id = "calls", label = "Calls", requires = [], reveals = [] }}]
 "#
     );
@@ -96,17 +106,22 @@ impl Pair {
         let provider = provider_at(
             &mut files,
             "test.provider",
-            false,
-            false,
+            NO_NEEDS,
+            NO_NEEDS,
             &renamed("provider", "argone:test/values@0.1.0", export),
         );
         Self::open(files, sender, provider, Limits::default()).0
     }
 
     pub fn new(requires: bool, reveals: bool) -> Self {
+        let needs = (requires, reveals);
+        Self::with_services(needs, needs)
+    }
+
+    pub fn with_services(notes: (bool, bool), values: (bool, bool)) -> Self {
         let mut files = Files::new();
         let sender = sender(&mut files);
-        let provider = provider(&mut files, "test.provider", requires, reveals);
+        let provider = provider(&mut files, "test.provider", notes, values);
         Self::open(files, sender, provider, Limits::default()).0
     }
 

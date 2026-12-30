@@ -195,10 +195,14 @@ pub fn without_caller<T: 'static>(call: PlainCall<T>) -> Call<T> {
 }
 
 pub fn ping_call() -> Call<u32> {
-    without_caller(Box::new(|accessor, instance| {
+    number_call("ping")
+}
+
+pub fn number_call(name: &'static str) -> Call<u32> {
+    without_caller(Box::new(move |accessor, instance| {
         Box::pin(async move {
-            let ping = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, "ping"))?;
-            let (result,) = ping.call_concurrent(accessor, ()).await?;
+            let function = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, name))?;
+            let (result,) = function.call_concurrent(accessor, ()).await?;
             Ok((result, 4))
         })
     }))
@@ -249,6 +253,45 @@ pub const CONTRACT_TYPES: &str = r#"
     (import "argone:core/contracts@0.1.0" (instance $contracts
         (export "refusal" (type (eq $cases)))))
     (alias export $contracts "refusal" (type $refusal))"#;
+
+pub fn resource_imports() -> String {
+    let types = CONTRACT_TYPES.replace(
+        r#"(export "caller" (type (sub resource)))"#,
+        r#"(export "caller" (type $made (sub resource)))
+        (export "begin" (func (result (own $made))))"#,
+    );
+    ping_with_exports(&format!(
+        r#"{types}
+        (import "argone:test/values@0.1.0" (instance $values
+            (export "caller" (type $who (eq $caller)))
+            (export "refusal" (type $no (eq $refusal)))
+            (export "handle" (type (sub resource)))
+            (export "number" (func async (param "who" (own $who)) (param "value" u32)
+                (result (result u32 (error $no)))))))
+        (alias export $values "handle" (type $handle))
+        (import "argone:test/things@0.1.0" (instance
+            (export "handle" (type (eq $handle)))
+            (export "other" (type (sub resource)))))
+        (core module $memory (memory (export "memory") 1))
+        (core instance $memory (instantiate $memory))
+        (core func $begin (canon lower (func $callers "begin")))
+        (core func $number (canon lower (func $values "number")
+            (memory (core memory $memory "memory"))))
+        (core module $call
+            (import "" "memory" (memory 1))
+            (import "" "begin" (func $begin (result i32)))
+            (import "" "number" (func $number (param i32 i32 i32)))
+            (func (export "call") (result i32)
+                (call $number (call $begin) (i32.const 42) (i32.const 8))
+                (if (i32.load8_u (i32.const 8)) (then unreachable))
+                (i32.load (i32.const 12))))
+        (core instance $call (instantiate $call (with "" (instance
+            (export "memory" (memory $memory "memory"))
+            (export "begin" (func $begin))
+            (export "number" (func $number))))))
+        (func (export "call") async (result u32) (canon lift (core func $call "call")))"#
+    ))
+}
 
 pub const ALL_TYPES: &str = r#"
     (type $choice-type (variant (case "missing") (case "value" (option (list string)))))
