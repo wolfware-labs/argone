@@ -352,7 +352,8 @@ impl StreamProducer<State> for Output {
         buffer: Self::Buffer,
         ty: TypeId,
     ) -> Result<Box<dyn Any>, (Pin<Box<Self>>, Self::Buffer)> {
-        if ty == TypeId::of::<Self>() && buffer.is_none() {
+        if ty == TypeId::of::<Self>() {
+            debug_assert!(buffer.is_none(), "the producer never fills this buffer");
             Ok(Pin::<Box<Self>>::into_inner(me))
         } else {
             Err((me, buffer))
