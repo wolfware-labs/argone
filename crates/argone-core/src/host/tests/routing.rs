@@ -2,7 +2,10 @@
 
 use super::contracts::{LARGE_WAIT, keep, run_with_limit};
 use super::support::routes::{NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender};
-use super::support::{Caller, Files, PING, WAIT, wait, without_caller};
+use super::support::{
+    Caller, Files, PING, WAIT, command, number_call, open, ping_with_exports, resource_imports,
+    wait, without_caller,
+};
 use crate::host::shape::size;
 use crate::host::{Allowance, Host, Limits, RequestError, Source};
 use argone_policy::module::{Identity, ModuleId};
@@ -59,6 +62,30 @@ fn observed(limits: Limits) -> (Pair, Receiver<Observed>) {
     let sender = sender(&mut files);
     let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
     Pair::open(files, sender, provider, limits)
+}
+
+#[test]
+fn an_import_can_define_its_own_resource() {
+    let mut files = Files::new();
+    let component = ping_with_exports(
+        r#"(import "argone:test/things@0.1.0" (instance (export "handle" (type (sub resource)))))"#,
+    );
+    let id = files.add("things", &component);
+    let (host, _) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+}
+
+#[test]
+fn a_call_can_use_an_interface_that_defines_and_reuses_resources() {
+    let mut files = Files::new();
+    let sender = files.add("caller", &resource_imports());
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let (pair, _) = Pair::open(files, sender, provider, Limits::default());
+    let answer = pair
+        .host
+        .request(&pair.sender, Source::User, 0, number_call("call"));
+    assert_eq!(wait(answer), Ok(42));
+    assert_eq!(pair.calls(), 1);
 }
 
 #[test]

@@ -229,17 +229,24 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
     use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
 
+    let measure_start = |row: &str, files: &Files, id: &ModuleId| {
+        let launch = || start_small(files, engine, id);
+        let (running, answer) = launch();
+        assert_eq!(answer, 42);
+        stop(running);
+        bench::measure(row, 20, launch)
+    };
     let mut files = Files::new();
     let ping = service(ALL_VALUES, "i32");
     let typed = ping_with_exports(&format!(
         "{CONTRACT_TYPES}{ALL_TYPES}{ping}{PING_WITH_TYPES}"
     ));
     let id = files.add_provider("typed", &typed);
-    let launch = || start_small(&files, engine, &id);
-    let (running, answer) = launch();
-    assert_eq!(answer, 42);
-    stop(running);
-    bench::measure("host.start.contract", 20, launch)?;
+    measure_start("host.start.contract", &files, &id)?;
+
+    let mut files = Files::new();
+    let id = files.add("caller", &support::resource_imports());
+    measure_start("host.start.import", &files, &id)?;
 
     let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);

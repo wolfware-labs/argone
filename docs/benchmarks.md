@@ -102,6 +102,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
+| `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |

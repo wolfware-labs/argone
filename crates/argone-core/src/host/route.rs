@@ -7,7 +7,11 @@ use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use std::sync::Arc;
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
-use wasmtime::component::{Accessor, Component, Func, Instance, Linker, Resource, Type, Val};
+use wasmtime::component::{
+    Accessor, Component, Func, Instance, Linker, Resource, ResourceType, Type, Val,
+};
+
+enum UnusedResource {}
 
 struct Import {
     service: ContractName,
@@ -19,16 +23,28 @@ struct Import {
 
 pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
     let engine = component.engine();
+    let mut resources = Vec::new();
     for (interface, import) in component.component_type().imports(engine) {
-        let Ok(service) = ContractName::from_interface(interface) else {
-            continue;
-        };
         let ComponentItem::ComponentInstance(instance) = import.ty else {
             continue;
         };
-        let mut target = linker.instance(interface)?;
+        let mut contract = match ContractName::from_interface(interface) {
+            Ok(service) => Some((service, linker.instance(interface)?)),
+            Err(_) => None,
+        };
         for (name, item) in instance.exports(engine) {
-            let ComponentItem::ComponentFunc(function) = item.ty else {
+            if let ComponentItem::Resource(resource) = item.ty
+                && !resources.contains(&resource)
+            {
+                resources.push(resource);
+                // Wasmtime needs a definition even if no contract function can use the resource.
+                if let Some((_, target)) = &mut contract {
+                    target.resource(name, ResourceType::host::<UnusedResource>(), |_, _| Ok(()))?;
+                }
+            }
+            let (Some((service, target)), ComponentItem::ComponentFunc(function)) =
+                (&mut contract, item.ty)
+            else {
                 continue;
             };
             let Some(Type::Result(result)) = function.results().next() else {
