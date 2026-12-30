@@ -123,6 +123,7 @@ impl Files {
     pub fn modules(&self, enabled: BTreeSet<ModuleId>) -> Modules {
         Modules {
             files: self.paths.clone(),
+            native: BTreeMap::new(),
             selection: Selection {
                 enabled,
                 ..Selection::default()
@@ -137,10 +138,25 @@ impl Files {
         limits: Limits,
         link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
     ) -> (Host, Reports) {
+        self.open_with_modules(
+            engine,
+            limits,
+            self.modules(self.paths.keys().cloned().collect()),
+            link,
+        )
+    }
+
+    pub fn open_with_modules(
+        &self,
+        engine: TimedEngine,
+        limits: Limits,
+        modules: Modules,
+        link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
+    ) -> (Host, Reports) {
         let (send, reports) = mpsc::channel();
         let (host, errors) = Host::new(
             engine,
-            self.modules(self.paths.keys().cloned().collect()),
+            modules,
             limits,
             self.code
                 .clone()

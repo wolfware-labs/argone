@@ -21,10 +21,12 @@ pub(super) fn total_size<'a>(values: impl IntoIterator<Item = &'a Val>) -> usize
     values.into_iter().map(size).fold(0, usize::saturating_add)
 }
 
+pub(super) const STREAM_BYTES: usize = 3 * VALUE_BYTES;
+
 pub(super) fn size(value: &Val) -> usize {
     let contents = match value {
         Val::String(text) => text.len(),
-        Val::Tuple(_) => 2 * VALUE_BYTES,
+        Val::Tuple(_) => return STREAM_BYTES,
         Val::List(items) => total_size(items),
         Val::Record(fields) => total_size(fields.iter().map(|(_, value)| value)),
         Val::Variant(_, payload)

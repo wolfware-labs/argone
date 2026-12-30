@@ -96,6 +96,7 @@ fn main() -> io::Result<()> {
     commands(&engine)?;
     sdk_contracts(&engine)?;
     route_calls()?;
+    native_calls(&engine)?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -650,6 +651,128 @@ fn route_calls() -> io::Result<()> {
     bench::measure("host.route.stream.tiny", 1, || {
         run(&guarded, "upload-tiny").unwrap()
     })
+}
+
+struct Echo;
+
+struct Block(Option<Vec<u8>>);
+
+impl argone_abi::Bytes for Block {
+    fn poll_next(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<Option<Vec<u8>>, argone_abi::Stopped>> {
+        std::task::Poll::Ready(Ok(self.0.take()))
+    }
+}
+
+impl argone_abi::Provider for Echo {
+    fn call(
+        &self,
+        _: argone_abi::Caller,
+        interface: &str,
+        function: &str,
+        mut arguments: Vec<argone_abi::Value>,
+    ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
+        use argone_abi::{Answer, Value};
+        assert_eq!(interface, "argone:test/values@0.1.0");
+        if matches!(function, "number" | "many") {
+            return Box::pin(std::future::ready(Answer::Done(Ok(arguments.pop()))));
+        }
+        let [Value::Text(mode), Value::U32(size), ..] = &arguments[..] else {
+            unreachable!()
+        };
+        assert_eq!(mode, "transfer");
+        assert_eq!(*size, 1 << 20);
+        let data: Vec<u8> = (0..*size).map(|n| (n % 251) as u8).collect();
+        if function == "download" {
+            let bytes = Value::Bytes(Box::new(Block(Some(data))));
+            return Box::pin(std::future::ready(Answer::Done(Ok(Some(bytes)))));
+        }
+        assert_eq!(function, "upload");
+        let Some(Value::Bytes(mut bytes)) = arguments.pop() else {
+            unreachable!()
+        };
+        Box::pin(async move {
+            let mut offset = 0;
+            while let Some(piece) = std::future::poll_fn(|cx| bytes.poll_next(cx))
+                .await
+                .unwrap()
+            {
+                let end = offset + piece.len();
+                assert_eq!(piece, &data[offset..end]);
+                offset = end;
+            }
+            assert_eq!(offset, data.len());
+            Answer::Done(Ok(None))
+        })
+    }
+}
+
+fn native_calls(engine: &TimedEngine) -> io::Result<()> {
+    use argone_policy::manifest::Contract;
+    let mut files = Files::new();
+    let sender = routes::sender(&mut files);
+    let linked: ModuleId = "linked".parse().unwrap();
+    let modules = || {
+        let mut modules = files.modules([sender.clone(), linked.clone()].into());
+        let service = Contract {
+            name: routes::VALUES.parse().unwrap(),
+            requires: BTreeSet::new(),
+            reveals: BTreeSet::new(),
+        };
+        modules
+            .native
+            .insert(linked.clone(), host::Native::new([service], Echo));
+        modules
+    };
+    let collision = || {
+        let mut modules = modules();
+        modules
+            .files
+            .insert(linked.clone(), files.paths[&sender].clone());
+        let (host, errors) = Host::new(
+            engine.clone(),
+            black_box(modules),
+            Limits::default(),
+            None,
+            |_| Ok(()),
+            |_, _| {},
+        );
+        assert!(matches!(&errors[..], [(id, FileError::BuiltInId)] if id == &linked));
+        assert_eq!(
+            host.providers(routes::VALUES),
+            std::slice::from_ref(&linked)
+        );
+        errors[0].1.to_string()
+    };
+    assert_eq!(collision(), "the module ID belongs to a built-in module");
+    bench::measure("host.native.open", 20, collision)?;
+    let (host, reports) = files.open_with_modules(
+        engine.clone(),
+        Limits::default(),
+        modules(),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let run = |name| {
+        block_on(black_box(&host).run_command(&sender, name))
+            .unwrap()
+            .unwrap()
+    };
+    let call = || run("small");
+    call();
+    bench::measure("host.native.call", 1000, call)?;
+    let many = || run("many");
+    many();
+    bench::measure("host.native.values", 20, many)?;
+    let transfer = || {
+        run("upload-transfer");
+        run("download-transfer");
+    };
+    transfer();
+    bench::measure("host.native.stream", 20, transfer)?;
+    stop((host, sender, reports));
+    Ok(())
 }
 
 fn between(engine: &TimedEngine) -> io::Result<()> {

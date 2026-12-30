@@ -1,14 +1,18 @@
-//! Relay a byte stream and its final result between two module stores.
+//! Relay a byte stream and its final result between modules.
 
+use super::State;
+use super::end::{End, Guarded, catch};
 use super::refusal::Refusal;
 use super::request::Request;
-use super::{Host, State};
+use argone_abi::{Bytes, Stopped};
+use argone_policy::access::Access;
 use argone_policy::capability::Capability;
 use argone_policy::chain::Chain;
 use futures_channel::oneshot;
-use futures_util::future::{Either, select};
+use futures_util::future::{BoxFuture, Either, select};
 use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, VecDeque};
+use std::future::poll_fn;
 use std::pin::{Pin, pin};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,8 +33,8 @@ pub(super) struct Check {
 }
 
 impl Check {
-    pub fn allows(&self, host: &Host) -> bool {
-        host.access().check(&self.chain, &self.needed).is_ok()
+    pub fn allows(&self, access: &Access) -> bool {
+        access.check(&self.chain, &self.needed).is_ok()
     }
 }
 
@@ -53,6 +57,14 @@ impl Buffer {
             .as_ref()
             .unwrap()
             .store(self.bytes.len(), Ordering::Relaxed);
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> usize {
+        let count = bytes.len().min(CAPACITY - self.bytes.len());
+        self.bytes.extend(&bytes[..count]);
+        #[cfg(test)]
+        self.track_bytes();
+        count
     }
 
     fn finish_if_drained(&mut self) -> Option<oneshot::Sender<Outcome>> {
@@ -126,16 +138,14 @@ impl Drop for FinalResult {
 }
 
 impl Pipe {
-    pub fn take(
-        cx: &Accessor<State>,
-        bytes: &StreamAny,
-        done: &FutureAny,
+    fn new(
+        _cx: &Accessor<State>,
         request: &Arc<Request>,
         check: Arc<Check>,
-    ) -> Result<Self> {
+    ) -> (Self, Input, oneshot::Sender<Outcome>) {
         let (send, drained) = oneshot::channel();
         #[cfg(test)]
-        let (held, waiting) = cx
+        let (held, waiting) = _cx
             .with(|mut store| store.data_mut().host().map(|host| host.track_pipe()))
             .unwrap_or_default();
         let buffer = Arc::new(Mutex::new(Buffer {
@@ -151,7 +161,8 @@ impl Pipe {
         }));
         let (finish, status) = oneshot::channel();
         let (cancel, canceled) = oneshot::channel();
-        let mut pipe = Self {
+        let input = Input(buffer.clone());
+        let pipe = Self {
             output: Output {
                 buffer,
                 check,
@@ -166,6 +177,17 @@ impl Pipe {
                 status,
             },
         };
+        (pipe, input, finish)
+    }
+
+    pub fn take(
+        cx: &Accessor<State>,
+        bytes: &StreamAny,
+        done: &FutureAny,
+        request: &Arc<Request>,
+        check: Arc<Check>,
+    ) -> Result<Self> {
+        let (mut pipe, input, finish) = Self::new(cx, request, check);
         cx.with(|mut store| {
             let reader = bytes.clone().try_into_stream_reader::<u8>()?;
             let reader = match reader.try_into::<Output>(&mut store) {
@@ -176,12 +198,20 @@ impl Pipe {
                 }
                 Err(reader) => reader,
             };
-            reader.pipe(&mut store, Input(pipe.output.buffer.clone()))?;
+            reader.pipe(&mut store, input)?;
             done.clone()
                 .try_into_future_reader::<Outcome>()?
                 .pipe(&mut store, Finish(Some(finish)))
         })?;
         Ok(pipe)
+    }
+
+    pub fn into_bytes(self, access: Arc<Access>) -> Box<dyn Bytes> {
+        Box::new(Upload {
+            output: self.output,
+            access,
+            result: Box::pin(self.result.deliver()),
+        })
     }
 
     pub fn open(self, cx: &Accessor<State>) -> Result<Val> {
@@ -240,17 +270,12 @@ impl StreamConsumer<State> for Input {
             buffer.writer = None;
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
-        let room = CAPACITY - buffer.bytes.len();
-        if room == 0 {
+        if buffer.bytes.len() == CAPACITY {
             buffer.writer = Some(cx.waker().clone());
             return Poll::Pending;
         }
         let mut source = source.as_direct(store);
-        let bytes = source.remaining()?;
-        let count = bytes.len().min(room);
-        buffer.bytes.extend(&bytes[..count]);
-        #[cfg(test)]
-        buffer.track_bytes();
+        let count = buffer.append(source.remaining()?);
         source.mark_read(count);
         #[cfg(test)]
         if let Some(host) = host {
@@ -282,6 +307,46 @@ impl Drop for Input {
 }
 
 impl Output {
+    fn readable(&self, cx: &Context<'_>) -> Poll<bool> {
+        let mut buffer = self.buffer.lock().unwrap();
+        if !buffer.bytes.is_empty() {
+            return Poll::Ready(true);
+        }
+        if buffer.request.is_none() {
+            return Poll::Ready(false);
+        }
+        buffer.reader = Some(cx.waker().clone());
+        Poll::Pending
+    }
+
+    fn read(
+        &self,
+        allowed: bool,
+        take: impl FnOnce(&mut VecDeque<u8>) -> Result<()>,
+    ) -> Result<StreamResult> {
+        if !allowed {
+            self.close(Refusal::Withheld);
+            return Ok(StreamResult::Dropped);
+        }
+        let mut buffer = self.buffer.lock().unwrap();
+        if buffer.request.is_none() {
+            return Ok(StreamResult::Dropped);
+        }
+        take(&mut buffer.bytes)?;
+        #[cfg(test)]
+        buffer.track_bytes();
+        let drained = buffer.finish_if_drained();
+        let writer = buffer.writer.take();
+        drop(buffer);
+        if let Some(send) = drained {
+            let _ = send.send(Ok(()));
+        }
+        if let Some(writer) = writer {
+            writer.wake();
+        }
+        Ok(StreamResult::Completed)
+    }
+
     fn close(&self, mut reason: Refusal) {
         let mut next = Some(self.buffer.clone());
         while let Some(current) = next {
@@ -339,55 +404,163 @@ impl StreamProducer<State> for Output {
         destination: Destination<'a, u8, Self::Buffer>,
         finish: bool,
     ) -> Poll<Result<StreamResult>> {
-        let mut buffer = self.buffer.lock().unwrap();
         if finish {
-            buffer.reader = None;
+            self.buffer.lock().unwrap().reader = None;
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
-        if buffer.bytes.is_empty() {
-            if buffer.request.is_none() {
-                return Poll::Ready(Ok(StreamResult::Dropped));
-            }
-            buffer.reader = Some(cx.waker().clone());
-            return Poll::Pending;
+        if !std::task::ready!(self.readable(cx)) {
+            return Poll::Ready(Ok(StreamResult::Dropped));
         }
-        drop(buffer);
         if destination.remaining(&mut store)? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
-        let allowed = store.data().host().is_some_and(|host| {
-            #[cfg(test)]
-            host.checked_stream();
-            self.check.allows(&host)
-        });
-        if !allowed {
-            self.close(Refusal::Withheld);
-            return Poll::Ready(Ok(StreamResult::Dropped));
-        }
-        let mut destination = destination.as_direct(store, CAPACITY);
-        let bytes = destination.remaining()?;
-        let mut buffer = self.buffer.lock().unwrap();
-        if buffer.request.is_none() {
-            return Poll::Ready(Ok(StreamResult::Dropped));
-        }
-        let count = bytes.len().min(buffer.bytes.len());
-        let (front, back) = buffer.bytes.as_slices();
-        let first = front.len().min(count);
-        bytes[..first].copy_from_slice(&front[..first]);
-        bytes[first..count].copy_from_slice(&back[..count - first]);
-        buffer.bytes.drain(..count);
+        let host = store.data().host();
         #[cfg(test)]
-        buffer.track_bytes();
-        destination.mark_written(count);
-        let drained = buffer.finish_if_drained();
-        let writer = buffer.writer.take();
-        drop(buffer);
-        if let Some(send) = drained {
-            let _ = send.send(Ok(()));
+        if let Some(host) = &host {
+            host.checked_stream();
         }
-        if let Some(writer) = writer {
-            writer.wake();
+        let allowed = host.is_some_and(|host| self.check.allows(host.access()));
+        Poll::Ready(self.read(allowed, |queue| {
+            let mut destination = destination.as_direct(store, CAPACITY);
+            let bytes = destination.remaining()?;
+            let count = bytes.len().min(queue.len());
+            let (front, back) = queue.as_slices();
+            let first = front.len().min(count);
+            bytes[..first].copy_from_slice(&front[..first]);
+            bytes[first..count].copy_from_slice(&back[..count - first]);
+            queue.drain(..count);
+            destination.mark_written(count);
+            Ok(())
+        }))
+    }
+}
+
+struct Upload {
+    output: Output,
+    access: Arc<Access>,
+    result: BoxFuture<'static, Result<Outcome>>,
+}
+
+impl Bytes for Upload {
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
+        if std::task::ready!(self.output.readable(cx)) {
+            let mut piece = None;
+            self.output
+                .read(self.output.check.allows(&self.access), |bytes| {
+                    piece = Some(Vec::from(std::mem::take(bytes)));
+                    Ok(())
+                })
+                .map_err(|_| Stopped)?;
+            if piece.is_some() {
+                return Poll::Ready(Ok(piece));
+            }
         }
-        Poll::Ready(Ok(StreamResult::Completed))
+        self.result.as_mut().poll(cx).map(|result| match result {
+            Ok(Ok(())) => Ok(None),
+            _ => Err(Stopped),
+        })
+    }
+}
+
+pub(super) struct Download {
+    request: Arc<Request>,
+    check: Arc<Check>,
+    source: Guarded<Box<dyn Bytes>>,
+    end: Arc<End>,
+}
+
+impl Download {
+    pub fn new(bytes: Box<dyn Bytes>, request: Arc<Request>, check: Arc<Check>) -> Self {
+        let end = Arc::new(End::default());
+        Self {
+            request,
+            check,
+            source: Guarded::new(end.clone(), Some(bytes)),
+            end,
+        }
+    }
+
+    pub fn start(self, cx: &Accessor<State>) -> Result<Pipe> {
+        let Self {
+            request,
+            check,
+            mut source,
+            end,
+        } = self;
+        let (pipe, input, mut finish) = Pipe::new(cx, &request, check);
+        cx.spawn(async move |_| {
+            let result = input
+                .forward(source.value().as_deref_mut().unwrap(), &mut finish)
+                .await;
+            drop(source);
+            let outcome = if end.is_set() {
+                Err(Refusal::Interrupted)
+            } else {
+                result
+            };
+            let _ = finish.send(outcome);
+            Ok(())
+        })?;
+        Ok(pipe)
+    }
+}
+
+impl Input {
+    async fn forward(
+        &self,
+        source: &mut dyn Bytes,
+        finish: &mut oneshot::Sender<Outcome>,
+    ) -> Outcome {
+        let mut piece = Vec::new();
+        let mut offset = 0;
+        poll_fn(|cx| {
+            let mut buffer = self.0.lock().unwrap();
+            let closed = buffer.request.is_none();
+            if closed && (buffer.drained.is_none() || !piece.is_empty()) {
+                return Poll::Ready(Err(Refusal::Interrupted));
+            }
+            if !closed {
+                buffer.writer = Some(cx.waker().clone());
+            }
+            if buffer.bytes.len() == CAPACITY {
+                return Poll::Pending;
+            }
+            if piece.is_empty() {
+                drop(buffer);
+                if closed && finish.poll_canceled(cx).is_ready() {
+                    return Poll::Ready(Err(Refusal::Interrupted));
+                }
+                match catch(|| source.poll_next(cx)) {
+                    Ok(Poll::Pending) => return Poll::Pending,
+                    Ok(Poll::Ready(Ok(None))) => return Poll::Ready(Ok(())),
+                    Ok(Poll::Ready(Ok(Some(next)))) => piece = next,
+                    _ => return Poll::Ready(Err(Refusal::Interrupted)),
+                }
+                if piece.is_empty() {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                buffer = self.0.lock().unwrap();
+                if buffer.request.is_none() {
+                    return Poll::Ready(Err(Refusal::Interrupted));
+                }
+            }
+            offset += buffer.append(&piece[offset..]);
+            let reader = buffer.reader.take();
+            let room = buffer.bytes.len() < CAPACITY;
+            drop(buffer);
+            if offset == piece.len() {
+                piece = Vec::new();
+                offset = 0;
+            }
+            if let Some(reader) = reader {
+                reader.wake();
+            }
+            if room {
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        })
+        .await
     }
 }

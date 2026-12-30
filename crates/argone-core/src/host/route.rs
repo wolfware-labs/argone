@@ -1,10 +1,13 @@
 //! Deliver contract imports to the provider chosen for this workbench.
 
-use super::pipe::{CAPACITY, Check, Pipe};
+use super::native::{self, Expected};
+use super::pipe::{CAPACITY, Check, Download, Pipe};
 use super::refusal::Refusal;
 use super::request::Request;
 use super::shape::{is_stream, refusal, replace_refusal, size, stream_pair, total_size};
 use super::{Call, RequestError, Source, State};
+use argone_abi::Value;
+use argone_policy::access::Access;
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use std::sync::Arc;
@@ -23,9 +26,10 @@ struct Import {
     buffers: usize,
 }
 
-enum Reply {
+pub(super) enum Reply {
     Value(Val),
     Stream(Pipe),
+    Native(Download),
 }
 
 struct Arguments {
@@ -58,6 +62,19 @@ impl Arguments {
             params.extend_from_slice(args);
         }
         Ok(Self { params, streams })
+    }
+
+    fn native(self, access: &Arc<Access>) -> Vec<Value> {
+        let mut args: Vec<_> = self
+            .params
+            .into_iter()
+            .skip(1)
+            .map(native::argument)
+            .collect();
+        for (index, pipe) in self.streams {
+            args[index - 1] = Value::Bytes(pipe.into_bytes(access.clone()));
+        }
+        args
     }
 
     fn open(mut self, cx: &Accessor<State>, who: Resource<Chain>) -> wasmtime::Result<Vec<Val>> {
@@ -164,39 +181,70 @@ impl Import {
             let Some(host) = host else {
                 return reject(Refusal::Unavailable);
             };
-            let Some((provider, contract)) = host.provider(&self.service) else {
+            let Some(service) = host.provider(&self.service) else {
                 return reject(Refusal::Unavailable);
             };
-            let chain = caller.pass_to(&provider);
+            let contract = service.contract;
+            let chain = caller.pass_to(&service.identity);
             let mut needed = contract.requires;
             needed.extend(contract.reveals.iter().cloned());
             if host.access().check(&chain, &needed).is_err() {
                 return reject(Refusal::NotAllowed);
             }
             let bytes = total_size(args);
-            let source = Source::Module {
-                caller: &sender,
-                load,
-                chain: &caller,
-            };
             let reveals = Arc::new(Check {
                 chain,
                 needed: contract.reveals,
             });
-            let answer =
-                host.request_with_buffers(provider.id(), source, bytes, self.buffers, |request| {
-                    let arguments =
-                        Arguments::take(cx, std::mem::take(&mut args), request, || Check {
-                            chain: reveals.chain.clone(),
-                            needed,
-                        })?;
-                    wasmtime::error::Ok(self.clone().call(
-                        signature,
-                        arguments,
-                        request.clone(),
-                        reveals.clone(),
-                    ))
-                })?;
+            let take = |args, request: &Arc<Request>| {
+                Arguments::take(cx, args, request, || Check {
+                    chain: reveals.chain.clone(),
+                    needed,
+                })
+            };
+            let answer = if let Some(provider) = service.native {
+                let request =
+                    match host.native_request(&provider, &sender, load, bytes, self.buffers) {
+                        Ok(request) => request,
+                        Err(error) => return reject(error.into()),
+                    };
+                let arguments = take(std::mem::take(&mut args), &request)?;
+                let Some(Type::Result(result)) = signature.results().next() else {
+                    unreachable!("contract functions return a result");
+                };
+                provider.call(
+                    host.native_callers().issue(reveals.chain.clone()),
+                    &self.interface,
+                    &self.name,
+                    arguments.native(host.access()),
+                    Expected {
+                        success: result.ok(),
+                        error: self.error.clone(),
+                        request,
+                        check: reveals.clone(),
+                    },
+                )
+            } else {
+                host.request_with_buffers(
+                    service.identity.id(),
+                    Source::Module {
+                        caller: &sender,
+                        load,
+                        chain: &caller,
+                    },
+                    bytes,
+                    self.buffers,
+                    |request| {
+                        let arguments = take(std::mem::take(&mut args), request)?;
+                        wasmtime::error::Ok(self.clone().call(
+                            signature,
+                            arguments,
+                            request.clone(),
+                            reveals.clone(),
+                        ))
+                    },
+                )?
+            };
             if !args.is_empty() {
                 close(cx, args)?;
             }
@@ -209,13 +257,15 @@ impl Import {
         let Some(host) = cx.with(|mut store| store.data_mut().host()) else {
             return Ok(refusal(&self.error, Refusal::Unavailable));
         };
-        if !reveals.allows(&host) {
+        if !reveals.allows(host.access()) {
             return Ok(refusal(&self.error, Refusal::Withheld));
         }
-        match answer {
-            Reply::Value(answer) => Ok(answer),
-            Reply::Stream(pipe) => Ok(Val::Result(Ok(Some(Box::new(pipe.open(cx)?))))),
-        }
+        let pipe = match answer {
+            Reply::Value(answer) => return Ok(answer),
+            Reply::Stream(pipe) => pipe,
+            Reply::Native(download) => download.start(cx)?,
+        };
+        Ok(Val::Result(Ok(Some(Box::new(pipe.open(cx)?)))))
     }
 
     fn call(
