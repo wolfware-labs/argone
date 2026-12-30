@@ -159,7 +159,9 @@ module above can export `argone:text/changes@0.1.0` or
 
 Use the full WIT name for imports too. An imported contract needs a
 valid short form but no manifest entry. You can import two patch
-versions with the same short name.
+versions with the same short name. Across all imported interfaces,
+including system interfaces, a module can import at most 64 distinct
+resources.
 
 The host checks functions on both sides of each contract outside
 `argone:core`, including subscription exports. Each function must be
