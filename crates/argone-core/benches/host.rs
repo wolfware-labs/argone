@@ -97,6 +97,7 @@ fn main() -> io::Result<()> {
     sdk_contracts(&engine)?;
     route_calls()?;
     native_calls(&engine)?;
+    native_activity(&engine)?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -710,23 +711,30 @@ impl argone_abi::Provider for Echo {
     }
 }
 
-fn native_calls(engine: &TimedEngine) -> io::Result<()> {
+fn native_modules(
+    files: &Files,
+    sender: &ModuleId,
+    linked: &ModuleId,
+    provider: impl argone_abi::Provider + 'static,
+) -> host::Modules {
     use argone_policy::manifest::Contract;
+    let mut modules = files.modules([sender.clone(), linked.clone()].into());
+    let service = Contract {
+        name: routes::VALUES.parse().unwrap(),
+        requires: BTreeSet::new(),
+        reveals: BTreeSet::new(),
+    };
+    modules
+        .native
+        .insert(linked.clone(), host::Native::new([service], provider));
+    modules
+}
+
+fn native_calls(engine: &TimedEngine) -> io::Result<()> {
     let mut files = Files::new();
     let sender = routes::sender(&mut files);
     let linked: ModuleId = "linked".parse().unwrap();
-    let modules = || {
-        let mut modules = files.modules([sender.clone(), linked.clone()].into());
-        let service = Contract {
-            name: routes::VALUES.parse().unwrap(),
-            requires: BTreeSet::new(),
-            reveals: BTreeSet::new(),
-        };
-        modules
-            .native
-            .insert(linked.clone(), host::Native::new([service], Echo));
-        modules
-    };
+    let modules = || native_modules(&files, &sender, &linked, Echo);
     let collision = || {
         let mut modules = modules();
         modules
@@ -772,6 +780,51 @@ fn native_calls(engine: &TimedEngine) -> io::Result<()> {
     };
     transfer();
     bench::measure("host.native.stream", 20, transfer)?;
+    stop((host, sender, reports));
+    Ok(())
+}
+
+struct Silent(mpsc::Sender<()>);
+
+impl argone_abi::Provider for Silent {
+    fn call(
+        &self,
+        _: argone_abi::Caller,
+        _: argone_abi::Hold,
+        _: &str,
+        _: &str,
+        _: Vec<argone_abi::Value>,
+    ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
+        self.0.send(()).unwrap();
+        Box::pin(std::future::pending())
+    }
+}
+
+fn native_activity(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let sender = routes::sender(&mut files);
+    let linked = "linked".parse().unwrap();
+    let (send, started) = mpsc::channel();
+    let (host, reports) = files.open_with_modules(
+        engine.clone(),
+        Limits::default(),
+        native_modules(&files, &sender, &linked, Silent(send)),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let calls: Vec<_> = (0..64)
+        .map(|_| host.run_command(&sender, "small"))
+        .collect();
+    for _ in &calls {
+        started.recv_timeout(WAIT).unwrap();
+    }
+    let snapshot = || black_box(&host).activity();
+    let current = snapshot();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].module, sender);
+    assert_eq!(current[0].unfinished, 64);
+    assert_eq!(current[0].waiting_for, [linked]);
+    bench::measure("host.activity.native", 1000, snapshot)?;
+    drop(calls);
     stop((host, sender, reports));
     Ok(())
 }

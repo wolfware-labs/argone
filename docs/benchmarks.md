@@ -155,6 +155,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.publish.stale` | Refuse an event from a stopped run |
 | `host.activity.8` | Read activity for eight modules with 64 unanswered requests each |
 | `host.activity.canceled` | Read the same activity after all callers give up while the work continues |
+| `host.activity.native` | Read activity for one module with 64 unanswered calls to one linked provider |
 | `host.call.panic` | Wait for a failure report after a panic whose payload also panics on drop |
 | `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
 | `host.memory.grow` | Grow linear memory by one page within the module's memory budget |

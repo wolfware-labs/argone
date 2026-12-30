@@ -11,9 +11,10 @@ use argone_abi::{Answer as Response, Caller, Hold, Provider, VALUE_BYTES, Value}
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::Contract;
 use argone_policy::module::{Identity, ModuleId, Owner};
+use argone_policy::registry::LoadId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::poll_fn;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use wasmtime::component::{Type, Val};
 
@@ -56,7 +57,26 @@ impl Drop for Native {
 pub(super) struct Linked {
     pub identity: Identity,
     pub requests: Requests,
+    waiting: Waiters,
     module: Native,
+}
+
+type Waiters = Arc<Mutex<Vec<(ModuleId, LoadId)>>>;
+
+struct Wait {
+    waiting: Waiters,
+    sender: (ModuleId, LoadId),
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        let mut waiting = self.waiting.lock().unwrap();
+        let index = waiting
+            .iter()
+            .position(|entry| entry == &self.sender)
+            .unwrap();
+        waiting.swap_remove(index);
+    }
 }
 
 impl Linked {
@@ -64,6 +84,7 @@ impl Linked {
         Self {
             identity: Identity::new(id, Owner::Argone).unwrap(),
             requests: Requests::new(unfinished),
+            waiting: Arc::default(),
             module,
         }
     }
@@ -80,8 +101,13 @@ impl Linked {
         self.module.services.get(name)
     }
 
+    pub fn unanswered(&self) -> Vec<(ModuleId, LoadId)> {
+        self.waiting.lock().unwrap().clone()
+    }
+
     pub fn call(
         &self,
+        (sender, load): (&ModuleId, LoadId),
         caller: Caller,
         interface: &str,
         function: &str,
@@ -89,11 +115,17 @@ impl Linked {
         expected: Expected,
     ) -> Answer<Reply> {
         let provider = self.module.provider.as_ref().unwrap();
+        let wait = Wait {
+            waiting: self.waiting.clone(),
+            sender: (sender.clone(), load),
+        };
+        self.waiting.lock().unwrap().push(wait.sender.clone());
         let hold = Hold::new(expected.request.clone());
         let call = catch(|| provider.call(caller, hold, interface, function, arguments));
         let end = Arc::new(End::default());
         let mut task = Guarded::new(end.clone(), call.ok());
         Box::pin(async move {
+            let _wait = wait;
             let future = task.value().as_mut().ok_or(RequestError::Interrupted)?;
             let result = poll_fn(|cx| match catch(|| future.as_mut().poll(cx)) {
                 Ok(poll) => poll.map(Ok),

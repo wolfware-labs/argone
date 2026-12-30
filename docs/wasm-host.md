@@ -490,6 +490,8 @@ in ID order. Modules can keep working during the readings.
   still waits for. The host measures it in ticks. An event or a
   canceled wait has no age.
 - `waiting_for` names the modules that still owe this one an answer.
+  A linked provider can appear here. It has no reading of its own
+  and cannot be restarted.
   A module waiting on another can look unresponsive too.
 - `unfinished` counts occupied places, including work after an answer.
   At the limit, `at_limit` is true and a command gets `Busy`, even

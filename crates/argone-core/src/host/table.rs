@@ -519,7 +519,12 @@ impl Host {
             })
             .collect();
         drop(table);
-        activity::snapshot(running, self.0.limits.unfinished, self.0.engine.now())
+        activity::snapshot(
+            running,
+            &self.0.native,
+            self.0.limits.unfinished,
+            self.0.engine.now(),
+        )
     }
 
     /// Stop and start the module only when the user asks. Restarting loses

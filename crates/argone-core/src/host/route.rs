@@ -274,6 +274,7 @@ impl Import {
         };
         let arguments = take(&request)?;
         Ok(provider.call(
+            (sender, load),
             host.native_callers().issue(reveals.chain.clone()),
             &self.interface,
             &self.name,

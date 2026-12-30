@@ -114,6 +114,14 @@ impl Guest {
         self.calls.load(Ordering::Relaxed)
     }
 
+    fn waiting_for(&self) -> Vec<ModuleId> {
+        let mut readings = self.host.activity();
+        assert_eq!(readings.len(), 1);
+        let activity = readings.pop().unwrap();
+        assert_eq!(activity.module, self.sender);
+        activity.waiting_for
+    }
+
     fn wait_until_idle(&self) {
         let start = std::time::Instant::now();
         loop {
@@ -257,6 +265,59 @@ fn the_sender_can_work_while_another_thread_answers() {
     assert!(resume.send(done(Value::U32(42))).is_ok());
     assert_eq!(wait(pending), Ok(Ok(())));
     assert_eq!(guest.host.usage(&guest.sender).0, 0);
+}
+
+#[test]
+fn activity_names_a_linked_provider_until_its_last_answer() {
+    let (send, calls) = mpsc::channel();
+    let guest = Guest::new(move |_, _, _, _| {
+        let (resume, answer) = oneshot::channel();
+        send.send(resume).unwrap();
+        Box::pin(async move { answer.await.unwrap() })
+    });
+    let start = || {
+        let command = guest.host.run_command(&guest.sender, "small");
+        let resume = calls.recv_timeout(LARGE_WAIT).unwrap();
+        assert_eq!(guest.waiting_for(), std::slice::from_ref(&guest.native));
+        move || {
+            assert!(resume.send(done(Value::U32(42))).is_ok());
+            assert_eq!(wait(command), Ok(Ok(())));
+        }
+    };
+    let first = start();
+    let second = start();
+    first();
+    assert_eq!(guest.waiting_for(), std::slice::from_ref(&guest.native));
+    second();
+    assert!(guest.waiting_for().is_empty());
+}
+
+#[test]
+fn a_restarted_sender_does_not_wait_for_its_old_native_call() {
+    let (send, calls) = mpsc::channel();
+    let guest = Guest::new(move |_, hold, _, _| {
+        let send = send.clone();
+        Box::pin(async move {
+            let (resume, pause) = mpsc::channel();
+            send.send((hold, resume)).unwrap();
+            pause.recv_timeout(WAIT).unwrap();
+            std::future::pending().await
+        })
+    });
+    let command = guest.host.run_command(&guest.sender, "small");
+    let (hold, resume) = calls.recv_timeout(LARGE_WAIT).unwrap();
+    assert_eq!(guest.waiting_for(), std::slice::from_ref(&guest.native));
+    guest.host.stop(&guest.sender);
+    assert!(guest.host.activity().is_empty());
+    guest.host.restart(&guest.sender);
+    assert!(guest.waiting_for().is_empty());
+    resume.send(()).unwrap();
+    assert_eq!(wait(command), Err(RequestError::Interrupted));
+    guest.run("alive").unwrap();
+    assert!(guest.waiting_for().is_empty());
+    assert_eq!(guest.host.usage(&guest.sender).0, 1);
+    drop(hold);
+    guest.wait_until_idle();
 }
 
 #[test]
