@@ -1,7 +1,7 @@
 //! Exercise the contract router with two independent module stores.
 
 use super::contracts::{LARGE_WAIT, keep, run_with_limit};
-use super::support::routes::{NETWORK, NOTES, Observed, Pair, VALUES, provider, sender};
+use super::support::routes::{NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender};
 use super::support::{Caller, Files, PING, WAIT, wait, without_caller};
 use crate::host::shape::size;
 use crate::host::{Allowance, Host, Limits, RequestError, Source};
@@ -54,10 +54,10 @@ fn calls(host: &Host, id: &ModuleId) -> u32 {
         .unwrap()
 }
 
-fn observed(limits: Limits, reveals: bool) -> (Pair, Receiver<Observed>) {
+fn observed(limits: Limits) -> (Pair, Receiver<Observed>) {
     let mut files = Files::new();
     let sender = sender(&mut files);
-    let provider = provider(&mut files, "test.provider", false, reveals);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
     Pair::open(files, sender, provider, limits)
 }
 
@@ -65,7 +65,7 @@ fn observed(limits: Limits, reveals: bool) -> (Pair, Receiver<Observed>) {
 fn a_call_reaches_the_other_module() {
     let mut files = Files::new();
     let sender = sender(&mut files);
-    let provider = provider(&mut files, "test.provider", false, false);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
     let third = files.add("third", PING);
     let (pair, observed) = Pair::open(files, sender, provider, Limits::default());
     let first = pair.identity(&pair.sender);
@@ -152,6 +152,23 @@ fn a_stream_is_refused_before_the_provider_runs() {
 }
 
 #[test]
+fn a_refused_stream_releases_both_handles() {
+    let limits = Limits {
+        requests: Allowance {
+            requests: 2,
+            requests_per_peer: 2,
+            ..Limits::default().requests
+        },
+        ..Limits::default()
+    };
+    let (pair, _) = observed(limits);
+    for _ in 0..4 {
+        assert_eq!(pair.run("write"), Err("Refusal::UnsupportedType".into()));
+    }
+    pair.check_alive(0);
+}
+
+#[test]
 fn an_answer_lost_to_the_budget_ran_once() {
     let limits = Limits {
         requests: Allowance {
@@ -160,22 +177,36 @@ fn an_answer_lost_to_the_budget_ran_once() {
         },
         ..Limits::default()
     };
-    let (pair, _) = observed(limits, false);
+    let (pair, _) = observed(limits);
     assert_eq!(pair.run("small"), Err("Refusal::AnswerLost".into()));
     pair.check_alive(1);
 }
 
 #[test]
+fn each_service_has_its_own_grant_check() {
+    let pair = Pair::with_services(NO_NEEDS, (true, false));
+    pair.run("size").unwrap();
+    assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    pair.check_alive(1);
+}
+
+fn with_third_caller(requires: bool, reveals: bool) -> (Pair, Caller, Receiver<Observed>) {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let needs = (requires, reveals);
+    let provider = provider(&mut files, "test.provider", needs, needs);
+    let third = files.add_packed(&wat::parse_str(PING).unwrap(), &format!(
+        "id='test.third'\nname='Third'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']"
+    ));
+    let (pair, calls) = Pair::open(files, sender, provider, Limits::default());
+    let third = Caller::get(&pair.host, &third);
+    (pair, third, calls)
+}
+
+#[test]
 fn a_missing_grant_starts_nothing() {
     for (requires, reveals) in [(true, false), (false, true)] {
-        let mut files = Files::new();
-        let sender = sender(&mut files);
-        let provider = provider(&mut files, "test.provider", requires, reveals);
-        let third = files.add_packed(&wat::parse_str(PING).unwrap(), &format!(
-            "id='test.third'\nname='Third'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']"
-        ));
-        let (pair, _) = Pair::open(files, sender, provider, Limits::default());
-        let third = Caller::get(&pair.host, &third);
+        let (pair, third, _) = with_third_caller(requires, reveals);
         for id in [&pair.sender, &pair.provider, &third.id] {
             pair.grant_all();
             pair.grants
@@ -197,28 +228,33 @@ fn a_missing_grant_starts_nothing() {
 }
 
 #[test]
-fn a_grant_withdrawn_during_the_call_withholds_the_answer() {
-    let (pair, calls) = observed(Limits::default(), true);
-    pair.grant_all();
-    let answer = pair.host.run_command(&pair.sender, "inspect");
-    let (_, resume) = calls.recv_timeout(WAIT).unwrap();
-    pair.grants
-        .withdraw(&pair.identity(&pair.sender), &NETWORK.parse().unwrap())
-        .unwrap();
-    resume.send(()).unwrap();
-    assert_eq!(wait(answer), Ok(Err("Refusal::Withheld".into())));
-    pair.check_alive(1);
+fn only_reveals_is_checked_again_for_every_module_in_the_chain() {
+    for (requires, reveals, expected) in [
+        (false, true, Err("Refusal::Withheld".into())),
+        (true, false, Ok(())),
+    ] {
+        let (pair, third, calls) = with_third_caller(requires, reveals);
+        for id in [&pair.sender, &pair.provider, &third.id] {
+            pair.grant_all();
+            keep(&pair.host, &pair.sender, &third);
+            let answer = pair.host.run_command(&pair.sender, "use-kept");
+            let (_, resume) = calls.recv_timeout(WAIT).unwrap();
+            pair.grants
+                .withdraw(&pair.identity(id), &NETWORK.parse().unwrap())
+                .unwrap();
+            resume.send(()).unwrap();
+            assert_eq!(wait(answer).unwrap(), expected, "{id}");
+        }
+        pair.check_alive(3);
+    }
 }
 
 #[test]
 fn a_full_table_is_busy_until_the_provider_releases_a_caller() {
-    let (pair, _) = observed(
-        Limits {
-            callers: 1,
-            ..Limits::default()
-        },
-        false,
-    );
+    let (pair, _) = observed(Limits {
+        callers: 1,
+        ..Limits::default()
+    });
     pair.run("small").unwrap();
     let (send, ready) = std::sync::mpsc::channel();
     let (resume, held) = futures_channel::oneshot::channel();
@@ -244,7 +280,7 @@ fn a_full_table_is_busy_until_the_provider_releases_a_caller() {
 
 #[test]
 fn a_stopped_provider_interrupts() {
-    let (pair, calls) = observed(Limits::default(), false);
+    let (pair, calls) = observed(Limits::default());
     let answer = pair.host.run_command(&pair.sender, "inspect");
     let (_, resume) = calls.recv_timeout(WAIT).unwrap();
     assert_eq!(pair.calls(), 1);
@@ -257,7 +293,7 @@ fn a_stopped_provider_interrupts() {
 
 #[test]
 fn a_stopped_sender_leaves_the_provider_running() {
-    let (pair, calls) = observed(Limits::default(), false);
+    let (pair, calls) = observed(Limits::default());
     let answer = pair.host.run_command(&pair.sender, "inspect");
     let (_, resume) = calls.recv_timeout(WAIT).unwrap();
     let run = pair.host.running()[&pair.provider];
@@ -303,8 +339,8 @@ fn a_provider_that_fails_to_load_is_unavailable() {
 fn a_choice_settles_a_conflict_while_running() {
     let mut files = Files::new();
     let sender = sender(&mut files);
-    let first = provider(&mut files, "test.first", false, false);
-    let other = provider(&mut files, "test.other", false, false);
+    let first = provider(&mut files, "test.first", NO_NEEDS, NO_NEEDS);
+    let other = provider(&mut files, "test.other", NO_NEEDS, NO_NEEDS);
     let (pair, observed) = Pair::open(files, sender, first, Limits::default());
     let mut selection = pair.selection();
     selection
