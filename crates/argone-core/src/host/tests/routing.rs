@@ -223,6 +223,18 @@ fn canceling_one_read_keeps_the_stream_open() {
     }
 }
 
+fn wait_for_download_release(pair: &Pair) {
+    let start = std::time::Instant::now();
+    loop {
+        let (requests, bytes, _) = pair.host.usage(&pair.sender);
+        if (requests, bytes) == (0, 0) || start.elapsed() >= WAIT {
+            assert_eq!((requests, bytes), (0, 0));
+            return;
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(1));
+    }
+}
+
 fn check_final_result(modes: &[&str]) {
     let (pair, pauses) = observed(Limits::default(), false);
     pair.select_sender();
@@ -235,8 +247,7 @@ fn check_final_result(modes: &[&str]) {
                 if mode == "exact-held" {
                     let (_, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
                     if direction == "download" {
-                        let (requests, bytes, _) = pair.host.usage(&pair.sender);
-                        assert_eq!((requests, bytes), (0, 0));
+                        wait_for_download_release(&pair);
                     }
                     resume.send(()).unwrap();
                 }
