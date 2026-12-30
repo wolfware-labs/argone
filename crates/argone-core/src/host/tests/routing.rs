@@ -427,7 +427,7 @@ fn patches_of_one_contract_work_together() {
 }
 
 #[test]
-fn different_parameter_names_are_a_different_type() {
+fn a_mismatched_signature_is_a_different_type() {
     let pair = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
     for command in ["wrong-name", "wrong-caller", "wrong-param", "wrong-result"] {
         assert_eq!(
@@ -437,6 +437,11 @@ fn different_parameter_names_are_a_different_type() {
         );
         pair.check_alive(0);
     }
+}
+
+#[test]
+fn a_missing_function_is_unavailable() {
+    let pair = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
     assert_eq!(pair.run("absent"), Err("Refusal::Unavailable".into()));
     pair.check_alive(0);
 }
