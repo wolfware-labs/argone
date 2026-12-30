@@ -4,7 +4,7 @@ use super::contracts::{LARGE_WAIT, run_with_limit};
 use super::support::routes::{NETWORK, NO_NEEDS, VALUES, provider, sender};
 use super::support::{Files, WAIT, wait};
 use crate::host::{Ended, Host, Limits, Native, RequestError, engine};
-use argone_abi::{Answer, Bytes, Caller, Provider, Stopped, Value};
+use argone_abi::{Answer, Bytes, Caller, Hold, Provider, Stopped, Value};
 use argone_policy::chain::Chain;
 use argone_policy::manifest::Contract;
 use argone_policy::module::ModuleId;
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll};
 
-type Handler = dyn Fn(Caller, &str, Vec<Value>) -> BoxFuture<'static, Answer> + Send + Sync;
+type Handler = dyn Fn(Caller, Hold, &str, Vec<Value>) -> BoxFuture<'static, Answer> + Send + Sync;
 
 struct Service(Arc<AtomicUsize>, Box<Handler>);
 
@@ -24,13 +24,14 @@ impl Provider for Service {
     fn call(
         &self,
         caller: Caller,
+        hold: Hold,
         interface: &str,
         function: &str,
         arguments: Vec<Value>,
     ) -> BoxFuture<'static, Answer> {
         self.0.fetch_add(1, Ordering::Relaxed);
         assert_eq!(interface, "argone:test/values@0.1.0");
-        (self.1)(caller, function, arguments)
+        (self.1)(caller, hold, function, arguments)
     }
 }
 
@@ -45,7 +46,10 @@ struct Guest {
 
 impl Guest {
     fn new(
-        handler: impl Fn(Caller, &str, Vec<Value>) -> BoxFuture<'static, Answer> + Send + Sync + 'static,
+        handler: impl Fn(Caller, Hold, &str, Vec<Value>) -> BoxFuture<'static, Answer>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self::open(Files::new(), Limits::default(), NO_NEEDS, Box::new(handler))
     }
@@ -110,6 +114,18 @@ impl Guest {
         self.calls.load(Ordering::Relaxed)
     }
 
+    fn wait_until_idle(&self) {
+        let start = std::time::Instant::now();
+        loop {
+            let (requests, bytes, _) = self.host.usage(&self.sender);
+            if (requests, bytes) == (0, 0) {
+                return;
+            }
+            assert!(start.elapsed() < WAIT, "{requests} requests, {bytes} bytes");
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn grant(&self) -> impl FnOnce() {
         let mut grants = self.files.access();
         let (identity, manifest) = self.host.manifests().pop().unwrap();
@@ -139,7 +155,7 @@ fn done(value: Value) -> Answer {
 #[test]
 fn plain_values_and_the_callers_chain_reach_the_provider() {
     let (send, receive) = mpsc::channel();
-    let guest = Guest::new(move |caller, _, mut values| {
+    let guest = Guest::new(move |caller, _, _, mut values| {
         send.send(caller).unwrap();
         assert_eq!(values.len(), 1);
         ready(done(values.pop().unwrap()))
@@ -150,13 +166,13 @@ fn plain_values_and_the_callers_chain_reach_the_provider() {
     let chain = guest.host.native_callers().get::<Chain>(&caller).unwrap();
     let ids: Vec<_> = chain.modules().iter().map(|m| m.id()).collect();
     assert_eq!(ids, [&guest.sender, &guest.native]);
-    let other = Guest::new(|_, _, _| unreachable!());
+    let other = Guest::new(|_, _, _, _| unreachable!());
     assert!(other.host.native_callers().get::<Chain>(&caller).is_none());
 }
 
 #[test]
 fn the_contract_error_survives_but_a_providers_refusal_does_not() {
-    let guest = Guest::new(|_, name, args| {
+    let guest = Guest::new(|_, _, name, args| {
         let busy = Value::Case("busy".into(), None);
         let error = match (name, args.as_slice()) {
             ("fail", [Value::U32(0)]) => Value::Case(
@@ -188,7 +204,7 @@ fn the_provider_can_decline_or_stop_a_call() {
         (Answer::Stopped, "Interrupted"),
     ] {
         let answer = std::sync::Mutex::new(Some(answer));
-        let guest = Guest::new(move |_, _, _| ready(answer.lock().unwrap().take().unwrap()));
+        let guest = Guest::new(move |_, _, _, _| ready(answer.lock().unwrap().take().unwrap()));
         guest.refused(reason);
         assert_eq!(guest.count(), 1);
     }
@@ -203,11 +219,11 @@ fn a_bad_answer_is_lost_without_repeating_the_call() {
     ] {
         let value = std::sync::Mutex::new(value);
         let guest =
-            Guest::new(move |_, _, _| ready(Answer::Done(Ok(value.lock().unwrap().take()))));
+            Guest::new(move |_, _, _, _| ready(Answer::Done(Ok(value.lock().unwrap().take()))));
         guest.refused("AnswerLost");
         assert_eq!(guest.count(), 1);
     }
-    let guest = Guest::new(|_, name, mut args| {
+    let guest = Guest::new(|_, _, name, mut args| {
         let mut value = args.pop().unwrap();
         if name == "many" {
             let Value::List(items) = &mut value else {
@@ -229,7 +245,7 @@ fn a_bad_answer_is_lost_without_repeating_the_call() {
 #[test]
 fn the_sender_can_work_while_another_thread_answers() {
     let (send, receive) = mpsc::channel();
-    let guest = Guest::new(move |_, _, _| {
+    let guest = Guest::new(move |_, _, _, _| {
         let (resume, answer) = oneshot::channel();
         send.send(resume).unwrap();
         Box::pin(async move { answer.await.unwrap() })
@@ -241,6 +257,98 @@ fn the_sender_can_work_while_another_thread_answers() {
     assert!(resume.send(done(Value::U32(42))).is_ok());
     assert_eq!(wait(pending), Ok(Ok(())));
     assert_eq!(guest.host.usage(&guest.sender).0, 0);
+}
+
+#[test]
+fn canceled_calls_count_until_the_worker_drops_its_holds() {
+    let mut limits = Limits::default();
+    limits.requests.requests_per_peer = 2;
+    let (send, worker) = mpsc::channel();
+    let (guest, pauses) = Guest::observed(
+        Files::new(),
+        limits,
+        NO_NEEDS,
+        Box::new(move |_, hold, _, _| {
+            if send.send(hold).is_ok() {
+                Box::pin(std::future::pending())
+            } else {
+                ready(done(Value::U32(42)))
+            }
+        }),
+    );
+    let mut holds = Vec::new();
+    for _ in 0..2 {
+        let command = guest.host.run_command(&guest.sender, "cancel-number");
+        let (_, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+        holds.push(worker.recv_timeout(WAIT).unwrap());
+        resume.send(()).unwrap();
+        assert_eq!(wait(command), Ok(Ok(())));
+    }
+    guest.refused("Busy");
+    assert_eq!(guest.count(), 2);
+    drop(worker);
+    drop(holds);
+    guest.wait_until_idle();
+    guest.run("small").unwrap();
+    assert_eq!(guest.count(), 3);
+}
+
+#[test]
+fn stopping_a_sender_keeps_its_workers_charge() {
+    let (send, worker) = mpsc::channel();
+    let guest = Guest::new(move |_, hold, _, _| {
+        send.send(hold).unwrap();
+        Box::pin(std::future::pending())
+    });
+    let command = guest.host.run_command(&guest.sender, "small");
+    let hold = worker.recv_timeout(LARGE_WAIT).unwrap();
+    guest.host.stop(&guest.sender);
+    assert_eq!(
+        guest.reports.recv_timeout(WAIT),
+        Ok((guest.sender.clone(), Ended::Stopped))
+    );
+    assert_eq!(wait(command), Err(RequestError::Interrupted));
+    assert_eq!(guest.host.usage(&guest.sender).0, 1);
+    drop(hold);
+    guest.wait_until_idle();
+}
+
+#[test]
+fn a_worker_can_keep_the_charge_after_the_download_closes() {
+    struct Source {
+        hold: Option<Hold>,
+        worker: mpsc::Sender<Hold>,
+        writer: Endless,
+    }
+
+    impl Bytes for Source {
+        fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
+            if let Some(hold) = self.hold.take() {
+                self.worker.send(hold).unwrap();
+            }
+            self.writer.poll_next(cx)
+        }
+    }
+
+    let (send, worker) = mpsc::channel();
+    let (dropped, last) = mpsc::channel();
+    let guest = Guest::new(move |_, hold, _, _| {
+        ready(done(Value::Bytes(Box::new(Source {
+            hold: Some(hold),
+            worker: send.clone(),
+            writer: Endless {
+                started: None,
+                dropped: dropped.clone(),
+                empty: false,
+            },
+        }))))
+    });
+    guest.run("download-forward-leave").unwrap();
+    let hold = worker.recv_timeout(WAIT).unwrap();
+    last.recv_timeout(WAIT).unwrap();
+    assert_eq!(guest.host.usage(&guest.sender).0, 1);
+    drop(hold);
+    guest.wait_until_idle();
 }
 
 struct Panics;
@@ -262,7 +370,7 @@ impl Future for Panics {
 #[test]
 fn a_panic_when_calling_polling_or_dropping_spares_the_sender() {
     for turn in 0..3 {
-        let guest = Guest::new(move |_, _, _| match turn {
+        let guest = Guest::new(move |_, _, _, _| match turn {
             0 => panic!("provider call"),
             1 => Box::pin(async { panic!("provider poll") }),
             _ => Box::pin(Panics),
@@ -280,7 +388,7 @@ fn choosing_between_linked_and_loaded_providers() {
         files,
         Limits::default(),
         NO_NEEDS,
-        Box::new(|_, _, _| ready(done(Value::U32(42)))),
+        Box::new(|_, _, _, _| ready(done(Value::U32(42)))),
     );
     assert!(guest.host.conflicts().contains(&VALUES.to_owned()));
     guest.refused("Unavailable");
@@ -310,7 +418,7 @@ fn a_missing_grant_prevents_a_native_call() {
             Files::new(),
             Limits::default(),
             needs,
-            Box::new(|_, _, _| ready(Answer::Stopped)),
+            Box::new(|_, _, _, _| ready(Answer::Stopped)),
         );
         guest.refused("NotAllowed");
         assert_eq!(guest.count(), 0);
@@ -324,7 +432,7 @@ fn a_grant_is_checked_again_before_delivery() {
         Files::new(),
         Limits::default(),
         (false, true),
-        Box::new(move |_, _, _| {
+        Box::new(move |_, _, _, _| {
             let (resume, answer) = oneshot::channel();
             send.send(resume).unwrap();
             Box::pin(async move { answer.await.unwrap() })
@@ -346,7 +454,7 @@ fn the_sender_pays_for_the_answer_and_each_buffer() {
         Files::new(),
         limits,
         NO_NEEDS,
-        Box::new(|_, _, _| ready(done(Value::U32(42)))),
+        Box::new(|_, _, _, _| ready(done(Value::U32(42)))),
     );
     guest.refused("AnswerLost");
     assert_eq!(guest.count(), 1);
@@ -356,7 +464,7 @@ fn the_sender_pays_for_the_answer_and_each_buffer() {
         Files::new(),
         limits,
         NO_NEEDS,
-        Box::new(|_, _, _| unreachable!()),
+        Box::new(|_, _, _, _| unreachable!()),
     );
     assert_eq!(guest.run("upload-transfer"), Err("too-large".into()));
     assert_eq!(guest.run("download-transfer"), Err("too-large".into()));
@@ -388,7 +496,7 @@ fn data(size: u32) -> Vec<u8> {
 
 #[test]
 fn bytes_and_the_final_result_cross_in_both_directions() {
-    let guest = Guest::new(|_, name, mut args| {
+    let guest = Guest::new(|_, _, name, mut args| {
         let [Value::Text(mode), Value::U32(size), ..] = &args[..] else {
             unreachable!()
         };
@@ -441,7 +549,7 @@ fn a_withdrawn_grant_reaches_both_native_stream_directions() {
             Files::new(),
             Limits::default(),
             (upload, !upload),
-            Box::new(move |_, _, mut args| {
+            Box::new(move |_, _, _, mut args| {
                 if !upload {
                     return ready(done(Value::Bytes(Box::new(Pieces {
                         bytes: data(1),
@@ -503,7 +611,7 @@ impl Drop for FailingWriter {
 #[test]
 fn a_writer_panic_interrupts_only_the_stream() {
     for panic_on_drop in [true, false] {
-        let guest = Guest::new(move |_, _, args| {
+        let guest = Guest::new(move |_, _, _, args| {
             let [_, Value::U32(size)] = args[..] else {
                 unreachable!()
             };
@@ -527,7 +635,7 @@ fn a_linked_module_must_declare_each_service_once() {
     };
     Native::new(
         [service.clone(), service],
-        Service(Arc::default(), Box::new(|_, _, _| unreachable!())),
+        Service(Arc::default(), Box::new(|_, _, _, _| unreachable!())),
     );
 }
 
@@ -554,7 +662,7 @@ fn a_download_that_ends_after_the_reader_leaves_can_still_succeed() {
         Files::new(),
         Limits::default(),
         NO_NEEDS,
-        Box::new(move |_, _, args| {
+        Box::new(move |_, _, _, args| {
             let [_, Value::U32(size)] = args[..] else {
                 unreachable!()
             };
@@ -570,11 +678,12 @@ fn a_download_that_ends_after_the_reader_leaves_can_still_succeed() {
     for _ in 0..2 {
         let finish = writers.recv_timeout(LARGE_WAIT).unwrap();
         let (_, resume) = readers.recv_timeout(LARGE_WAIT).unwrap();
-        assert_eq!(guest.host.usage(&guest.sender).0, 0);
+        assert_eq!(guest.host.usage(&guest.sender).0, 1);
         finish.send(()).unwrap();
         resume.send(()).unwrap();
     }
     assert_eq!(wait(answer), Ok(Ok(())));
+    guest.wait_until_idle();
 }
 
 struct Endless {
@@ -606,7 +715,7 @@ impl Drop for Endless {
 fn leaving_a_download_drops_the_native_writer() {
     let (started, first) = mpsc::channel();
     let (dropped, last) = mpsc::channel();
-    let guest = Guest::new(move |_, _, _| {
+    let guest = Guest::new(move |_, _, _, _| {
         ready(done(Value::Bytes(Box::new(Endless {
             started: Some(started.clone()),
             dropped: dropped.clone(),
@@ -616,7 +725,7 @@ fn leaving_a_download_drops_the_native_writer() {
     guest.run("download-forward-leave").unwrap();
     first.recv_timeout(WAIT).unwrap();
     last.recv_timeout(WAIT).unwrap();
-    assert_eq!(guest.host.usage(&guest.sender).0, 0);
+    guest.wait_until_idle();
     guest.run("alive").unwrap();
 }
 
@@ -624,7 +733,7 @@ fn leaving_a_download_drops_the_native_writer() {
 fn a_sender_can_stop_while_the_provider_sends_only_empty_pieces() {
     let (started, first) = mpsc::channel();
     let (dropped, last) = mpsc::channel();
-    let guest = Guest::new(move |_, _, _| {
+    let guest = Guest::new(move |_, _, _, _| {
         ready(done(Value::Bytes(Box::new(Endless {
             started: Some(started.clone()),
             dropped: dropped.clone(),
@@ -645,7 +754,7 @@ fn a_sender_can_stop_while_the_provider_sends_only_empty_pieces() {
 
 #[test]
 fn dropping_the_upload_stops_the_guest_writer() {
-    let guest = Guest::new(|_, _, args| {
+    let guest = Guest::new(|_, _, _, args| {
         assert!(matches!(args.last(), Some(Value::Bytes(_))));
         ready(Answer::Done(Ok(None)))
     });
@@ -676,7 +785,7 @@ fn a_file_cannot_take_the_id_of_a_linked_module() {
         native.clone(),
         Native::new(
             [service],
-            Service(Arc::default(), Box::new(|_, _, _| unreachable!())),
+            Service(Arc::default(), Box::new(|_, _, _, _| unreachable!())),
         ),
     );
     let (host, errors) = Host::new(

@@ -93,13 +93,35 @@ pub enum Answer {
     Stopped,
 }
 
+/// Keeps the caller's charge and one of the provider's shared places.
+/// Move this into work that outlives the future and drop it when that work ends.
+/// Stopping or restarting a module cannot release a hold. Only dropping the hold
+/// or closing the workbench gives its place back.
+pub struct Hold {
+    _held: Box<dyn Send + Sync>,
+}
+
+impl Hold {
+    /// Keep a host request alive without exposing its contents.
+    pub fn new(held: impl Send + Sync + 'static) -> Self {
+        Self {
+            _held: Box::new(held),
+        }
+    }
+}
+
 /// A linked module that decodes the arguments of its own contracts.
+/// All callers share this provider's places for unfinished requests.
 pub trait Provider: Send + Sync {
     /// The call and its future run on the calling module's thread.
     /// Hand slow work to another thread and return at once.
+    /// Move the [`Hold`] into any work that outlives the future. Dropping it
+    /// immediately counts the provider's work only for the life of the future.
+    /// Cancellation drops the future. The hold never signals cancellation.
     fn call(
         &self,
         caller: Caller,
+        hold: Hold,
         interface: &str,
         function: &str,
         arguments: Vec<Value>,

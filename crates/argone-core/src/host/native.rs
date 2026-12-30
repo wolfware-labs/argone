@@ -7,7 +7,7 @@ use super::request::{Request, Requests};
 use super::route::Reply;
 use super::shape::{STREAM_BYTES, is_stream, refusal, replace_refusal, size};
 use super::{Answer, RequestError};
-use argone_abi::{Answer as Response, Caller, Provider, VALUE_BYTES, Value};
+use argone_abi::{Answer as Response, Caller, Hold, Provider, VALUE_BYTES, Value};
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::Contract;
 use argone_policy::module::{Identity, ModuleId, Owner};
@@ -89,7 +89,8 @@ impl Linked {
         expected: Expected,
     ) -> Answer<Reply> {
         let provider = self.module.provider.as_ref().unwrap();
-        let call = catch(|| provider.call(caller, interface, function, arguments));
+        let hold = Hold::new(expected.request.clone());
+        let call = catch(|| provider.call(caller, hold, interface, function, arguments));
         let end = Arc::new(End::default());
         let mut task = Guarded::new(end.clone(), call.ok());
         Box::pin(async move {

@@ -98,6 +98,7 @@ commands = [
     { id = "wrong-result", label = "wrong-result", requires = [], reveals = [] },
     { id = "absent", label = "absent", requires = [], reveals = [] },
     { id = "small", label = "small", requires = [], reveals = [] },
+    { id = "cancel-number", label = "Cancel number", requires = [], reveals = [] },
     { id = "inspect", label = "inspect", requires = [], reveals = [] },
     { id = "values", label = "values", requires = [], reveals = [] },
     { id = "many", label = "many", requires = [], reveals = [] },

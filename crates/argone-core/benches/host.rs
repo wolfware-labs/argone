@@ -670,6 +670,7 @@ impl argone_abi::Provider for Echo {
     fn call(
         &self,
         _: argone_abi::Caller,
+        _: argone_abi::Hold,
         interface: &str,
         function: &str,
         mut arguments: Vec<argone_abi::Value>,

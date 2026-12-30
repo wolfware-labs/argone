@@ -493,9 +493,9 @@ impl Bytes for Upload {
 }
 
 pub(super) struct Download {
+    source: Guarded<Box<dyn Bytes>>,
     request: Arc<Request>,
     check: Arc<Check>,
-    source: Guarded<Box<dyn Bytes>>,
     end: Arc<End>,
 }
 
@@ -503,18 +503,18 @@ impl Download {
     pub fn new(bytes: Box<dyn Bytes>, request: Arc<Request>, check: Arc<Check>) -> Self {
         let end = Arc::new(End::default());
         Self {
+            source: Guarded::new(end.clone(), Some(bytes)),
             request,
             check,
-            source: Guarded::new(end.clone(), Some(bytes)),
             end,
         }
     }
 
     pub fn start(self, cx: &Accessor<State>) -> Result<Pipe> {
         let Self {
+            mut source,
             request,
             check,
-            mut source,
             end,
         } = self;
         let (pipe, input, mut finish) = Pipe::new(cx, &request, check);
@@ -523,6 +523,7 @@ impl Download {
                 .forward(source.value().as_deref_mut().unwrap(), &mut finish)
                 .await;
             drop(source);
+            drop(request);
             let outcome = if end.is_set() {
                 Err(Refusal::Interrupted)
             } else {

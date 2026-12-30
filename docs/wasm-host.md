@@ -194,12 +194,20 @@ as a WebAssembly service. The host registers the module as a built-in.
 It has no file, manifest, store or thread to start or restart.
 
 The host checks grants and charges the sender as usual. It calls
-`Provider::call` on the sender's thread with an owned `Caller`, the
+`Provider::call` on the sender's thread with an owned `Caller`, a `Hold`, the
 full interface name including its version, the function name and the
 arguments in declaration order. Only the issuing workbench can read
 the caller chain. The provider checks the function and decodes its
 arguments. Return a future promptly and hand slow work to another
 thread. The sender can answer other calls while the future waits.
+
+All callers share the provider's places for unfinished requests.
+Move the `Hold` into any work that outlives the future and drop it
+when that work ends. Dropping the hold immediately counts the
+provider's work only while the future lives. Cancellation drops the
+future. The hold gives no notification. Stopping or restarting a
+module cannot release a hold. Only dropping it or closing the
+workbench gives its place back.
 
 Use `Value::Record` with the declared field names in order. Use
 `Value::Case` for an enum or variant, with a payload only when the
@@ -225,8 +233,10 @@ the task. The host skips empty pieces and yields before polling
 again. It splits large pieces across the [64 KiB buffer](#send-a-byte-stream).
 Keep pieces small because the writer's allocation is separate from
 that buffer. A writer panic interrupts the stream. Dropping the reader
-stops further delivery. The sender pays for the request until it has
-read or dropped the answer and the stream buffers have closed.
+stops further delivery. The sender pays for the request until the host
+has dropped the future, the sender has read or dropped the answer,
+the stream source and buffers are gone and the provider has dropped
+its hold.
 
 See the [native provider tests](../crates/argone-core/src/host/tests/native.rs)
 for calls from a WebAssembly module.
@@ -347,10 +357,12 @@ of the answer when the receiver replies. The permit comes back when
 all these conditions hold.
 
 - The receiver has finished all work the request started.
-- The module has dropped its handles to the calls it made (`subtask.drop`).
+- A WebAssembly receiver has dropped its handles to the calls it made
+  (`subtask.drop`). For a native receiver the host has dropped the
+  future and the provider has dropped its hold.
 - The caller has read or dropped the answer.
-- Each stream has ended and its buffer is gone. Dropping the reader
-  closes the stream and frees the buffer.
+- Each stream has ended and its source and buffer are gone. Dropping
+  the reader frees the buffer. A native source can still be working.
 
 The host reserves 64 KiB per stream argument and per possible stream
 answer before the provider runs. Each buffer counts toward the caller's
@@ -364,7 +376,7 @@ and nothing ran. If the request and buffers could never fit together,
 it returns `too-large`. Even an error answer or a type mismatch keeps
 the reservation until the host releases the request.
 
-Work that continues after the answer still counts. A module that
+Work that continues after the answer still counts. A WebAssembly module that
 keeps those handles can fill up and answer `Busy` even with nothing
 running. If it never drops them, it stays full until it is stopped.
 
