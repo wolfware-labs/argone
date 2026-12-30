@@ -292,11 +292,11 @@ fn leaving_bytes_in_the_buffer_interrupts_the_stream() {
     check_final_result(&["exact-unread"]);
 }
 
-fn wait_for_pipes(host: &Host) {
+fn wait_for_pipes(host: &Host, expected: &[usize], results: usize) {
     let start = std::time::Instant::now();
     loop {
         let (buffers, waiting) = host.open_pipes();
-        if buffers.is_empty() && waiting == 0 {
+        if buffers == expected && waiting == results {
             return;
         }
         assert!(
@@ -324,7 +324,7 @@ fn drop_passed_stream(direction: &str, full: bool) {
     assert_eq!(buffers[0] > 0, full);
     assert_eq!(waiting, 2);
     reader.send(()).unwrap();
-    wait_for_pipes(&pair.host);
+    wait_for_pipes(&pair.host, &[], 0);
     let _ = writer.send(());
 }
 
@@ -343,13 +343,50 @@ fn a_passed_answer_closes_when_the_reader_leaves() {
 }
 
 #[test]
+fn a_passed_stream_succeeds_only_when_every_byte_reaches_the_next_step() {
+    std::thread::scope(|scope| {
+        for direction in ["upload", "download"] {
+            scope.spawn(move || {
+                let mut files = Files::new();
+                let sender = sender(&mut files);
+                let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+                let (pair, pauses, reports) =
+                    Pair::open_with_reports(files, sender, provider, Limits::default());
+                pair.select_sender();
+                let name = format!("{direction}-forward-stop-relay");
+                let answer = pair.host.run_command(&pair.sender, &name);
+                let (_, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+                wait_for_pipes(&pair.host, &[65_536], 1);
+                pair.host.stop(&pair.provider);
+                assert_eq!(
+                    reports.recv_timeout(WAIT),
+                    Ok((pair.provider.clone(), Ended::Stopped))
+                );
+                resume.send(()).unwrap();
+                let output = || pair.host.output(&pair.sender).unwrap().text;
+                let expected = if direction == "upload" {
+                    let (_, done) = pauses
+                        .recv_timeout(WAIT)
+                        .unwrap_or_else(|error| panic!("{name} {error} {}", output()));
+                    done.send(()).unwrap();
+                    Ok(Err("Refusal::Interrupted".into()))
+                } else {
+                    Ok(Ok(()))
+                };
+                assert_eq!(wait(answer), expected, "{name} {}", output());
+            });
+        }
+    });
+}
+
+#[test]
 fn a_module_can_pass_on_a_stream() {
     for direction in ["upload", "download"] {
         let (pair, pauses) = observed(Limits::default(), false);
         pair.select_sender();
         let sizes = format!("{direction}-forward-sizes");
         run_with_limit(&pair.host, &pair.sender, &sizes, LARGE_WAIT).unwrap();
-        wait_for_pipes(&pair.host);
+        wait_for_pipes(&pair.host, &[], 0);
         pair.check_alive(5);
 
         let name = format!("{direction}-forward-leave");

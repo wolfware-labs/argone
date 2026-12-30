@@ -10,7 +10,6 @@ use futures_util::future::{Either, select};
 use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, VecDeque};
 use std::pin::{Pin, pin};
-#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -72,10 +71,14 @@ impl Buffer {
     }
 }
 
-struct Input(Arc<Mutex<Buffer>>);
+struct Input {
+    buffer: Arc<Mutex<Buffer>>,
+    in_flight: Option<Arc<AtomicUsize>>,
+}
 
 struct Output {
     buffer: Arc<Mutex<Buffer>>,
+    in_flight: Option<Arc<AtomicUsize>>,
     check: Arc<Check>,
     cancel: Option<oneshot::Sender<()>>,
 }
@@ -154,6 +157,7 @@ impl Pipe {
         let mut pipe = Self {
             output: Output {
                 buffer,
+                in_flight: None,
                 check,
                 cancel: Some(cancel),
             },
@@ -167,16 +171,24 @@ impl Pipe {
             },
         };
         cx.with(|mut store| {
+            let mut input = Input {
+                buffer: pipe.output.buffer.clone(),
+                in_flight: None,
+            };
             let reader = bytes.clone().try_into_stream_reader::<u8>()?;
             let reader = match reader.try_into::<Output>(&mut store) {
                 Ok(mut output) => {
-                    pipe.output.buffer.lock().unwrap().upstream = Some(output.buffer.clone());
+                    // Both ends run on the forwarding module's thread, so relaxed ordering suffices.
+                    let in_flight = Arc::new(AtomicUsize::new(0));
+                    output.in_flight = Some(in_flight.clone());
+                    input.in_flight = Some(in_flight);
+                    input.buffer.lock().unwrap().upstream = Some(output.buffer.clone());
                     pipe.result.upstream = output.cancel.take();
                     StreamReader::new(&mut store, output)?
                 }
                 Err(reader) => reader,
             };
-            reader.pipe(&mut store, Input(pipe.output.buffer.clone()))?;
+            reader.pipe(&mut store, input)?;
             done.clone()
                 .try_into_future_reader::<Outcome>()?
                 .pipe(&mut store, Finish(Some(finish)))
@@ -225,7 +237,7 @@ impl StreamConsumer<State> for Input {
     ) -> Poll<Result<StreamResult>> {
         #[cfg(test)]
         let host = store.data().host();
-        let mut buffer = self.0.lock().unwrap();
+        let mut buffer = self.buffer.lock().unwrap();
         if buffer.request.is_none() {
             if source.remaining(store)? != 0 {
                 let drained = buffer.drained.take();
@@ -252,6 +264,9 @@ impl StreamConsumer<State> for Input {
         #[cfg(test)]
         buffer.track_bytes();
         source.mark_read(count);
+        if let Some(in_flight) = &self.in_flight {
+            in_flight.fetch_sub(count, Ordering::Relaxed);
+        }
         #[cfg(test)]
         if let Some(host) = host {
             host.buffered(buffer.bytes.len());
@@ -267,13 +282,25 @@ impl StreamConsumer<State> for Input {
 
 impl Drop for Input {
     fn drop(&mut self) {
-        let mut buffer = self.0.lock().unwrap();
+        let mut buffer = self.buffer.lock().unwrap();
         buffer.ended = true;
         let drained = buffer.finish_if_drained();
+        let (drained, outcome) = if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|count| count.load(Ordering::Relaxed) != 0)
+        {
+            (
+                drained.or_else(|| buffer.drained.take()),
+                Err(Refusal::Interrupted),
+            )
+        } else {
+            (drained, Ok(()))
+        };
         let reader = buffer.reader.take();
         drop(buffer);
         if let Some(send) = drained {
-            let _ = send.send(Ok(()));
+            let _ = send.send(outcome);
         }
         if let Some(reader) = reader {
             reader.wake();
@@ -379,6 +406,9 @@ impl StreamProducer<State> for Output {
         #[cfg(test)]
         buffer.track_bytes();
         destination.mark_written(count);
+        if let Some(in_flight) = &self.in_flight {
+            in_flight.fetch_add(count, Ordering::Relaxed);
+        }
         let drained = buffer.finish_if_drained();
         let writer = buffer.writer.take();
         drop(buffer);

@@ -178,6 +178,13 @@ async fn read_exact(who: Caller, mode: &str, size: u32, (mut bytes, finish): Byt
 pub async fn read(who: Caller, mode: &str, size: u32, mut stream: ByteStream) {
     match mode {
         mode if mode.starts_with("exact") => return read_exact(who, mode, size, stream).await,
+        "stop-relay" => {
+            observed(who).await;
+            take(&mut stream.0, &data(size)[..65_536]).await;
+            let mut reader = Reader::from(stream);
+            assert_eq!(reader.next().await, Err(Refusal::Interrupted));
+            return;
+        }
         "release" | "release-full" => {
             if mode == "release" {
                 take(&mut stream.0, &data(size)).await;

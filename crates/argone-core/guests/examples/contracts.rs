@@ -36,7 +36,11 @@ impl provider::Guest for Guest {
         size: u32,
         bytes: ByteStream,
     ) -> Result<(), Refusal> {
+        let done = (mode == "stop-relay").then(|| who.copy());
         streams::read(who, &mode, size, bytes).await;
+        if let Some(caller) = done {
+            bindings::observed(caller).await;
+        }
         Ok(())
     }
 
@@ -267,6 +271,7 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
             "leave" => &[3 << 20],
             "release" => &[1],
             "release-full" => &[170_000],
+            "stop-relay" => &[100_000],
             "charge" | "lost" | "refused" | "withdraw-first" | "stop-writer" | "stop-reader" => {
                 &[1]
             }
