@@ -51,6 +51,8 @@ commands = [
     { id = "download-forward-release", label = "download-forward-release", requires = [], reveals = [] },
     { id = "upload-forward-release-full", label = "upload-forward-release-full", requires = [], reveals = [] },
     { id = "download-forward-release-full", label = "download-forward-release-full", requires = [], reveals = [] },
+    { id = "upload-forward-transfer", label = "upload-forward-transfer", requires = [], reveals = [] },
+    { id = "download-forward-transfer", label = "download-forward-transfer", requires = [], reveals = [] },
     { id = "download-error", label = "download-error", requires = [], reveals = [] },
     { id = "download-charge", label = "download-charge", requires = [], reveals = [] },
     { id = "download-lost", label = "download-lost", requires = [], reveals = [] },

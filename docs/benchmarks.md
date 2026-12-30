@@ -139,6 +139,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.route.granted` | Send a number between two plugins and read their grants before the request and before returning the answer |
 | `host.route.refused` | Refuse three calls for a missing grant, a missing provider and a parameter type mismatch |
 | `host.route.stream` | Send and verify 1 MiB as an argument and another 1 MiB as an answer without required capabilities |
+| `host.route.stream.passed` | Pass 1 MiB as an argument and another 1 MiB as an answer through a second module and verify both transfers |
 | `host.route.stream.granted` | Repeat the two transfers with grant checks for both plugins |
 | `host.route.stream.tiny.plain` | Write 64 KiB one byte at a time while the reader keeps reading, without required capabilities |
 | `host.route.stream.tiny` | Repeat the one-byte writes with a grants file just under 1 MiB |
