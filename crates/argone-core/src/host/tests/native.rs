@@ -167,7 +167,7 @@ impl Guest {
         activity.waiting_for
     }
 
-    fn wait_until_idle(&self) {
+    fn wait_for_zero_usage(&self) {
         let start = std::time::Instant::now();
         loop {
             let (requests, bytes, _) = self.host.usage(&self.sender);
@@ -471,7 +471,7 @@ fn a_restarted_sender_does_not_wait_for_its_old_native_call() {
     assert!(guest.waiting_for().is_empty());
     assert_eq!(guest.host.usage(&guest.sender).0, 1);
     drop(hold);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 #[test]
@@ -503,7 +503,7 @@ fn canceled_calls_count_until_the_worker_drops_its_holds() {
     assert_eq!(guest.count(), 2);
     drop(worker);
     drop(holds);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
     guest.run("small").unwrap();
     assert_eq!(guest.count(), 3);
 }
@@ -525,18 +525,18 @@ fn stopping_a_sender_keeps_its_workers_charge() {
     assert_eq!(wait(command), Err(RequestError::Interrupted));
     assert_eq!(guest.host.usage(&guest.sender).0, 1);
     drop(hold);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 #[test]
 fn a_worker_can_keep_the_charge_after_the_download_closes() {
-    struct Source {
+    struct WorkerSource {
         hold: Option<Hold>,
         worker: mpsc::Sender<Hold>,
         writer: Endless,
     }
 
-    impl Bytes for Source {
+    impl Bytes for WorkerSource {
         fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
             if let Some(hold) = self.hold.take() {
                 self.worker.send(hold).unwrap();
@@ -548,7 +548,7 @@ fn a_worker_can_keep_the_charge_after_the_download_closes() {
     let (send, worker) = mpsc::channel();
     let (dropped, last) = mpsc::channel();
     let guest = Guest::new(move |_, hold, _, _| {
-        ready(done(Value::Bytes(Box::new(Source {
+        ready(done(Value::Bytes(Box::new(WorkerSource {
             hold: Some(hold),
             worker: send.clone(),
             writer: Endless {
@@ -563,7 +563,7 @@ fn a_worker_can_keep_the_charge_after_the_download_closes() {
     last.recv_timeout(WAIT).unwrap();
     assert_eq!(guest.host.usage(&guest.sender).0, 1);
     drop(hold);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 struct Panics;
@@ -746,7 +746,7 @@ fn another_thread_can_read_an_upload_and_answer() {
     });
     guest.run("upload-sizes").unwrap();
     assert_eq!(guest.count(), 5);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 struct PendingUpload {
@@ -791,7 +791,7 @@ fn stopping_the_sender_leaves_the_buffered_upload_for_the_worker() {
     assert_eq!(end, Err(Stopped));
     assert_eq!(guest.host.usage(&guest.sender).0, 1);
     drop(pending.hold);
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 fn relay(
@@ -1079,7 +1079,7 @@ fn a_download_that_ends_after_the_reader_leaves_can_still_succeed() {
         resume.send(()).unwrap();
     }
     assert_eq!(wait(answer), Ok(Ok(())));
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
 }
 
 struct Endless {
@@ -1121,7 +1121,7 @@ fn leaving_a_download_drops_the_native_writer() {
     guest.run("download-forward-leave").unwrap();
     first.recv_timeout(WAIT).unwrap();
     last.recv_timeout(WAIT).unwrap();
-    guest.wait_until_idle();
+    guest.wait_for_zero_usage();
     guest.run("alive").unwrap();
 }
 

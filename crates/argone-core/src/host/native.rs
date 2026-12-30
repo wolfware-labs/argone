@@ -63,12 +63,12 @@ pub(super) struct Linked {
 
 type Waiters = Arc<Mutex<Vec<(ModuleId, LoadId)>>>;
 
-struct Wait {
+struct NativeWait {
     waiting: Waiters,
     sender: (ModuleId, LoadId),
 }
 
-impl Drop for Wait {
+impl Drop for NativeWait {
     fn drop(&mut self) {
         let mut waiting = self.waiting.lock().unwrap();
         let index = waiting
@@ -101,7 +101,7 @@ impl Linked {
         self.module.services.get(name)
     }
 
-    pub fn unanswered(&self) -> Vec<(ModuleId, LoadId)> {
+    pub fn pending_senders(&self) -> Vec<(ModuleId, LoadId)> {
         self.waiting.lock().unwrap().clone()
     }
 
@@ -115,7 +115,7 @@ impl Linked {
         expected: Expected,
     ) -> Answer<Reply> {
         let provider = self.module.provider.as_ref().unwrap();
-        let wait = Wait {
+        let wait = NativeWait {
             waiting: self.waiting.clone(),
             sender: (sender.clone(), load),
         };

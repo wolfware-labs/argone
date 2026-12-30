@@ -53,7 +53,7 @@ pub(super) fn snapshot(
         true
     };
     for (module, provider) in native {
-        for (id, load) in provider.unanswered() {
+        for (id, load) in provider.pending_senders() {
             record(module, id, load);
         }
     }

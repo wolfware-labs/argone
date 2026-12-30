@@ -207,7 +207,7 @@ impl Import {
                 })
             };
             let answer = if let Some(provider) = service.native {
-                self.native(
+                self.native_call(
                     &host,
                     &provider,
                     (&sender, load),
@@ -259,7 +259,7 @@ impl Import {
         Ok(Val::Result(Ok(Some(Box::new(pipe.open(cx)?)))))
     }
 
-    fn native(
+    fn native_call(
         &self,
         host: &Host,
         provider: &Linked,
