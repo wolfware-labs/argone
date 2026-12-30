@@ -281,7 +281,12 @@ loader must handle it like an unsupported interface version.
 ## Loading order
 
 Create the [WASM host](wasm-host.md) off the UI thread when opening
-a workbench. The host calls
+a workbench. If a file has the same expected ID as a
+[native provider](wasm-host.md#native-providers), the host reports
+`FileError::BuiltInId` for that file without reading it. The built-in
+keeps its ID and the host checks the other files as usual.
+
+For each remaining file the host calls
 [`ModuleFile::read`](../crates/argone-policy/src/module_file.rs)
 with the expected ID from the core's list of modules. The file name
 does not establish the ID. The default file limit is 64 MiB.

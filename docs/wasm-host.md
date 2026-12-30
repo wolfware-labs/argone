@@ -6,28 +6,29 @@ loads the component or answers a request.
 
 ## Loading and first use
 
-Call `Host::new` off the UI thread. Pass `Modules` with the module IDs
-and paths, a `Selection` and an [access store](access.md). The host
-registers each file's verified identity and declared capabilities.
+Call `Host::new` off the UI thread. Pass `Modules` with the module files,
+[native providers](#native-providers), a `Selection` and an
+[access store](access.md). The host registers each file's verified
+identity and declared capabilities.
 Supply the engine, limits, optional cache and callbacks for imports
 and exit reports separately. Only use paths to module files
 the core manages. A path to a pipe, for example, could block the read.
 
 The host [checks the files](manifest.md#loading-order) and returns
 each refused ID with its error. Other modules remain available.
-`Host::manifests` pairs each enabled module's verified identity with
+`Host::manifests` pairs each enabled file's verified identity with
 its declarations in ID order. The shell can name the owner and draw
 menus and buttons before any module runs.
 Changing a file on disk cannot change that list. Open a new host to
 pick up added or replaced files.
 
-`Host::providers` lists available candidates by manifest declaration.
+`Host::providers` lists available candidates by service declaration.
 Before first use, it can list a module that lacks a matching export.
 Use this list to offer a choice. The host resolves calls itself.
 
 Opening a view, running a command, calling a service or delivering a
-subscribed event starts the module on first use. The thread rereads
-the file and checks its digest. A [saved entry](#compiled-code) lets
+subscribed event starts a WebAssembly module on first use. The thread
+rereads the file and checks its digest. A [saved entry](#compiled-code) lets
 the thread skip only the compilation step. The host checks the
 [imported and exported contracts](manifest.md#contract-names) on every
 start. It compares exports with the manifest and checks the signatures
@@ -158,8 +159,8 @@ services with several enabled providers and no choice, in name order.
 2. After releasing the module table lock, it [checks grants](access.md)
    for both `requires` and `reveals`. It counts the arguments without
    the handle and queues the request on the sender's account.
-3. The receiver looks up the full interface and function. Compatible
-   patches can call each other. Parameter names, types and the result
+3. A WebAssembly receiver looks up the full interface and function.
+   Compatible patches can call each other. Parameter names, types and the result
    must match. A failed lookup or comparison releases the receiver's
    handle and returns a refusal. Both modules can keep working.
 4. The host calls the export with a new local handle, counts the answer
@@ -174,13 +175,61 @@ services with several enabled providers and no choice, in name order.
 | `different-type` | The two signatures differ |
 | `unsupported-type` | Reserved. The host never sends this refusal because a module with an unsupported contract type does not load. |
 | `interrupted` | The provider stopped during the call or returned a refusal |
-| `answer-lost` | The answer did not fit the allowance |
+| `answer-lost` | The answer exceeded the allowance or a native answer had the wrong type |
 | `withheld` | A grant check failed before delivery of the answer or a piece of a stream |
 
 The host reports a refusal in the import's error type. For a variant
 it uses the first case holding a refusal. A refusal from the provider,
 either as the error itself or directly inside any of its cases,
 becomes `interrupted`. Elsewhere the same value is ordinary data.
+
+### Native providers
+
+To link a service into Argone, implement [`Provider`](../crates/argone-abi/src/lib.rs).
+In the workbench, put [`Native::new(services, provider)`](../crates/argone-core/src/host/native.rs)
+under its module ID in `Modules::native`. Declare each short service name
+once with its `requires` and `reveals`. Enable the ID in the selection.
+A linked service follows the [same choice rules](#choose-a-provider)
+as a WebAssembly service. The host registers the module as a built-in.
+It has no file, manifest, store or thread to start or restart.
+
+The host checks grants and charges the sender as usual. It calls
+`Provider::call` on the sender's thread with an owned `Caller`, the
+full interface name including its version, the function name and the
+arguments in declaration order. Only the issuing workbench can read
+the caller chain. The provider checks the function and decodes its
+arguments. Return a future promptly and hand slow work to another
+thread. The sender can answer other calls while the future waits.
+
+Use `Value::Record` with the declared field names in order. Use
+`Value::Case` for an enum or variant, with a payload only when the
+case declares one. An absent result payload is distinct from a
+present `Value::Option(None)`.
+
+| Provider answer | What the caller gets |
+|---|---|
+| `Answer::Done` | The contract's success or error. The host checks it against the import, replaces provider refusals and checks `reveals` again. |
+| `Answer::NoFunction` | `unavailable`. Nothing ran. |
+| `Answer::WrongType` | `different-type`. Nothing ran. |
+| `Answer::Stopped` | `interrupted`. The work may have taken effect. |
+
+If a value is missing or two record fields are out of order, the host
+reports `answer-lost` without repeating the call. A panic while calling
+the provider, polling its future or dropping the future interrupts
+the call. The sender can keep running.
+
+For a stream argument or success value, use `Value::Bytes`. Poll
+`Bytes::poll_next` until it returns `Ok(None)` for success or
+`Err(Stopped)` for failure. A pending writer must arrange to wake
+the task. The host skips empty pieces and yields before polling
+again. It splits large pieces across the [64 KiB buffer](#send-a-byte-stream).
+Keep pieces small because the writer's allocation is separate from
+that buffer. A writer panic interrupts the stream. Dropping the reader
+stops further delivery. The sender pays for the request until it has
+read or dropped the answer and the stream buffers have closed.
+
+See the [native provider tests](../crates/argone-core/src/host/tests/native.rs)
+for calls from a WebAssembly module.
 
 ### Send a byte stream
 
@@ -369,8 +418,8 @@ request bookkeeping, the stores and data in transit before the host
 knows its size. Each module can have one such copy of up to 64 MiB.
 If 100 modules copy that much at once, the copies can add 6,400 MiB.
 
-During a contract call, Wasmtime keeps the sender's arguments until
-the answer arrives. The host counts the request once and makes a
+During a call between WebAssembly modules, Wasmtime keeps the sender's
+arguments until the answer arrives. The host counts the request once and makes a
 second copy for the receiver. It drops that copy before charging
 the answer.
 
