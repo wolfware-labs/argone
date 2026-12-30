@@ -117,14 +117,18 @@ commands = [{{ id = "calls", label = "Calls", requires = [], reveals = [] }}]
     files.add_component("provider", bytes, &manifest)
 }
 
+pub fn versioned_sender(files: &mut Files, import: &str) -> ModuleId {
+    files.add_component(
+        "contracts",
+        &renamed("contracts", "argone:test/copies@0.1.0", import),
+        MANIFEST,
+    )
+}
+
 impl Pair {
     pub fn version(import: &str, export: &str) -> Self {
         let mut files = Files::new();
-        let sender = files.add_component(
-            "contracts",
-            &renamed("contracts", "argone:test/copies@0.1.0", import),
-            MANIFEST,
-        );
+        let sender = versioned_sender(&mut files, import);
         let provider = provider_at(
             &mut files,
             "test.provider",

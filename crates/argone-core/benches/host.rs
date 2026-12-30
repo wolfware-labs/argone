@@ -677,7 +677,8 @@ impl argone_abi::Provider for Echo {
         mut arguments: Vec<argone_abi::Value>,
     ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
         use argone_abi::{Answer, Value};
-        assert_eq!(interface, "argone:test/values@0.1.0");
+        let name = argone_policy::contract::ContractName::from_interface(interface).unwrap();
+        assert_eq!(name.as_str(), routes::VALUES);
         if matches!(function, "number" | "many") {
             return Box::pin(std::future::ready(Answer::Done(Ok(arguments.pop()))));
         }

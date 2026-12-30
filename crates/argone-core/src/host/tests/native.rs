@@ -1,11 +1,16 @@
 //! Call a linked provider through the same imports as a WebAssembly provider.
 
 use super::contracts::{LARGE_WAIT, run_with_limit};
-use super::support::routes::{NETWORK, NO_NEEDS, VALUES, provider, sender};
+use super::routing::wait_for_pipes;
+use super::support::notes::MANIFEST;
+use super::support::routes::{
+    NETWORK, NO_NEEDS, NOTES, VALUES, provider, sender, versioned_sender,
+};
 use super::support::{Files, WAIT, wait};
 use crate::host::{Ended, Host, Limits, Native, RequestError, engine};
 use argone_abi::{Answer, Bytes, Caller, Hold, Provider, Stopped, Value};
 use argone_policy::chain::Chain;
+use argone_policy::contract::ContractName;
 use argone_policy::manifest::Contract;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::Selection;
@@ -16,9 +21,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll};
 
-type Handler = dyn Fn(Caller, Hold, &str, Vec<Value>) -> BoxFuture<'static, Answer> + Send + Sync;
+type Handler =
+    dyn Fn(Caller, Hold, (&str, &str), Vec<Value>) -> BoxFuture<'static, Answer> + Send + Sync;
 
-struct Service(Arc<AtomicUsize>, Box<Handler>);
+struct Service {
+    name: &'static str,
+    calls: Arc<AtomicUsize>,
+    handler: Box<Handler>,
+}
+
+impl Service {
+    fn unused() -> Self {
+        Self {
+            name: VALUES,
+            calls: Arc::default(),
+            handler: Box::new(|_, _, _, _| unreachable!()),
+        }
+    }
+}
 
 impl Provider for Service {
     fn call(
@@ -29,9 +49,10 @@ impl Provider for Service {
         function: &str,
         arguments: Vec<Value>,
     ) -> BoxFuture<'static, Answer> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(interface, "argone:test/values@0.1.0");
-        (self.1)(caller, hold, function, arguments)
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let name = ContractName::from_interface(interface).unwrap();
+        assert_eq!(name.as_str(), self.name);
+        (self.handler)(caller, hold, (interface, function), arguments)
     }
 }
 
@@ -46,7 +67,7 @@ struct Guest {
 
 impl Guest {
     fn new(
-        handler: impl Fn(Caller, Hold, &str, Vec<Value>) -> BoxFuture<'static, Answer>
+        handler: impl Fn(Caller, Hold, (&str, &str), Vec<Value>) -> BoxFuture<'static, Answer>
         + Send
         + Sync
         + 'static,
@@ -65,12 +86,29 @@ impl Guest {
         handler: Box<Handler>,
     ) -> (Self, mpsc::Receiver<super::support::routes::Observed>) {
         let sender = sender(&mut files);
+        Self::linked(files, sender, VALUES, limits, needs, handler)
+    }
+
+    fn linked(
+        files: Files,
+        sender: ModuleId,
+        name: &'static str,
+        limits: Limits,
+        needs: (bool, bool),
+        handler: Box<Handler>,
+    ) -> (Self, mpsc::Receiver<super::support::routes::Observed>) {
         let native: ModuleId = "linked".parse().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut modules = files.modules(files.paths.keys().cloned().collect());
         modules.selection.enabled.insert(native.clone());
+        if name == NOTES {
+            modules
+                .selection
+                .providers
+                .insert(name.into(), native.clone());
+        }
         let service = Contract {
-            name: VALUES.parse().unwrap(),
+            name: name.parse().unwrap(),
             requires: needs
                 .0
                 .then(|| NETWORK.parse().unwrap())
@@ -84,7 +122,14 @@ impl Guest {
         };
         modules.native.insert(
             native.clone(),
-            Native::new([service], Service(calls.clone(), handler)),
+            Native::new(
+                [service],
+                Service {
+                    name,
+                    calls: calls.clone(),
+                    handler,
+                },
+            ),
         );
         let (send, observed) = mpsc::channel();
         let (host, reports) = files.open_with_modules(
@@ -179,8 +224,27 @@ fn plain_values_and_the_callers_chain_reach_the_provider() {
 }
 
 #[test]
+fn a_native_provider_receives_the_callers_patch_version() {
+    let mut files = Files::new();
+    let sender = versioned_sender(&mut files, "argone:test/values@0.1.3");
+    let (guest, _) = Guest::linked(
+        files,
+        sender,
+        VALUES,
+        Limits::default(),
+        NO_NEEDS,
+        Box::new(|_, _, target, mut args| {
+            assert_eq!(target, ("argone:test/values@0.1.3", "number"));
+            ready(done(args.pop().unwrap()))
+        }),
+    );
+    guest.run("patch").unwrap();
+    assert_eq!(guest.count(), 1);
+}
+
+#[test]
 fn the_contract_error_survives_but_a_providers_refusal_does_not() {
-    let guest = Guest::new(|_, _, name, args| {
+    let guest = Guest::new(|_, _, (_, name), args| {
         let busy = Value::Case("busy".into(), None);
         let error = match (name, args.as_slice()) {
             ("fail", [Value::U32(0)]) => Value::Case(
@@ -231,7 +295,7 @@ fn a_bad_answer_is_lost_without_repeating_the_call() {
         guest.refused("AnswerLost");
         assert_eq!(guest.count(), 1);
     }
-    let guest = Guest::new(|_, _, name, mut args| {
+    let guest = Guest::new(|_, _, (_, name), mut args| {
         let mut value = args.pop().unwrap();
         if name == "many" {
             let Value::List(items) = &mut value else {
@@ -248,6 +312,96 @@ fn a_bad_answer_is_lost_without_repeating_the_call() {
     assert_eq!(guest.run("many"), Err("Refusal::AnswerLost".into()));
     assert_eq!(guest.count(), 1);
     guest.run("alive").unwrap();
+}
+
+#[test]
+fn an_answer_must_match_the_declared_cases_fields_and_payloads() {
+    let number = || Value::U32(7);
+    let id = || ("id".into(), number());
+    let bytes = || {
+        Value::Bytes(Box::new(Pieces {
+            bytes: data(1),
+            empty: false,
+            stop: false,
+        }))
+    };
+    for (function, value) in [
+        ("color", Value::Case("unknown".into(), None)),
+        (
+            "color",
+            Value::Case("dark".into(), Some(Box::new(number()))),
+        ),
+        ("edit", Value::Case("unknown".into(), None)),
+        ("edit", Value::Case("rename".into(), None)),
+        ("item", Value::Record(vec![id()])),
+        (
+            "item",
+            Value::Record(vec![
+                id(),
+                ("title".into(), Value::Text("new".into())),
+                ("extra".into(), number()),
+            ]),
+        ),
+        ("strings", Value::List(vec![number()])),
+        ("maybe", Value::Option(Some(Box::new(number())))),
+        ("outcome", Value::Result(Ok(None))),
+        ("strings", Value::List(vec![bytes()])),
+        ("number", bytes()),
+    ] {
+        let answer = std::sync::Mutex::new(Some(value));
+        let guest = Guest::new(move |_, _, (_, name), mut args| {
+            let value = if name == function {
+                answer.lock().unwrap().take().unwrap()
+            } else {
+                args.pop().unwrap()
+            };
+            ready(done(value))
+        });
+        assert_eq!(
+            guest.run("values"),
+            Err("Refusal::AnswerLost".into()),
+            "{function}"
+        );
+        guest.run("alive").unwrap();
+    }
+}
+
+#[test]
+fn two_senders_share_the_providers_last_place() {
+    let mut files = Files::new();
+    let second = files.add_plugin(
+        "contracts",
+        &MANIFEST.replace("test.contracts", "test.second"),
+    );
+    let limits = Limits {
+        unfinished: 1,
+        ..Limits::default()
+    };
+    let (send, calls) = mpsc::channel();
+    let guest = Guest::open(
+        files,
+        limits,
+        NO_NEEDS,
+        Box::new(move |_, _, _, _| {
+            let (resume, answer) = oneshot::channel();
+            if send.send(resume).is_ok() {
+                Box::pin(async move { answer.await.unwrap() })
+            } else {
+                ready(done(Value::U32(42)))
+            }
+        }),
+    );
+    assert_ne!(guest.sender, second);
+    let first = guest.host.run_command(&guest.sender, "small");
+    let resume = calls.recv_timeout(LARGE_WAIT).unwrap();
+    drop(calls);
+    let run = || run_with_limit(&guest.host, &second, "small", LARGE_WAIT);
+    assert_eq!(run(), Err("Refusal::Busy".into()));
+    assert_eq!(guest.count(), 1);
+    assert!(resume.send(done(Value::U32(42))).is_ok());
+    assert_eq!(wait(first), Ok(Ok(())));
+    run().unwrap();
+    assert_eq!(guest.count(), 2);
 }
 
 #[test]
@@ -555,9 +709,182 @@ fn data(size: u32) -> Vec<u8> {
     (0..size).map(|n| (n % 251) as u8).collect()
 }
 
+fn upload(mut args: Vec<Value>) -> (u32, Box<dyn Bytes>) {
+    let Some(Value::Bytes(input)) = args.pop() else {
+        unreachable!()
+    };
+    let [Value::Text(_), Value::U32(size)] = args[..] else {
+        unreachable!()
+    };
+    (size, input)
+}
+
+async fn read_upload(mut input: Box<dyn Bytes>) -> (Vec<u8>, Result<(), Stopped>) {
+    let mut bytes = Vec::new();
+    loop {
+        match poll_fn(|cx| input.poll_next(cx)).await {
+            Ok(Some(piece)) => bytes.extend(piece),
+            end => return (bytes, end.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn another_thread_can_read_an_upload_and_answer() {
+    let guest = Guest::new(|_, hold, (_, name), args| {
+        assert_eq!(name, "upload");
+        let (size, input) = upload(args);
+        let (send, answer) = oneshot::channel();
+        std::thread::spawn(move || {
+            let (bytes, end) = futures_executor::block_on(read_upload(input));
+            assert_eq!(end, Ok(()));
+            assert!(bytes == data(size));
+            drop(hold);
+            assert!(send.send(Answer::Done(Ok(None))).is_ok());
+        });
+        Box::pin(async move { answer.await.unwrap() })
+    });
+    guest.run("upload-sizes").unwrap();
+    assert_eq!(guest.count(), 5);
+    guest.wait_until_idle();
+}
+
+struct PendingUpload {
+    input: Box<dyn Bytes>,
+    hold: Hold,
+    answer: oneshot::Sender<Answer>,
+}
+
+fn hold_upload(
+    worker: &mpsc::Sender<PendingUpload>,
+    hold: Hold,
+    args: Vec<Value>,
+) -> BoxFuture<'static, Answer> {
+    let (_, input) = upload(args);
+    let (answer, receive) = oneshot::channel();
+    worker
+        .send(PendingUpload {
+            input,
+            hold,
+            answer,
+        })
+        .unwrap();
+    Box::pin(async move { receive.await.unwrap() })
+}
+
+#[test]
+fn stopping_the_sender_leaves_the_buffered_upload_for_the_worker() {
+    let (send, worker) = mpsc::channel();
+    let guest = Guest::new(move |_, hold, _, args| hold_upload(&send, hold, args));
+    let command = guest.host.run_command(&guest.sender, "upload-transfer");
+    let pending = worker.recv_timeout(LARGE_WAIT).unwrap();
+    wait_for_pipes(&guest.host, &[65_536], 1);
+    guest.host.stop(&guest.sender);
+    assert_eq!(
+        guest.reports.recv_timeout(WAIT),
+        Ok((guest.sender.clone(), Ended::Stopped))
+    );
+    assert!(pending.answer.is_canceled());
+    assert_eq!(wait(command), Err(RequestError::Interrupted));
+    let (bytes, end) = wait(read_upload(pending.input));
+    assert!(bytes == data(65_536));
+    assert_eq!(end, Err(Stopped));
+    assert_eq!(guest.host.usage(&guest.sender).0, 1);
+    drop(pending.hold);
+    guest.wait_until_idle();
+}
+
+fn relay(
+    handler: Box<Handler>,
+) -> (
+    Guest,
+    ModuleId,
+    mpsc::Receiver<super::support::routes::Observed>,
+) {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let relay = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let (guest, pauses) = Guest::linked(files, sender, NOTES, Limits::default(), NO_NEEDS, handler);
+    (guest, relay, pauses)
+}
+
+fn download(args: &[Value]) -> BoxFuture<'static, Answer> {
+    let [Value::Text(_), Value::U32(size)] = args else {
+        unreachable!()
+    };
+    ready(done(Value::Bytes(Box::new(Pieces {
+        bytes: data(*size),
+        empty: false,
+        stop: false,
+    }))))
+}
+
+#[test]
+fn a_relay_passes_every_byte_and_the_result_to_and_from_a_native_provider() {
+    let (guest, _, _) = relay(Box::new(|_, _, (_, name), args| {
+        if name == "download" {
+            return download(&args);
+        }
+        assert_eq!(name, "upload");
+        let (size, input) = upload(args);
+        Box::pin(async move {
+            let (bytes, end) = read_upload(input).await;
+            assert_eq!(end, Ok(()));
+            assert!(bytes == data(size));
+            Answer::Done(Ok(None))
+        })
+    }));
+    for direction in ["upload", "download"] {
+        guest.run(&format!("{direction}-forward-sizes")).unwrap();
+        wait_for_pipes(&guest.host, &[], 0);
+    }
+    assert_eq!(guest.count(), 10);
+}
+
+#[test]
+fn a_native_reader_gets_the_buffered_bytes_when_the_relay_stops() {
+    let (send, worker) = mpsc::channel();
+    let (guest, relay, _) = relay(Box::new(move |_, hold, _, args| {
+        hold_upload(&send, hold, args)
+    }));
+    let command = guest
+        .host
+        .run_command(&guest.sender, "upload-forward-stop-relay");
+    let pending = worker.recv_timeout(LARGE_WAIT).unwrap();
+    wait_for_pipes(&guest.host, &[65_536], 1);
+    guest.host.stop(&relay);
+    assert_eq!(
+        guest.reports.recv_timeout(WAIT),
+        Ok((relay, Ended::Stopped))
+    );
+    assert!(pending.answer.is_canceled());
+    let (bytes, end) = wait(read_upload(pending.input));
+    assert!(bytes == data(65_536));
+    assert_eq!(end, Err(Stopped));
+    drop(pending.hold);
+    assert_eq!(wait(command), Ok(Err("Refusal::Interrupted".into())));
+}
+
+#[test]
+fn a_download_from_a_native_writer_is_interrupted_when_the_relay_stops() {
+    let (guest, relay, pauses) = relay(Box::new(|_, _, _, args| download(&args)));
+    let command = guest
+        .host
+        .run_command(&guest.sender, "download-forward-stop-relay");
+    let (_, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+    wait_for_pipes(&guest.host, &[65_536], 1);
+    guest.host.stop(&relay);
+    assert_eq!(
+        guest.reports.recv_timeout(WAIT),
+        Ok((relay, Ended::Stopped))
+    );
+    resume.send(()).unwrap();
+    assert_eq!(wait(command), Ok(Ok(())));
+}
+
 #[test]
 fn bytes_and_the_final_result_cross_in_both_directions() {
-    let guest = Guest::new(|_, _, name, mut args| {
+    let guest = Guest::new(|_, _, (_, name), mut args| {
         let [Value::Text(mode), Value::U32(size), ..] = &args[..] else {
             unreachable!()
         };
@@ -705,10 +1032,7 @@ fn a_linked_module_must_declare_each_service_once() {
         requires: Default::default(),
         reveals: Default::default(),
     };
-    Native::new(
-        [service.clone(), service],
-        Service(Arc::default(), Box::new(|_, _, _, _| unreachable!())),
-    );
+    Native::new([service.clone(), service], Service::unused());
 }
 
 struct Late {
@@ -853,13 +1177,9 @@ fn a_file_cannot_take_the_id_of_a_linked_module() {
         requires: Default::default(),
         reveals: Default::default(),
     };
-    modules.native.insert(
-        native.clone(),
-        Native::new(
-            [service],
-            Service(Arc::default(), Box::new(|_, _, _, _| unreachable!())),
-        ),
-    );
+    modules
+        .native
+        .insert(native.clone(), Native::new([service], Service::unused()));
     let (host, errors) = Host::new(
         engine().unwrap(),
         modules,
