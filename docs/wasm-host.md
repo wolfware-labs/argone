@@ -194,12 +194,16 @@ as a WebAssembly service. The host registers the module as a built-in.
 It has no file, manifest, store or thread to start or restart.
 
 The host checks grants and charges the sender as usual. It calls
-`Provider::call` on the sender's thread with an owned `Caller`, a `Hold`, the
-full interface name including its version, the function name and the
-arguments in declaration order. Only the issuing workbench can read
-the caller chain. The provider checks the function and decodes its
-arguments. Return a future promptly and hand slow work to another
-thread. The sender can answer other calls while the future waits.
+`Provider::call` on the sender's thread with an owned `Caller`, a `Hold`,
+the full interface name, the function name and the arguments in
+declaration order. Only the issuing workbench can read the caller chain.
+Return a future promptly and hand slow work to another thread. The
+sender can answer other calls while the future waits.
+
+The interface name carries the caller's version, including the patch
+number. Accept every version covered by the declared
+[short name](manifest.md#contract-names). Check the function and decode
+its arguments. Return `Answer::NoFunction` for an unknown function.
 
 All callers share the provider's places for unfinished requests.
 Move the `Hold` into any work that outlives the future and drop it

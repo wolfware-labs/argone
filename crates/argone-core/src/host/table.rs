@@ -70,7 +70,7 @@ pub struct Modules {
     pub files: BTreeMap<ModuleId, PathBuf>,
     /// Enabled modules and any choices among service providers.
     pub selection: Selection,
-    /// The host registers each verified file with this grants store.
+    /// The host registers each linked module and each verified file with this grants store.
     pub access: Access,
 }
 

@@ -51,20 +51,32 @@ impl Callers {
     }
 }
 
-/// A contract argument or result. Record fields follow declaration order.
+/// A contract argument or result.
 pub enum Value {
+    /// A Boolean value.
     Bool(bool),
+    /// An unsigned 32-bit integer.
     U32(u32),
+    /// An unsigned 64-bit integer.
     U64(u64),
+    /// A signed 32-bit integer.
     S32(i32),
+    /// A signed 64-bit integer.
     S64(i64),
+    /// A double-precision floating-point number.
     F64(f64),
+    /// A UTF-8 string.
     Text(String),
+    /// A sequence of values of the declared element type.
     List(Vec<Value>),
+    /// All fields with their declared names in declaration order.
     Record(Vec<(Cow<'static, str>, Value)>),
     /// An enum name or a variant case with its optional payload.
     Case(Cow<'static, str>, Option<Box<Value>>),
+    /// An optional value of the declared type.
     Option(Option<Box<Value>>),
+    /// Success or failure. `None` means the case declares no payload.
+    /// A present payload can itself be `Value::Option(None)`.
     Result(Result<Option<Box<Value>>, Option<Box<Value>>>),
     /// Only a whole argument or the entire success value can be a stream.
     Bytes(Box<dyn Bytes>),
@@ -120,6 +132,10 @@ pub trait Provider: Send + Sync {
     /// Move the [`Hold`] into any work that outlives the future. Dropping it
     /// immediately counts the provider's work only for the life of the future.
     /// Cancellation drops the future. The hold never signals cancellation.
+    ///
+    /// `interface` carries the caller's full version, including the patch number.
+    /// Accept every version covered by the declared short name. Return
+    /// [`Answer::NoFunction`] for an unknown function.
     fn call(
         &self,
         caller: Caller,
