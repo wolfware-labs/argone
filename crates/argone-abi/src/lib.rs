@@ -1,5 +1,11 @@
 //! Native module interface and message sizes shared by the core and SDK.
 
+use std::any::Any;
+use std::borrow::Cow;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
 /// Maximum size of a request or answer, in bytes.
 /// Add up the request arguments except for the leading caller handle.
 /// Count an answer as one value, including everything inside it.
@@ -15,9 +21,106 @@ pub const VALUE_BYTES: usize = 64;
 /// A field that holds an enum or variant can carry both names at once.
 pub const LABEL_BYTES: usize = 40;
 
+/// A caller chain that only its issuing workbench can read.
+#[derive(Clone)]
+pub struct Caller {
+    issuer: Arc<()>,
+    chain: Arc<dyn Any + Send + Sync>,
+}
+
+/// The core keeps one issuer per workbench and gives modules only the handles.
+#[derive(Default)]
+pub struct Callers(Arc<()>);
+
+impl Callers {
+    /// Keep the chain behind an owned handle.
+    pub fn issue(&self, chain: impl Any + Send + Sync) -> Caller {
+        Caller {
+            issuer: self.0.clone(),
+            chain: Arc::new(chain),
+        }
+    }
+
+    /// Read a chain only if this workbench issued the handle and the type matches.
+    pub fn get<'a, T: Any>(&self, caller: &'a Caller) -> Option<&'a T> {
+        if Arc::ptr_eq(&self.0, &caller.issuer) {
+            caller.chain.downcast_ref()
+        } else {
+            None
+        }
+    }
+}
+
+/// A contract argument or result. Record fields follow declaration order.
+pub enum Value {
+    Bool(bool),
+    U32(u32),
+    U64(u64),
+    S32(i32),
+    S64(i64),
+    F64(f64),
+    Text(String),
+    List(Vec<Value>),
+    Record(Vec<(Cow<'static, str>, Value)>),
+    /// An enum name or a variant case with its optional payload.
+    Case(Cow<'static, str>, Option<Box<Value>>),
+    Option(Option<Box<Value>>),
+    Result(Result<Option<Box<Value>>, Option<Box<Value>>>),
+    /// Only a whole argument or the entire success value can be a stream.
+    Bytes(Box<dyn Bytes>),
+}
+
+/// The stream ended before the transfer succeeded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stopped;
+
+/// An asynchronous stream. Dropping it tells the other end to stop.
+pub trait Bytes: Send {
+    /// Return a piece, `Ok(None)` on success, or `Err(Stopped)` on failure.
+    /// On `Pending`, arrange to wake the task when it can make progress.
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>>;
+}
+
+/// What a provider reports after receiving a request.
+pub enum Answer {
+    /// The contract's success or its own error, with a payload when declared.
+    Done(Result<Option<Value>, Option<Value>>),
+    /// There is no such function. Nothing ran.
+    NoFunction,
+    /// The arguments have another type. Nothing ran.
+    WrongType,
+    /// The work stopped and may have taken effect in part.
+    Stopped,
+}
+
+/// A linked module that decodes the arguments of its own contracts.
+pub trait Provider: Send + Sync {
+    /// The call and its future run on the calling module's thread.
+    /// Hand slow work to another thread and return at once.
+    fn call(
+        &self,
+        caller: Caller,
+        interface: &str,
+        function: &str,
+        arguments: Vec<Value>,
+    ) -> Pin<Box<dyn Future<Output = Answer> + Send>>;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::MESSAGE_BYTES;
+    use super::{Callers, MESSAGE_BYTES};
+
+    #[test]
+    fn only_the_issuer_can_read_an_opaque_handle() {
+        let issuer = Callers::default();
+        let other = Callers::default();
+        let handle = issuer.issue(String::from("origin"));
+        let saved = handle.clone();
+        drop(handle);
+        assert_eq!(issuer.get::<String>(&saved).unwrap(), "origin");
+        assert!(issuer.get::<u32>(&saved).is_none());
+        assert!(other.get::<String>(&saved).is_none());
+    }
 
     #[test]
     fn the_message_limit_is_32_mib() {
