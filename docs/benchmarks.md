@@ -115,7 +115,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse five modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command or import a function that takes `list<u8>` |
+| `host.load.contract` | Refuse six modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>` or import 65 distinct resources |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |

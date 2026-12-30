@@ -254,6 +254,25 @@ pub const CONTRACT_TYPES: &str = r#"
         (export "refusal" (type (eq $cases)))))
     (alias export $contracts "refusal" (type $refusal))"#;
 
+pub fn imported_resources(own: usize) -> String {
+    let exports = |range: std::ops::Range<usize>| {
+        range
+            .map(|n| format!(r#"(export "handle{n}" (type (sub resource)))"#))
+            .collect::<String>()
+    };
+    let first = exports(0..own / 2);
+    let rest = exports(own / 2..own);
+    ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "argone:test/first@0.1.0" (instance $first {first}))
+        (alias export $first "handle0" (type $shared))
+        (import "argone:test/rest@0.1.0" (instance
+            (export "caller" (type (eq $caller)))
+            (export "shared" (type (eq $shared)))
+            {rest}))"#
+    ))
+}
+
 pub fn resource_imports() -> String {
     let types = CONTRACT_TYPES.replace(
         r#"(export "caller" (type (sub resource)))"#,

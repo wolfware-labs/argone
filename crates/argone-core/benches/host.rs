@@ -262,6 +262,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         files.add("nested", &support::contract_ping(NESTED_PING)),
         files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
         files.add("invalid", &invalid),
+        files.add("resources", &support::imported_resources(64)),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -277,6 +278,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
         "the module exports argone:core/commands@0.1.0, where run is not async",
         "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
+        "the module imports more than 64 resources",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
