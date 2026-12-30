@@ -7,8 +7,10 @@ use super::support::routes::{
     NETWORK, NO_NEEDS, NOTES, VALUES, provider, sender, versioned_sender,
 };
 use super::support::{Files, WAIT, wait};
+use crate::host::pipe::CAPACITY;
+use crate::host::shape::STREAM_BYTES;
 use crate::host::{Ended, Host, Limits, Native, RequestError, engine};
-use argone_abi::{Answer, Bytes, Caller, Hold, Provider, Stopped, Value};
+use argone_abi::{Answer, Bytes, Caller, Hold, Provider, Stopped, VALUE_BYTES, Value};
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::Contract;
@@ -561,7 +563,11 @@ fn a_worker_can_keep_the_charge_after_the_download_closes() {
     guest.run("download-forward-leave").unwrap();
     let hold = worker.recv_timeout(WAIT).unwrap();
     last.recv_timeout(WAIT).unwrap();
-    assert_eq!(guest.host.usage(&guest.sender).0, 1);
+    let (requests, bytes, _) = guest.host.usage(&guest.sender);
+    let arguments = 2 * VALUE_BYTES + "forward-leave".len();
+    let answer = VALUE_BYTES + STREAM_BYTES;
+    assert_eq!(requests, 1);
+    assert_eq!(bytes, arguments + CAPACITY + answer);
     drop(hold);
     guest.wait_for_zero_usage();
 }

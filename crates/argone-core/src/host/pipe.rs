@@ -614,3 +614,97 @@ impl Input {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPACITY, Check, Input, Outcome, Pipe, Refusal};
+    use crate::host::request::Requests;
+    use crate::host::table::Origin;
+    use crate::host::tests::support::{peer, test_permits, wait};
+    use crate::host::{Limits, engine_with_manual_ticks};
+    use argone_abi::{Bytes, Stopped};
+    use argone_policy::chain::Chain;
+    use futures_channel::oneshot;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    fn pipe() -> (Pipe, Input, oneshot::Sender<Outcome>) {
+        let (engine, _) = engine_with_manual_ticks().unwrap();
+        let limits = Limits::default();
+        let permit = test_permits(limits).take(peer(0), 0).unwrap();
+        let request = Requests::new(1).reserve(permit).unwrap();
+        let origin = Origin::isolated();
+        let check = Arc::new(Check {
+            chain: Chain::begin(&origin.identity),
+            needed: Default::default(),
+        });
+        let mut store = limits.store(engine.wasmtime(), origin);
+        wait(async move {
+            store
+                .run_concurrent(async |cx| Pipe::new(cx, &request, check))
+                .await
+        })
+        .unwrap()
+    }
+
+    struct Piece(Option<Vec<u8>>);
+
+    impl Bytes for Piece {
+        fn poll_next(&mut self, _: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
+            Poll::Ready(Ok(self.0.take()))
+        }
+    }
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn forwarding_wakes_itself_only_when_the_buffer_has_room() {
+        for (size, room) in [(CAPACITY - 1, true), (CAPACITY, false)] {
+            let (pipe, input, mut finish) = pipe();
+            let mut source = Piece(Some(vec![0; size]));
+            let mut forward = pin!(input.forward(&mut source, &mut finish));
+            let woken = Arc::new(Woken::default());
+            let waker = Waker::from(woken.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(forward.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(woken.0.load(Ordering::Relaxed), room, "{size} bytes");
+            assert_eq!(pipe.output.buffer.lock().unwrap().bytes.len(), size);
+        }
+    }
+
+    #[test]
+    fn closing_interrupts_forwarding_with_unread_or_unsent_bytes() {
+        for size in [CAPACITY, CAPACITY + 1] {
+            let (pipe, input, mut finish) = pipe();
+            let mut source = Piece(Some(vec![0; size]));
+            let mut forward = pin!(input.forward(&mut source, &mut finish));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(forward.as_mut().poll(&mut cx).is_pending());
+            if size > CAPACITY {
+                pipe.output
+                    .read(true, |bytes| {
+                        bytes.clear();
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            drop(pipe.output);
+            assert!(
+                matches!(
+                    forward.as_mut().poll(&mut cx),
+                    Poll::Ready(Err(Refusal::Interrupted))
+                ),
+                "{size} bytes"
+            );
+        }
+    }
+}
