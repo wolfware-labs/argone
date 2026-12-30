@@ -247,7 +247,8 @@ for calls from a WebAssembly module.
    for the writer to report it. The user can stop either module.
 
 A module can pass a stream on, with a separate buffer and grant check
-at each step. When the last reader drops both the stream and the final
+at each step. The final result is `ok` only when every byte reached
+the next step. When the last reader drops both the stream and the final
 result, the buffers along the way close too. If a module supplied its
 own final result and kept the original, the original can then report
 `interrupted`.
@@ -257,9 +258,11 @@ own final result and kept the original, the original can then report
 | The writer finishes successfully | `ok` | All writes completed |
 | The writer returns any refusal | `interrupted` | The stream ended |
 | The writer stops or closes without a result | `interrupted` | The stream ended |
+| A module passing the stream on stops before handing over every byte | The bytes that arrived, then `interrupted` | If still writing, the next write reports that the reader left |
 | A grant check fails during a read | `withheld` | The next write reports that the reader left |
 | The reader takes every byte and keeps or drops the stream | The writer's result once the writer finishes, without another read | All writes completed |
 | The reader drops the stream with bytes waiting or the writer sends more bytes after the reader leaves | `interrupted` | The next write reports that the reader left |
+| The reader's module stops | Nothing further | The next write reports that the reader left |
 | The reader cancels a pending read | The next read can continue | The writer can still wait for space |
 | The writer cancels a waiting write | The reader gets the bytes already accepted | The writer can write again |
 | The host refuses the call before it runs | No stream reaches the provider | The caller gets the refusal and the next write reports that the reader left |
