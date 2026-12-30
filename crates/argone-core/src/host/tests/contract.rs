@@ -402,6 +402,16 @@ fn every_function_of_every_import_needs_a_caller() {
 }
 
 #[test]
+fn a_package_starting_with_core_still_needs_a_caller() {
+    let name = "argone:corex/ping@0.1.0";
+    let component = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "{name}" (instance (export "ping" (func async {OUTCOME}))))"#
+    ));
+    assert_refused(&component, &format!("{name} ping {NEEDS_CALLER}"));
+}
+
+#[test]
 fn every_function_of_every_export_needs_a_caller() {
     let later = contract_ping(&format!(
         r#"(instance $contract (export "ping" (func $service)) (export "later" (func $ping)))
@@ -722,6 +732,25 @@ fn names_have_at_most_forty_bytes() {
         ] {
             argument_and_success(&named("value", &ty), "$value", "i32", expected);
         }
+    }
+}
+
+#[test]
+fn the_name_limit_applies_after_the_first_member() {
+    let name = "b".repeat(41);
+    let reason = format!("uses a name longer than 40 bytes: {name}");
+    for (ty, flat) in [
+        (
+            format!(r#"(record (field "first" u32) (field "{name}" u32))"#),
+            "i32 i32",
+        ),
+        (
+            format!(r#"(variant (case "first") (case "{name}"))"#),
+            "i32",
+        ),
+        (format!(r#"(enum "first" "{name}")"#), "i32"),
+    ] {
+        argument_and_success(&named("value", &ty), "$value", flat, Fails(&reason));
     }
 }
 
