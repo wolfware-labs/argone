@@ -7,7 +7,7 @@ use super::support::{
     wait, within_limit, without_caller,
 };
 use crate::host::shape::size;
-use crate::host::{Allowance, Host, Limits, RequestError, Source};
+use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
 use argone_policy::module::{Identity, ModuleId};
 use futures_channel::oneshot;
 use futures_executor::block_on;
@@ -782,10 +782,18 @@ fn a_refused_call_ends_nobody() {
 
 #[test]
 fn a_provider_that_fails_to_load_is_unavailable() {
-    let pair = Pair::new(false, false);
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let provider = provider(&mut files, "test.provider", NO_NEEDS, NO_NEEDS);
+    let (pair, _, reports) = Pair::open_with_reports(files, sender, provider, Limits::default());
     std::fs::write(&pair.files.paths[&pair.provider], []).unwrap();
-    for _ in 0..2 {
+    for attempt in 0..2 {
         assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+        if attempt == 0 {
+            let (id, end) = reports.recv_timeout(WAIT).unwrap();
+            assert_eq!(id, pair.provider);
+            assert!(matches!(end, Ended::Failed(_)), "{end:?}");
+        }
         assert!(!pair.host.running().contains_key(&pair.provider));
         pair.run("alive").unwrap();
     }

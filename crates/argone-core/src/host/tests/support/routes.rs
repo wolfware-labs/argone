@@ -1,8 +1,8 @@
 //! Two Rust guests that call each other through the workbench.
 
-use super::Files;
 use super::guest::guest;
 use super::notes::MANIFEST;
+use super::{Files, Reports};
 use crate::host::{Host, Limits, engine};
 use argone_policy::access::Access;
 use argone_policy::chain::Chain;
@@ -131,8 +131,18 @@ impl Pair {
         provider: ModuleId,
         limits: Limits,
     ) -> (Self, Receiver<Observed>) {
+        let (pair, observed, _) = Self::open_with_reports(files, sender, provider, limits);
+        (pair, observed)
+    }
+
+    pub fn open_with_reports(
+        files: Files,
+        sender: ModuleId,
+        provider: ModuleId,
+        limits: Limits,
+    ) -> (Self, Receiver<Observed>, Reports) {
         let (send, observed) = mpsc::channel();
-        let (host, _) = files.open(engine().unwrap(), limits, move |linker| {
+        let (host, reports) = files.open(engine().unwrap(), limits, move |linker| {
             let send = send.clone();
             linker
                 .root()
@@ -164,7 +174,7 @@ impl Pair {
             .providers
             .insert(NOTES.into(), pair.provider.clone());
         pair.host.select(&selection);
-        (pair, observed)
+        (pair, observed, reports)
     }
 
     pub fn selection(&self) -> Selection {
