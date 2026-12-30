@@ -39,6 +39,22 @@ impl Commands for Guest {
 argone_plugin::commands!(Guest);
 
 impl service::Guest for Guest {
+    async fn upload(
+        who: Caller,
+        mode: String,
+        size: u32,
+        bytes: ByteStream,
+    ) -> Result<(), Refusal> {
+        called();
+        streams::read(who, &mode, size, bytes).await;
+        Ok(())
+    }
+
+    async fn download(who: Caller, mode: String, size: u32) -> Result<ByteStream, Refusal> {
+        called();
+        Ok(streams::write(who, &mode, size))
+    }
+
     async fn count(who: Caller, numbers: Vec<u32>) -> Result<(), Refusal> {
         called();
         if numbers.len() == 1 {
@@ -129,13 +145,18 @@ impl values::Guest for Guest {
         size: u32,
         bytes: ByteStream,
     ) -> Result<(), Refusal> {
-        called();
-        streams::read(who, &mode, size, bytes).await;
-        Ok(())
+        if let Some(mode) = mode.strip_prefix("forward-") {
+            called();
+            return notes::upload(who, mode.into(), size, bytes).await;
+        }
+        <Self as service::Guest>::upload(who, mode, size, bytes).await
     }
 
     async fn download(who: Caller, mode: String, size: u32) -> Result<ByteStream, Refusal> {
         called();
+        if let Some(mode) = mode.strip_prefix("forward-") {
+            return notes::download(who, mode.into(), size).await;
+        }
         match mode.as_str() {
             "error" => return Err(Refusal::Busy),
             "charge" => bindings::observed(who.copy()).await,

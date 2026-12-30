@@ -24,6 +24,8 @@ interface notes {
     read: async func(who: caller, size: u32) -> result<byte-stream, refusal>;
     write: async func(who: caller, bytes: byte-stream) -> result<u32, refusal>;
     keep: async func(who: caller) -> result<_, refusal>;
+    upload: async func(who: caller, mode: string, size: u32, bytes: byte-stream) -> result<_, refusal>;
+    download: async func(who: caller, mode: string, size: u32) -> result<byte-stream, refusal>;
 }
 
 interface values {

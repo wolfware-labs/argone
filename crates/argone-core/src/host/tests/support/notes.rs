@@ -22,6 +22,13 @@ services = [{name = "argone:test/notes@0.1", requires = [], reveals = []}]
 commands = [
     { id = "four", label = "four", requires = [], reveals = [] },
     { id = "wrong-stream", label = "wrong-stream", requires = [], reveals = [] },
+    { id = "upload-writer-cancel", label = "upload-writer-cancel", requires = [], reveals = [] },
+    { id = "download-writer-cancel", label = "download-writer-cancel", requires = [], reveals = [] },
+    { id = "upload-forward-sizes", label = "upload-forward-sizes", requires = [], reveals = [] },
+    { id = "download-forward-sizes", label = "download-forward-sizes", requires = [], reveals = [] },
+    { id = "upload-forward-leave", label = "upload-forward-leave", requires = [], reveals = [] },
+    { id = "download-forward-leave", label = "download-forward-leave", requires = [], reveals = [] },
+    { id = "download-continue", label = "download-continue", requires = [], reveals = [] },
     { id = "download-error", label = "download-error", requires = [], reveals = [] },
     { id = "download-charge", label = "download-charge", requires = [], reveals = [] },
     { id = "download-lost", label = "download-lost", requires = [], reveals = [] },

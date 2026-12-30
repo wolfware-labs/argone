@@ -4,11 +4,12 @@ use super::contracts::{LARGE_WAIT, keep, run_with_limit};
 use super::support::routes::{NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender};
 use super::support::{
     Caller, Files, PING, WAIT, command, number_call, open, ping_with_exports, resource_imports,
-    wait, without_caller,
+    wait, within_limit, without_caller,
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Host, Limits, RequestError, Source};
 use argone_policy::module::{Identity, ModuleId};
+use futures_executor::block_on;
 use std::sync::mpsc::Receiver;
 use wasmtime::component::Val;
 
@@ -138,11 +139,7 @@ fn a_refusal_from_a_module_reads_as_interrupted() {
 #[test]
 fn two_modules_call_each_other() {
     let pair = Pair::new(false, false);
-    let mut selection = pair.selection();
-    selection
-        .providers
-        .insert(NOTES.into(), pair.sender.clone());
-    pair.host.select(&selection);
+    pair.select_sender();
     pair.run("bounce").unwrap();
     pair.check_alive(1);
 }
@@ -175,11 +172,7 @@ fn a_copy_above_the_store_limit_ends_only_its_sender() {
 #[test]
 fn a_module_can_stream_to_its_own_service() {
     let pair = Pair::new(false, false);
-    let mut selection = pair.selection();
-    selection
-        .providers
-        .insert(NOTES.into(), pair.sender.clone());
-    pair.host.select(&selection);
+    pair.select_sender();
     for name in ["empty", "write", "read"] {
         assert_eq!(pair.run(name), Ok(()), "{name}");
         pair.check_alive(0);
@@ -221,6 +214,37 @@ fn canceling_one_read_keeps_the_stream_open() {
 }
 
 #[test]
+fn a_module_can_pass_on_a_stream() {
+    for direction in ["upload", "download"] {
+        let (pair, pauses) = observed(Limits::default(), false);
+        pair.select_sender();
+        let sizes = format!("{direction}-forward-sizes");
+        run_with_limit(&pair.host, &pair.sender, &sizes, LARGE_WAIT).unwrap();
+        pair.check_alive(5);
+
+        let name = format!("{direction}-forward-leave");
+        let answer = pair.host.run_command(&pair.sender, &name);
+        pauses.recv_timeout(LARGE_WAIT).unwrap().1.send(()).unwrap();
+        assert_eq!(
+            within_limit(LARGE_WAIT, move || block_on(answer)),
+            Ok(Ok(()))
+        );
+        pair.check_alive(6);
+    }
+}
+
+#[test]
+fn canceling_a_waiting_write_leaves_room_for_a_retry() {
+    for name in ["upload-writer-cancel", "download-writer-cancel"] {
+        let (pair, pauses) = observed(Limits::default(), false);
+        let answer = pair.host.run_command(&pair.sender, name);
+        release_both(&pauses, || {});
+        assert_eq!(wait(answer), Ok(Ok(())));
+        pair.check_alive(1);
+    }
+}
+
+#[test]
 fn a_dropped_reader_stops_the_next_write() {
     for name in ["upload-drop", "download-drop"] {
         let (pair, pauses) = observed(Limits::default(), false);
@@ -234,26 +258,49 @@ fn a_dropped_reader_stops_the_next_write() {
 }
 
 #[test]
-fn a_withdrawn_grant_ends_an_open_stream() {
-    for upload in [true, false] {
-        let mut files = Files::new();
-        let sender = sender(&mut files);
-        let needs = (upload, !upload);
-        let provider = provider(&mut files, "test.provider", needs, needs);
-        let (pair, pauses) = Pair::open(files, sender, provider, Limits::default());
-        let direction = if upload { "upload" } else { "download" };
-        for (mode, calls) in [("withdraw", 1), ("withdraw-first", 2)] {
+fn an_open_stream_checks_each_callers_grants() {
+    for (name, requires, reveals) in [
+        ("upload-withdraw", true, false),
+        ("upload-withdraw", false, true),
+        ("download-withdraw", false, true),
+        ("download-continue", true, false),
+    ] {
+        let (pair, third, pauses) = with_third_caller(requires, reveals);
+        for id in [&pair.sender, &pair.provider, &third.id] {
             pair.grant_all();
-            let name = format!("{direction}-{mode}");
-            let answer = pair.host.run_command(&pair.sender, &name);
+            keep(&pair.host, &pair.sender, &third);
+            let answer = pair.host.run_command(&pair.sender, name);
             release_both(&pauses, || {
                 pair.grants
-                    .withdraw(&pair.identity(&pair.sender), &NETWORK.parse().unwrap())
+                    .withdraw(&pair.identity(id), &NETWORK.parse().unwrap())
                     .unwrap();
             });
-            assert_eq!(wait(answer), Ok(Ok(())));
-            pair.check_alive(calls);
+            let expected = if name.starts_with("upload") && reveals {
+                Err("Refusal::Withheld".into())
+            } else {
+                Ok(())
+            };
+            assert_eq!(wait(answer).unwrap(), expected, "{name} {id}");
         }
+        pair.check_alive(3);
+    }
+}
+
+#[test]
+fn a_withdrawn_grant_stops_the_first_read() {
+    for upload in [true, false] {
+        let (pair, _, pauses) = with_third_caller(upload, !upload);
+        pair.grant_all();
+        let direction = if upload { "upload" } else { "download" };
+        let name = format!("{direction}-withdraw-first");
+        let answer = pair.host.run_command(&pair.sender, &name);
+        release_both(&pauses, || {
+            pair.grants
+                .withdraw(&pair.identity(&pair.sender), &NETWORK.parse().unwrap())
+                .unwrap();
+        });
+        assert_eq!(wait(answer), Ok(Ok(())));
+        pair.check_alive(1);
     }
 }
 

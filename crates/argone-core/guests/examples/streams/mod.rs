@@ -12,6 +12,31 @@ fn data(size: u32) -> Vec<u8> {
 }
 
 pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
+    if mode == "writer-cancel" {
+        let (mut writer, reader) = wit_stream::new();
+        let (finish, result) = wit_future::new(|| Err(Refusal::Interrupted));
+        drop(wit_bindgen::spawn_local(async move {
+            let mut bytes = data(size);
+            let retry = bytes.split_off(65_536);
+            assert!(writer.write_all(bytes).await.is_empty());
+            {
+                let mut write = pin!(writer.write(vec![255; 10]));
+                poll_fn(|cx| {
+                    assert!(write.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                let (status, left) = write.as_mut().cancel();
+                assert_eq!(status, wit_bindgen::StreamResult::Cancelled);
+                assert_eq!(left.remaining(), 10);
+            }
+            observed(who).await;
+            assert!(writer.write_all(retry).await.is_empty());
+            drop(writer);
+            let _ = finish.write(Ok(())).await;
+        }));
+        return (reader, result);
+    }
     if mode == "busy" {
         let (mut writer, reader) = wit_stream::new();
         let (finish, result) = wit_future::new(|| Err(Refusal::Interrupted));
@@ -42,10 +67,19 @@ pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
                 observed(who).await;
                 return Err(Stopped);
             }
-            "withdraw" => {
+            "leave" => {
+                assert_eq!(writer.write(bytes).await, Err(Stopped));
+                assert_eq!(writer.write(vec![1]).await, Err(Stopped));
+                observed(who).await;
+                return Err(Stopped);
+            }
+            "withdraw" | "continue" => {
                 let last = bytes.split_off(131_072);
                 writer.write(bytes).await?;
                 observed(who).await;
+                if mode == "continue" {
+                    return writer.write(last).await;
+                }
                 assert_eq!(writer.write(last).await, Err(Stopped));
                 return Err(Stopped);
             }
@@ -69,7 +103,7 @@ pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
 pub async fn read(who: Caller, mode: &str, size: u32, mut stream: ByteStream) {
     match mode {
         "drop" => return,
-        "stop-reader" | "stop-reader-large" | "slow" | "gather" | "charge" => {
+        "stop-reader" | "stop-reader-large" | "slow" | "gather" | "charge" | "writer-cancel" => {
             observed(who.copy()).await;
         }
         "cancel" => {
@@ -93,12 +127,24 @@ pub async fn read(who: Caller, mode: &str, size: u32, mut stream: ByteStream) {
         assert_eq!(reader.read_to_end(expected.len()).await.unwrap(), expected);
         return;
     }
-    if matches!(mode, "withdraw" | "withdraw-first") {
-        if mode == "withdraw" {
+    if mode == "leave" {
+        let piece = reader.next().await.unwrap().unwrap();
+        assert_eq!(piece, &expected[..piece.len()]);
+        return;
+    }
+    if matches!(mode, "withdraw" | "withdraw-first" | "continue") {
+        if mode != "withdraw-first" {
             assert_eq!(reader.next().await.unwrap().unwrap(), &expected[..65_536]);
         }
         observed(who).await;
-        assert_eq!(reader.next().await, Err(Refusal::Withheld));
+        if mode == "continue" {
+            assert_eq!(
+                reader.read_to_end(expected.len() - 65_536).await.unwrap(),
+                &expected[65_536..]
+            );
+        } else {
+            assert_eq!(reader.next().await, Err(Refusal::Withheld));
+        }
         return;
     }
     let mut read = 0;

@@ -30,6 +30,20 @@ struct Guest;
 static KEPT: State<Option<Caller>> = State::new(|| None);
 
 impl provider::Guest for Guest {
+    async fn upload(
+        who: Caller,
+        mode: String,
+        size: u32,
+        bytes: ByteStream,
+    ) -> Result<(), Refusal> {
+        streams::read(who, &mode, size, bytes).await;
+        Ok(())
+    }
+
+    async fn download(who: Caller, mode: String, size: u32) -> Result<ByteStream, Refusal> {
+        Ok(streams::write(who, &mode, size))
+    }
+
     async fn count(_: Caller, _: Vec<u32>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -237,12 +251,20 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
 
 async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
     if let Some((direction @ ("upload" | "download"), mode)) = command.split_once('-') {
+        let who = match mode {
+            "withdraw" | "continue" => KEPT.with(Option::take).unwrap(),
+            _ => who,
+        };
+        let route = mode;
+        let mode = route.strip_prefix("forward-").unwrap_or(route);
         let sizes: &[u32] = match mode {
             "sizes" => &[0, 1, 65_536, 65_537, 1 << 20],
             "slow" => &[16 << 20],
             "tiny" | "gather" => &[65_536],
             "transfer" => &[1 << 20],
-            "withdraw" => &[131_073],
+            "withdraw" | "continue" => &[131_073],
+            "writer-cancel" => &[65_546],
+            "leave" => &[3 << 20],
             "charge" | "lost" | "refused" | "withdraw-first" | "stop-writer" | "stop-reader" => {
                 &[1]
             }
@@ -252,9 +274,9 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
         for &size in sizes {
             if direction == "upload" {
                 let stream = streams::write(who.copy(), mode, size);
-                values::upload(who.copy(), mode.into(), size, stream).await?;
+                values::upload(who.copy(), route.into(), size, stream).await?;
             } else {
-                let stream = values::download(who.copy(), mode.into(), size).await?;
+                let stream = values::download(who.copy(), route.into(), size).await?;
                 streams::read(who.copy(), mode, size, stream).await;
             }
         }

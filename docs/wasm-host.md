@@ -205,6 +205,7 @@ becomes `interrupted`. Elsewhere the same value is ordinary data.
 | A grant check fails during a read | `withheld` | The next write reports that the reader left |
 | The reader closes or drops the stream, or its module stops | No further reads | The next write reports that the reader left |
 | The reader cancels a pending read | The next read can continue | The writer can still wait for space |
+| The writer cancels a waiting write | The reader gets the bytes already accepted | The writer can write again |
 | The host refuses the call before it runs | No stream reaches the provider | The caller gets the refusal and the next write reports that the reader left |
 
 When a plugin needs a grant, one check can read up to 1 MiB from

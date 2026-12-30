@@ -174,6 +174,14 @@ impl Pair {
         }
     }
 
+    pub fn select_sender(&self) {
+        let mut selection = self.selection();
+        selection
+            .providers
+            .insert(NOTES.into(), self.sender.clone());
+        self.host.select(&selection);
+    }
+
     pub fn grant_all(&self) {
         for (identity, manifest) in self.host.manifests() {
             self.grants
