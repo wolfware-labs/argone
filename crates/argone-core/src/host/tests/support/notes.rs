@@ -20,6 +20,77 @@ version = "1.0.0"
 interface = "0.1.0"
 services = [{name = "argone:test/notes@0.1", requires = [], reveals = []}]
 commands = [
+    { id = "four", label = "four", requires = [], reveals = [] },
+    { id = "wrong-stream", label = "wrong-stream", requires = [], reveals = [] },
+    { id = "upload-writer-cancel", label = "upload-writer-cancel", requires = [], reveals = [] },
+    { id = "download-writer-cancel", label = "download-writer-cancel", requires = [], reveals = [] },
+    { id = "upload-forward-sizes", label = "upload-forward-sizes", requires = [], reveals = [] },
+    { id = "download-forward-sizes", label = "download-forward-sizes", requires = [], reveals = [] },
+    { id = "upload-forward-leave", label = "upload-forward-leave", requires = [], reveals = [] },
+    { id = "download-forward-leave", label = "download-forward-leave", requires = [], reveals = [] },
+    { id = "download-continue", label = "download-continue", requires = [], reveals = [] },
+    { id = "upload-exact", label = "upload-exact", requires = [], reveals = [] },
+    { id = "download-exact", label = "download-exact", requires = [], reveals = [] },
+    { id = "upload-exact-held", label = "upload-exact-held", requires = [], reveals = [] },
+    { id = "download-exact-held", label = "download-exact-held", requires = [], reveals = [] },
+    { id = "upload-exact-late", label = "upload-exact-late", requires = [], reveals = [] },
+    { id = "download-exact-late", label = "download-exact-late", requires = [], reveals = [] },
+    { id = "upload-exact-more", label = "upload-exact-more", requires = [], reveals = [] },
+    { id = "download-exact-more", label = "download-exact-more", requires = [], reveals = [] },
+    { id = "upload-exact-unread", label = "upload-exact-unread", requires = [], reveals = [] },
+    { id = "download-exact-unread", label = "download-exact-unread", requires = [], reveals = [] },
+    { id = "upload-exact-empty", label = "upload-exact-empty", requires = [], reveals = [] },
+    { id = "download-exact-empty", label = "download-exact-empty", requires = [], reveals = [] },
+    { id = "upload-forward-exact", label = "upload-forward-exact", requires = [], reveals = [] },
+    { id = "download-forward-exact", label = "download-forward-exact", requires = [], reveals = [] },
+    { id = "upload-forward-exact-late", label = "upload-forward-exact-late", requires = [], reveals = [] },
+    { id = "download-forward-exact-late", label = "download-forward-exact-late", requires = [], reveals = [] },
+    { id = "upload-forward-exact-more", label = "upload-forward-exact-more", requires = [], reveals = [] },
+    { id = "download-forward-exact-more", label = "download-forward-exact-more", requires = [], reveals = [] },
+    { id = "upload-forward-release", label = "upload-forward-release", requires = [], reveals = [] },
+    { id = "download-forward-release", label = "download-forward-release", requires = [], reveals = [] },
+    { id = "upload-forward-release-full", label = "upload-forward-release-full", requires = [], reveals = [] },
+    { id = "download-forward-release-full", label = "download-forward-release-full", requires = [], reveals = [] },
+    { id = "upload-forward-stop-relay", label = "upload-forward-stop-relay", requires = [], reveals = [] },
+    { id = "download-forward-stop-relay", label = "download-forward-stop-relay", requires = [], reveals = [] },
+    { id = "upload-forward-transfer", label = "upload-forward-transfer", requires = [], reveals = [] },
+    { id = "download-forward-transfer", label = "download-forward-transfer", requires = [], reveals = [] },
+    { id = "download-error", label = "download-error", requires = [], reveals = [] },
+    { id = "download-charge", label = "download-charge", requires = [], reveals = [] },
+    { id = "download-lost", label = "download-lost", requires = [], reveals = [] },
+    { id = "upload-refused", label = "upload-refused", requires = [], reveals = [] },
+    { id = "upload-refused-large", label = "upload-refused-large", requires = [], reveals = [] },
+    { id = "download-lost-large", label = "download-lost-large", requires = [], reveals = [] },
+    { id = "upload-withdraw-first", label = "upload-withdraw-first", requires = [], reveals = [] },
+    { id = "download-withdraw-first", label = "download-withdraw-first", requires = [], reveals = [] },
+    { id = "upload-sizes", label = "upload-sizes", requires = [], reveals = [] },
+    { id = "upload-slow", label = "upload-slow", requires = [], reveals = [] },
+    { id = "upload-tiny", label = "upload-tiny", requires = [], reveals = [] },
+    { id = "upload-gather", label = "upload-gather", requires = [], reveals = [] },
+    { id = "upload-transfer", label = "upload-transfer", requires = [], reveals = [] },
+    { id = "upload-withdraw", label = "upload-withdraw", requires = [], reveals = [] },
+    { id = "upload-busy", label = "upload-busy", requires = [], reveals = [] },
+    { id = "upload-interrupt", label = "upload-interrupt", requires = [], reveals = [] },
+    { id = "upload-cancel", label = "upload-cancel", requires = [], reveals = [] },
+    { id = "upload-drop", label = "upload-drop", requires = [], reveals = [] },
+    { id = "upload-stop-writer", label = "upload-stop-writer", requires = [], reveals = [] },
+    { id = "upload-stop-reader", label = "upload-stop-reader", requires = [], reveals = [] },
+    { id = "upload-stop-writer-large", label = "upload-stop-writer-large", requires = [], reveals = [] },
+    { id = "upload-stop-reader-large", label = "upload-stop-reader-large", requires = [], reveals = [] },
+    { id = "download-sizes", label = "download-sizes", requires = [], reveals = [] },
+    { id = "download-slow", label = "download-slow", requires = [], reveals = [] },
+    { id = "download-tiny", label = "download-tiny", requires = [], reveals = [] },
+    { id = "download-gather", label = "download-gather", requires = [], reveals = [] },
+    { id = "download-transfer", label = "download-transfer", requires = [], reveals = [] },
+    { id = "download-withdraw", label = "download-withdraw", requires = [], reveals = [] },
+    { id = "download-busy", label = "download-busy", requires = [], reveals = [] },
+    { id = "download-interrupt", label = "download-interrupt", requires = [], reveals = [] },
+    { id = "download-cancel", label = "download-cancel", requires = [], reveals = [] },
+    { id = "download-drop", label = "download-drop", requires = [], reveals = [] },
+    { id = "download-stop-writer", label = "download-stop-writer", requires = [], reveals = [] },
+    { id = "download-stop-reader", label = "download-stop-reader", requires = [], reveals = [] },
+    { id = "download-stop-writer-large", label = "download-stop-writer-large", requires = [], reveals = [] },
+    { id = "download-stop-reader-large", label = "download-stop-reader-large", requires = [], reveals = [] },
     { id = "patch", label = "patch", requires = [], reveals = [] },
     { id = "wrong-name", label = "wrong-name", requires = [], reveals = [] },
     { id = "wrong-caller", label = "wrong-caller", requires = [], reveals = [] },
@@ -85,6 +156,14 @@ pub fn link_notes(
 ) -> impl Fn(&mut Linker<State>) -> wasmtime::Result<()> {
     move |linker| {
         linker.allow_shadowing(true);
+        linker
+            .root()
+            .func_wrap_concurrent("observed", |cx, (who,): (Resource<Chain>,)| {
+                Box::pin(async move {
+                    cx.with(|mut store| store.data_mut().take_caller(who))?;
+                    Ok(())
+                })
+            })?;
         let mut notes = linker.instance("argone:test/notes@0.1.0")?;
         for name in ["count", "entries"] {
             let calls = calls.clone();

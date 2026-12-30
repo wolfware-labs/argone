@@ -184,11 +184,28 @@ impl Pair {
         }
     }
 
+    pub fn select_sender(&self) {
+        let mut selection = self.selection();
+        selection
+            .providers
+            .insert(NOTES.into(), self.sender.clone());
+        self.host.select(&selection);
+    }
+
     pub fn grant_all(&self) {
         for (identity, manifest) in self.host.manifests() {
             self.grants
                 .grant(&identity, &manifest.capabilities)
                 .unwrap();
         }
+    }
+
+    pub fn large_grants(&self) {
+        self.grant_all();
+        let path = self.files.grants_path();
+        let mut text = std::fs::read(&path).unwrap();
+        text.extend_from_slice(b"\n#");
+        text.resize(argone_policy::store::MAX_BYTES as usize - 1, b'x');
+        std::fs::write(path, text).unwrap();
     }
 }

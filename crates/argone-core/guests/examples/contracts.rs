@@ -8,6 +8,8 @@ use bindings::argone::test::notes::{self, Entry, Kind};
 use bindings::argone::test::values::{self, Change, Failure, Note, Shade};
 use bindings::exports::argone::test::notes as provider;
 
+mod streams;
+
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
 mod bindings {
     wit_bindgen::generate!({
@@ -28,6 +30,24 @@ struct Guest;
 static KEPT: State<Option<Caller>> = State::new(|| None);
 
 impl provider::Guest for Guest {
+    async fn upload(
+        who: Caller,
+        mode: String,
+        size: u32,
+        bytes: ByteStream,
+    ) -> Result<(), Refusal> {
+        let done = (mode == "stop-relay").then(|| who.copy());
+        streams::read(who, &mode, size, bytes).await;
+        if let Some(caller) = done {
+            bindings::observed(caller).await;
+        }
+        Ok(())
+    }
+
+    async fn download(who: Caller, mode: String, size: u32) -> Result<ByteStream, Refusal> {
+        Ok(streams::write(who, &mode, size))
+    }
+
     async fn count(_: Caller, _: Vec<u32>) -> Result<(), Refusal> {
         Ok(())
     }
@@ -234,7 +254,47 @@ async fn read(who: Caller, command: &str) -> Result<(), Refusal> {
 }
 
 async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
+    if let Some((direction @ ("upload" | "download"), mode)) = command.split_once('-') {
+        let who = match mode {
+            "withdraw" | "continue" => KEPT.with(Option::take).unwrap(),
+            _ => who,
+        };
+        let route = mode;
+        let mode = route.strip_prefix("forward-").unwrap_or(route);
+        let sizes: &[u32] = match mode {
+            "sizes" => &[0, 1, 65_536, 65_537, 1 << 20],
+            "slow" => &[16 << 20],
+            "tiny" | "gather" => &[65_536],
+            "transfer" => &[1 << 20],
+            "withdraw" | "continue" => &[131_073],
+            "writer-cancel" => &[65_546],
+            "leave" => &[3 << 20],
+            "release" => &[1],
+            "release-full" => &[170_000],
+            "stop-relay" => &[100_000],
+            "charge" | "lost" | "refused" | "withdraw-first" | "stop-writer" | "stop-reader" => {
+                &[1]
+            }
+            "refused-large" | "lost-large" | "stop-writer-large" | "stop-reader-large" => &[65_537],
+            _ => &[1, 65_537],
+        };
+        for &size in sizes {
+            if direction == "upload" {
+                let stream = streams::write(who.copy(), mode, size);
+                values::upload(who.copy(), route.into(), size, stream).await?;
+            } else {
+                let stream = values::download(who.copy(), route.into(), size).await?;
+                streams::read(who.copy(), mode, size, stream).await;
+            }
+        }
+        return Ok(());
+    }
     match command {
+        "four" => {
+            let empty = || send(|_| async { Ok(()) });
+            values::four(who, empty(), empty(), empty(), empty()).await
+        }
+        "wrong-stream" => copies::download(who).await.map(drop),
         "alive" => Ok(()),
         "patch" => {
             assert_eq!(copies::number(who, 21).await?, 21);

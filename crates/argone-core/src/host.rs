@@ -14,6 +14,7 @@ mod limits;
 mod log;
 mod module;
 mod permit;
+mod pipe;
 mod refusal;
 mod request;
 mod route;

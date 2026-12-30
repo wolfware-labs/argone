@@ -45,7 +45,8 @@ impl fmt::Display for Stopped {
 impl std::error::Error for Stopped {}
 
 impl Writer {
-    /// Wait until the reader takes all the bytes or leaves.
+    /// Wait until there is room for all the bytes or the reader leaves.
+    /// A completed write can leave bytes in the buffer for the reader.
     /// Dropping a pending write can lose bytes. If you drop one, the closure
     /// passed to [`send`] must return `Err(Stopped)`.
     pub async fn write(&mut self, bytes: Vec<u8>) -> Result<(), Stopped> {

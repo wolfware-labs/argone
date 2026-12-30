@@ -3,7 +3,7 @@
 use super::refusal::Refusal;
 use argone_abi::{LABEL_BYTES, VALUE_BYTES};
 use wasmtime::component::types::Case;
-use wasmtime::component::{Type, Val};
+use wasmtime::component::{FutureAny, StreamAny, Type, Val};
 
 const REFUSALS: [(&str, Refusal); 9] = [
     ("busy", Refusal::Busy),
@@ -24,6 +24,7 @@ pub(super) fn total_size<'a>(values: impl IntoIterator<Item = &'a Val>) -> usize
 pub(super) fn size(value: &Val) -> usize {
     let contents = match value {
         Val::String(text) => text.len(),
+        Val::Tuple(_) => 2 * VALUE_BYTES,
         Val::List(items) => total_size(items),
         Val::Record(fields) => total_size(fields.iter().map(|(_, value)| value)),
         Val::Variant(_, payload)
@@ -78,6 +79,16 @@ pub(super) fn is_refusal_case(case: &Case<'_>) -> bool {
 
 pub(super) fn is_refusal(ty: &Type) -> bool {
     matches!(ty, Type::Enum(cases) if cases.names().eq(REFUSALS.iter().map(|&(name, _)| name)))
+}
+
+pub(super) fn stream_pair(value: &Val) -> Option<(&StreamAny, &FutureAny)> {
+    if let Val::Tuple(pair) = value
+        && let [Val::Stream(bytes), Val::Future(done)] = pair.as_slice()
+    {
+        Some((bytes, done))
+    } else {
+        None
+    }
 }
 
 pub(super) fn is_stream(ty: &Type) -> bool {

@@ -105,15 +105,25 @@ impl Permits {
 
     /// Include every string and list in the size of the request.
     pub fn take(&self, peer: ModuleId, bytes: usize) -> Result<Permit, RequestError> {
+        self.take_with_buffers(peer, bytes, 0)
+    }
+
+    pub(super) fn take_with_buffers(
+        &self,
+        peer: ModuleId,
+        bytes: usize,
+        buffers: usize,
+    ) -> Result<Permit, RequestError> {
+        let total = bytes.checked_add(buffers).ok_or(RequestError::TooLarge)?;
         let mut account = self.0.lock().unwrap();
         let limits = account.limits;
-        if bytes > limits.bytes_per_peer || bytes > limits.bytes {
+        if bytes > limits.bytes_per_peer || total > limits.bytes {
             return Err(RequestError::TooLarge);
         }
         let usage = account.peers.get(&peer).copied().unwrap_or_default();
         if usage.requests >= limits.requests_per_peer
             || account.total.requests >= limits.requests
-            || !account.charge(usage, bytes, bytes)
+            || !account.charge(usage, bytes, total)
         {
             return Err(RequestError::Busy);
         }
@@ -125,7 +135,7 @@ impl Permits {
             account: self.0.clone(),
             peer,
             peer_bytes: bytes,
-            bytes,
+            bytes: total,
         })
     }
 }

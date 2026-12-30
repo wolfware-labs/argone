@@ -167,20 +167,61 @@ services with several enabled providers and no choice, in name order.
 
 | Refusal | Cause |
 |---|---|
-| `busy` | No space for this request or its caller handle |
+| `busy` | No space for this request, its stream buffers or its caller handle |
 | `too-large` | The request alone exceeds the allowance |
 | `unavailable` | No single available provider, missing function, failed start or closed workbench |
 | `not-allowed` | The first grant check failed |
 | `different-type` | The two signatures differ |
-| `unsupported-type` | A stream argument or answer, pending support for streams between modules |
+| `unsupported-type` | Reserved. The host never sends this refusal because a module with an unsupported contract type does not load. |
 | `interrupted` | The provider stopped during the call or returned a refusal |
 | `answer-lost` | The answer did not fit the allowance |
-| `withheld` | The second grant check failed |
+| `withheld` | A grant check failed before delivery of the answer or a piece of a stream |
 
 The host reports a refusal in the import's error type. For a variant
 it uses the first case holding a refusal. A refusal from the provider,
 either as the error itself or directly inside any of its cases,
 becomes `interrupted`. Elsewhere the same value is ordinary data.
+
+### Send a byte stream
+
+1. The writer supplies a byte stream and a future for the final result.
+   The host gives the reader a new pair in its own store. This also
+   works when a module calls its own service.
+2. The host gathers writes in a 64 KiB buffer. A full buffer makes
+   the writer wait. Each read takes as many available bytes as fit.
+3. Before handing over bytes, the reader's thread checks the chain
+   against `requires` and `reveals` for an argument, or just `reveals`
+   for an answer. The writer can keep filling the buffer during this
+   check. A failed check discards waiting bytes. It cannot take back
+   bytes already delivered.
+4. Read to the end and check the final result. There is no deadline
+   for the writer to report it. The user can stop either module.
+
+A module can pass a stream on, with a separate buffer and grant check
+at each step. The final result is `ok` only when every byte reached
+the next step. When the last reader drops both the stream and the final
+result, the buffers along the way close too. If a module supplied its
+own final result and kept the original, the original can then report
+`interrupted`.
+
+| Event | What the reader sees | What the writer sees |
+|---|---|---|
+| The writer finishes successfully | `ok` | All writes completed |
+| The writer returns any refusal | `interrupted` | The stream ended |
+| The writer stops or closes without a result | `interrupted` | The stream ended |
+| A module passing the stream on stops before handing over every byte | The bytes that arrived, then `interrupted` | If still writing, the next write reports that the reader left |
+| A grant check fails during a read | `withheld` | The next write reports that the reader left |
+| The reader takes every byte and keeps or drops the stream | The writer's result once the writer finishes, without another read | All writes completed |
+| The reader drops the stream with bytes waiting or the writer sends more bytes after the reader leaves | `interrupted` | The next write reports that the reader left |
+| The reader's module stops | Nothing further | The next write reports that the reader left |
+| The reader cancels a pending read | The next read can continue | The writer can still wait for space |
+| The writer cancels a waiting write | The reader gets the bytes already accepted | The writer can write again |
+| The host refuses the call before it runs | No stream reaches the provider | The caller gets the refusal and the next write reports that the reader left |
+
+When a plugin needs a grant, one check can read up to 1 MiB from
+the grants file. Bytes gathered from many writes need only one check
+if the reader takes them together. Reading one byte at a time can
+require a check per byte.
 
 ### Queue a request
 
@@ -254,11 +295,25 @@ has its own account for commands and background work. The code making
 the call supplies its size, including every string and list. The host
 reserves those bytes before it starts the receiver. It adds the size
 of the answer when the receiver replies. The permit comes back when
-all three conditions hold.
+all these conditions hold.
 
 - The receiver has finished all work the request started.
 - The module has dropped its handles to the calls it made (`subtask.drop`).
 - The caller has read or dropped the answer.
+- Each stream has ended and its buffer is gone. Dropping the reader
+  closes the stream and frees the buffer.
+
+The host reserves 64 KiB per stream argument and per possible stream
+answer before the provider runs. Each buffer counts toward the caller's
+total and the workbench budget. The receiver's share counts only the
+message. A stream itself costs 192 bytes, plus 64 for the result around
+a stream answer. The host charges that message when the answer arrives,
+so the caller can still get `answer-lost`.
+
+If there is too little room for the buffers, the call returns `busy`
+and nothing ran. If the request and buffers could never fit together,
+it returns `too-large`. Even an error answer or a type mismatch keeps
+the reservation until the host releases the request.
 
 Work that continues after the answer still counts. A module that
 keeps those handles can fill up and answer `Busy` even with nothing
@@ -284,9 +339,10 @@ handle limit.
 
 ## How the workbench shares memory
 
-The default budgets are 512 MiB for requests plus answers and 128 MiB
-for events. The host divides half of each budget equally among its
-accounts and shares the rest. An account uses its own part first.
+The default budgets are 512 MiB for requests, answers and their stream
+buffers and 128 MiB for events. The host divides half of each budget
+equally among its accounts and shares the rest. An account uses its
+own part first.
 The number of accounts stays fixed for the life of the workbench.
 Each module file counts even when turned off. Requests have one extra
 account for the core.
@@ -444,8 +500,8 @@ The [SDK's size check](sdk.md#check-the-size-before-sending) counts
 64 bytes per value, including each container and each value inside it.
 Add the UTF-8 bytes of every string. Omit the leading caller handle.
 A byte stream and its final result count as three values. Split a
-message over 32 MiB across calls. Streams between modules still return
-`unsupported-type`.
+message over 32 MiB across calls. The [stream buffer](#what-a-request-costs)
+counts separately.
 
 The copy limit leaves room for a field name and a case name on the
 same value. Each name can take up to 40 bytes. The host checks at

@@ -627,7 +627,29 @@ fn route_calls() -> io::Result<()> {
     guarded.grant_all();
     let granted = || run(&guarded, "small").unwrap();
     granted();
-    bench::measure("host.route.granted", 1000, granted)
+    bench::measure("host.route.granted", 1000, granted)?;
+
+    let transfer = |pair| {
+        run(pair, "upload-transfer").unwrap();
+        run(pair, "download-transfer").unwrap();
+    };
+    bench::measure("host.route.stream", 20, || transfer(&pair))?;
+    let route = Pair::new(false, false);
+    route.select_sender();
+    let passed = || {
+        run(&route, "upload-forward-transfer").unwrap();
+        run(&route, "download-forward-transfer").unwrap();
+    };
+    passed();
+    bench::measure("host.route.stream.passed", 20, passed)?;
+    bench::measure("host.route.stream.granted", 20, || transfer(&guarded))?;
+    guarded.large_grants();
+    bench::measure("host.route.stream.tiny.plain", 1, || {
+        run(&pair, "upload-tiny").unwrap()
+    })?;
+    bench::measure("host.route.stream.tiny", 1, || {
+        run(&guarded, "upload-tiny").unwrap()
+    })
 }
 
 fn between(engine: &TimedEngine) -> io::Result<()> {
