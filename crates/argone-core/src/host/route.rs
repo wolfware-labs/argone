@@ -1,15 +1,17 @@
 //! Deliver contract imports to the provider chosen for this workbench.
 
-use super::native::{self, Expected};
+use super::native::{self, Expected, Linked};
 use super::pipe::{CAPACITY, Check, Download, Pipe};
 use super::refusal::Refusal;
 use super::request::Request;
 use super::shape::{is_stream, refusal, replace_refusal, size, stream_pair, total_size};
-use super::{Call, RequestError, Source, State};
+use super::{Answer, Call, Host, RequestError, Source, State};
 use argone_abi::Value;
 use argone_policy::access::Access;
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
+use argone_policy::module::ModuleId;
+use argone_policy::registry::LoadId;
 use std::sync::Arc;
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{
@@ -22,6 +24,7 @@ struct Import {
     service: ContractName,
     interface: String,
     name: String,
+    success: Option<Type>,
     error: Type,
     buffers: usize,
 }
@@ -119,6 +122,7 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
                 service: service.clone(),
                 interface: interface.to_owned(),
                 name: name.to_owned(),
+                success: result.ok(),
                 error: result
                     .err()
                     .expect("the contract check found an error type"),
@@ -196,34 +200,21 @@ impl Import {
                 chain,
                 needed: contract.reveals,
             });
-            let take = |args, request: &Arc<Request>| {
-                Arguments::take(cx, args, request, || Check {
+            let take = |request: &Arc<Request>| {
+                Arguments::take(cx, std::mem::take(&mut args), request, || Check {
                     chain: reveals.chain.clone(),
                     needed,
                 })
             };
             let answer = if let Some(provider) = service.native {
-                let request =
-                    match host.native_request(&provider, &sender, load, bytes, self.buffers) {
-                        Ok(request) => request,
-                        Err(error) => return reject(error.into()),
-                    };
-                let arguments = take(std::mem::take(&mut args), &request)?;
-                let Some(Type::Result(result)) = signature.results().next() else {
-                    unreachable!("contract functions return a result");
-                };
-                provider.call(
-                    host.native_callers().issue(reveals.chain.clone()),
-                    &self.interface,
-                    &self.name,
-                    arguments.native(host.access()),
-                    Expected {
-                        success: result.ok(),
-                        error: self.error.clone(),
-                        request,
-                        check: reveals.clone(),
-                    },
-                )
+                self.native(
+                    &host,
+                    &provider,
+                    (&sender, load),
+                    bytes,
+                    reveals.clone(),
+                    take,
+                )?
             } else {
                 host.request_with_buffers(
                     service.identity.id(),
@@ -235,7 +226,7 @@ impl Import {
                     bytes,
                     self.buffers,
                     |request| {
-                        let arguments = take(std::mem::take(&mut args), request)?;
+                        let arguments = take(request)?;
                         wasmtime::error::Ok(self.clone().call(
                             signature,
                             arguments,
@@ -266,6 +257,34 @@ impl Import {
             Reply::Native(download) => download.start(cx)?,
         };
         Ok(Val::Result(Ok(Some(Box::new(pipe.open(cx)?)))))
+    }
+
+    fn native(
+        &self,
+        host: &Host,
+        provider: &Linked,
+        (sender, load): (&ModuleId, LoadId),
+        bytes: usize,
+        reveals: Arc<Check>,
+        take: impl FnOnce(&Arc<Request>) -> wasmtime::Result<Arguments>,
+    ) -> wasmtime::Result<Answer<Reply>> {
+        let request = match host.native_request(provider, sender, load, bytes, self.buffers) {
+            Ok(request) => request,
+            Err(error) => return Ok(Box::pin(async move { Err(error) })),
+        };
+        let arguments = take(&request)?;
+        Ok(provider.call(
+            host.native_callers().issue(reveals.chain.clone()),
+            &self.interface,
+            &self.name,
+            arguments.native(host.access()),
+            Expected {
+                success: self.success.clone(),
+                error: self.error.clone(),
+                request,
+                check: reveals,
+            },
+        ))
     }
 
     fn call(
