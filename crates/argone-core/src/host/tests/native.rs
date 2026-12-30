@@ -519,10 +519,19 @@ fn bytes_and_the_final_result_cross_in_both_directions() {
                 match poll_fn(|cx| input.poll_next(cx)).await {
                     Ok(Some(piece)) => {
                         assert!((1..=65_536).contains(&piece.len()));
+                        assert!(
+                            piece.capacity() <= 2 * piece.len(),
+                            "capacity {} for {} bytes",
+                            piece.capacity(),
+                            piece.len()
+                        );
                         bytes.extend(piece);
                     }
                     end => {
                         assert_eq!(end, if stop { Err(Stopped) } else { Ok(None) });
+                        for _ in 0..2 {
+                            assert_eq!(poll_fn(|cx| input.poll_next(cx)).await, end);
+                        }
                         assert!(bytes == expected);
                         return Answer::Done(Ok(None));
                     }
@@ -564,7 +573,9 @@ fn a_withdrawn_grant_reaches_both_native_stream_directions() {
                 send.send(resume).unwrap();
                 Box::pin(async move {
                     gate.await.unwrap();
-                    assert_eq!(poll_fn(|cx| input.poll_next(cx)).await, Err(Stopped));
+                    for _ in 0..3 {
+                        assert_eq!(poll_fn(|cx| input.poll_next(cx)).await, Err(Stopped));
+                    }
                     Answer::Done(Ok(None))
                 })
             }),

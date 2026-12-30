@@ -77,6 +77,8 @@ pub struct Stopped;
 /// An asynchronous stream. Dropping it tells the other end to stop.
 pub trait Bytes: Send {
     /// Return a piece, `Ok(None)` on success, or `Err(Stopped)` on failure.
+    /// Both endings are final. A host upload repeats its ending on later polls.
+    /// The host never polls a provider's stream again after either ending.
     /// On `Pending`, arrange to wake the task when it can make progress.
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>>;
 }

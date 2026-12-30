@@ -222,6 +222,7 @@ impl Pipe {
             output: self.output,
             access,
             result: Box::pin(self.result.deliver()),
+            end: None,
         })
     }
 
@@ -469,15 +470,33 @@ struct Upload {
     output: Output,
     access: Arc<Access>,
     result: BoxFuture<'static, Result<Outcome>>,
+    end: Option<Result<(), Stopped>>,
 }
 
 impl Bytes for Upload {
     fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
+        if let Some(end) = self.end {
+            return Poll::Ready(end.map(|()| None));
+        }
+        let next = std::task::ready!(self.poll_piece(cx));
+        self.end = match next {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(Ok(())),
+            Err(error) => Some(Err(error)),
+        };
+        Poll::Ready(next)
+    }
+}
+
+impl Upload {
+    fn poll_piece(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Vec<u8>>, Stopped>> {
         if std::task::ready!(self.output.readable(cx)) {
             let mut piece = None;
             self.output
                 .read(self.output.check.allows(&self.access), |bytes| {
-                    piece = Some(Vec::from(std::mem::take(bytes)));
+                    let (front, back) = bytes.as_slices();
+                    piece = Some([front, back].concat());
+                    bytes.clear();
                     Ok(())
                 })
                 .map_err(|_| Stopped)?;
