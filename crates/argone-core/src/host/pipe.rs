@@ -1,8 +1,8 @@
 //! Relay a byte stream and its final result between two module stores.
 
-use super::State;
 use super::refusal::Refusal;
 use super::request::Request;
+use super::{Host, State};
 use argone_policy::capability::Capability;
 use argone_policy::chain::Chain;
 use futures_channel::oneshot;
@@ -11,8 +11,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use wasmtime::component::{
-    Accessor, Destination, FutureConsumer, FutureReader, Source, StreamConsumer, StreamProducer,
-    StreamReader, StreamResult, Val,
+    Accessor, Destination, FutureAny, FutureConsumer, FutureReader, Source, StreamAny,
+    StreamConsumer, StreamProducer, StreamReader, StreamResult, Val,
 };
 use wasmtime::{Result, StoreContextMut};
 
@@ -22,6 +22,12 @@ type Outcome = Result<(), Refusal>;
 pub(super) struct Check {
     pub chain: Chain,
     pub needed: BTreeSet<Capability>,
+}
+
+impl Check {
+    pub fn allows(&self, host: &Host) -> bool {
+        host.access().check(&self.chain, &self.needed).is_ok()
+    }
 }
 
 struct Buffer {
@@ -58,13 +64,11 @@ pub(super) struct Pipe {
 impl Pipe {
     pub fn take(
         cx: &Accessor<State>,
-        pair: &[Val],
+        bytes: &StreamAny,
+        done: &FutureAny,
         request: &Arc<Request>,
         check: Arc<Check>,
     ) -> Result<Self> {
-        let [Val::Stream(bytes), Val::Future(done)] = pair else {
-            wasmtime::bail!("missing byte stream or final result");
-        };
         let buffer = Arc::new(Mutex::new(Buffer {
             bytes: VecDeque::with_capacity(CAPACITY),
             request: Some(request.clone()),
@@ -241,9 +245,7 @@ impl StreamProducer<State> for Output {
         let allowed = store.data().host().is_some_and(|host| {
             #[cfg(test)]
             host.checked_stream();
-            host.access()
-                .check(&self.check.chain, &self.check.needed)
-                .is_ok()
+            self.check.allows(&host)
         });
         if !allowed {
             self.close(Err(Refusal::Withheld));

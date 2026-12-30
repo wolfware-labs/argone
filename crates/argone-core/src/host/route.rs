@@ -3,7 +3,7 @@
 use super::pipe::{CAPACITY, Check, Pipe};
 use super::refusal::Refusal;
 use super::request::Request;
-use super::shape::{is_stream, refusal, replace_refusal, size, total_size};
+use super::shape::{is_stream, refusal, replace_refusal, size, stream_pair, total_size};
 use super::{Call, RequestError, Source, State};
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
@@ -43,11 +43,11 @@ impl Arguments {
         let mut params = Vec::with_capacity(args.len() + 1);
         let mut streams = Vec::new();
         params.push(Val::Bool(false));
-        if args.iter().any(|value| matches!(value, Val::Tuple(_))) {
+        if args.iter().any(|value| stream_pair(value).is_some()) {
             let check = Arc::new(check());
             for value in args {
-                if let Val::Tuple(pair) = value {
-                    let pipe = Pipe::take(cx, pair, request, check.clone())?;
+                if let Some((bytes, done)) = stream_pair(value) {
+                    let pipe = Pipe::take(cx, bytes, done, request, check.clone())?;
                     streams.push((params.len(), pipe));
                     params.push(Val::Bool(false));
                 } else {
@@ -135,9 +135,7 @@ fn take_caller<'a>(cx: &Accessor<State>, args: &'a [Val]) -> wasmtime::Result<(C
 fn close(cx: &Accessor<State>, args: &[Val]) -> wasmtime::Result<()> {
     cx.with(|mut store| {
         for value in args {
-            if let Val::Tuple(pair) = value
-                && let [Val::Stream(bytes), Val::Future(done)] = pair.as_slice()
-            {
+            if let Some((bytes, done)) = stream_pair(value) {
                 bytes.clone().close(&mut store)?;
                 done.clone().close(&mut store)?;
             }
@@ -211,11 +209,7 @@ impl Import {
         let Some(host) = cx.with(|mut store| store.data_mut().host()) else {
             return Ok(refusal(&self.error, Refusal::Unavailable));
         };
-        if host
-            .access()
-            .check(&reveals.chain, &reveals.needed)
-            .is_err()
-        {
+        if !reveals.allows(&host) {
             return Ok(refusal(&self.error, Refusal::Withheld));
         }
         match answer {
@@ -248,9 +242,9 @@ impl Import {
                 replace_refusal(&self.error, &mut answer);
                 let bytes = size(&answer);
                 let reply = if let Val::Result(Ok(Some(value))) = &answer
-                    && let Val::Tuple(pair) = value.as_ref()
+                    && let Some((stream, done)) = stream_pair(value)
                 {
-                    Reply::Stream(Pipe::take(cx, pair, &request, reveals)?)
+                    Reply::Stream(Pipe::take(cx, stream, done, &request, reveals)?)
                 } else {
                     Reply::Value(answer)
                 };
