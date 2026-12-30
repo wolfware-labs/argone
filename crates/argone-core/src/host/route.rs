@@ -1,7 +1,7 @@
 //! Deliver contract imports to the provider chosen for this workbench.
 
 use super::refusal::Refusal;
-use super::shape::{is_stream, refusal, replace_refusal, size};
+use super::shape::{is_stream, refusal, replace_refusal, size, total_size};
 use super::{Call, RequestError, Source, State};
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
@@ -119,7 +119,7 @@ impl Import {
             host.access()
                 .check(&chain, &needed)
                 .map_err(|_| Refusal::NotAllowed)?;
-            let bytes = args.iter().map(size).fold(0, usize::saturating_add);
+            let bytes = total_size(args);
             let source = Source::Module {
                 caller: &sender,
                 load,
