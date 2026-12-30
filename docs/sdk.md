@@ -293,7 +293,7 @@ data. Check what took effect before repeating the call.
 | `unavailable` | No provider or no such function. Nothing ran. | When the provider offers the function |
 | `not-allowed` | A module in the chain lacks a grant. Nothing ran. | After the grants change |
 | `different-type` | Parameter names, types or results differed. Nothing ran. | Do not retry |
-| `unsupported-type` | A type cannot cross between modules. Nothing ran. | Do not retry |
+| `unsupported-type` | Reserved. The host never sends this refusal because a module with an unsupported contract type does not load. | Do not retry |
 | `interrupted` | The provider or stream writer stopped, or the provider returned a refusal, including one for an oversized answer. | Check what took effect first |
 | `answer-lost` | The provider ran but the answer could not reach you. | Do not retry |
 | `withheld` | A check failed after the provider started. | Do not retry |

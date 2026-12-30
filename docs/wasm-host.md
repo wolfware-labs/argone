@@ -172,7 +172,7 @@ services with several enabled providers and no choice, in name order.
 | `unavailable` | No single available provider, missing function, failed start or closed workbench |
 | `not-allowed` | The first grant check failed |
 | `different-type` | The two signatures differ |
-| `unsupported-type` | The host cannot carry a value of this type |
+| `unsupported-type` | Reserved. The host never sends this refusal because a module with an unsupported contract type does not load. |
 | `interrupted` | The provider stopped during the call or returned a refusal |
 | `answer-lost` | The answer did not fit the allowance |
 | `withheld` | A grant check failed before delivery of the answer or a piece of a stream |
