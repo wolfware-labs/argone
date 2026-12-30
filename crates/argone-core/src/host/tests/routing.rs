@@ -9,6 +9,7 @@ use super::support::{
 use crate::host::shape::size;
 use crate::host::{Allowance, Host, Limits, RequestError, Source};
 use argone_policy::module::{Identity, ModuleId};
+use futures_channel::oneshot;
 use futures_executor::block_on;
 use std::sync::mpsc::Receiver;
 use wasmtime::component::Val;
@@ -191,10 +192,19 @@ fn every_byte_and_the_final_result_cross_both_ways() {
     }
 }
 
-fn release_both(pauses: &Receiver<Observed>, while_paused: impl FnOnce()) {
+fn paused_ends(pauses: &Receiver<Observed>) -> (oneshot::Sender<()>, oneshot::Sender<()>) {
     let (first, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
     let (second, other) = pauses.recv_timeout(LARGE_WAIT).unwrap();
     assert_ne!(first.modules().len(), second.modules().len());
+    if first.modules().len() < second.modules().len() {
+        (resume, other)
+    } else {
+        (other, resume)
+    }
+}
+
+fn release_both(pauses: &Receiver<Observed>, while_paused: impl FnOnce()) {
+    let (resume, other) = paused_ends(pauses);
     while_paused();
     resume.send(()).unwrap();
     other.send(()).unwrap();
@@ -271,6 +281,56 @@ fn leaving_bytes_in_the_buffer_interrupts_the_stream() {
     check_final_result(&["exact-unread"]);
 }
 
+fn wait_for_pipes(host: &Host) {
+    let start = std::time::Instant::now();
+    loop {
+        let (buffers, waiting) = host.open_pipes();
+        if buffers.is_empty() && waiting == 0 {
+            return;
+        }
+        assert!(
+            start.elapsed() < WAIT,
+            "{buffers:?} bytes, {waiting} results"
+        );
+        std::thread::park_timeout(std::time::Duration::from_millis(1));
+    }
+}
+
+fn drop_passed_stream(direction: &str, full: bool) {
+    let (pair, pauses) = observed(Limits::default(), false);
+    pair.select_sender();
+    let mode = if full { "release-full" } else { "release" };
+    let name = format!("{direction}-forward-{mode}");
+    let _answer = pair.host.run_command(&pair.sender, &name);
+    let (caller, service) = paused_ends(&pauses);
+    let (writer, reader) = if direction == "upload" {
+        (caller, service)
+    } else {
+        (service, caller)
+    };
+    let (buffers, waiting) = pair.host.open_pipes();
+    assert_eq!(buffers.len(), 2);
+    assert_eq!(buffers[0] > 0, full);
+    assert_eq!(waiting, 2);
+    reader.send(()).unwrap();
+    wait_for_pipes(&pair.host);
+    let _ = writer.send(());
+}
+
+#[test]
+fn a_passed_argument_closes_when_the_reader_leaves() {
+    for full in [false, true] {
+        drop_passed_stream("upload", full);
+    }
+}
+
+#[test]
+fn a_passed_answer_closes_when_the_reader_leaves() {
+    for full in [false, true] {
+        drop_passed_stream("download", full);
+    }
+}
+
 #[test]
 fn a_module_can_pass_on_a_stream() {
     for direction in ["upload", "download"] {
@@ -278,6 +338,7 @@ fn a_module_can_pass_on_a_stream() {
         pair.select_sender();
         let sizes = format!("{direction}-forward-sizes");
         run_with_limit(&pair.host, &pair.sender, &sizes, LARGE_WAIT).unwrap();
+        wait_for_pipes(&pair.host);
         pair.check_alive(5);
 
         let name = format!("{direction}-forward-leave");

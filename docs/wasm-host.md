@@ -197,6 +197,12 @@ becomes `interrupted`. Elsewhere the same value is ordinary data.
 4. Read to the end and check the final result. There is no deadline
    for the writer to report it. The user can stop either module.
 
+A module can pass a stream on, with a separate buffer and grant check
+at each step. When the last reader drops both the stream and the final
+result, the buffers along the way close too. If a module supplied its
+own final result and kept the original, the original can then report
+`interrupted`.
+
 | Event | What the reader sees | What the writer sees |
 |---|---|---|
 | The writer finishes successfully | `ok` | All writes completed |

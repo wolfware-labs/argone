@@ -125,7 +125,9 @@ pub fn write(who: Caller, mode: &str, size: u32) -> ByteStream {
                 if mode == "interrupt" {
                     return Err(Stopped);
                 }
-                if mode.starts_with("stop-writer") || mode == "withdraw-first" {
+                if mode.starts_with("stop-writer")
+                    || matches!(mode.as_str(), "withdraw-first" | "release" | "release-full")
+                {
                     observed(who).await;
                 }
             }
@@ -176,6 +178,14 @@ async fn read_exact(who: Caller, mode: &str, size: u32, (mut bytes, finish): Byt
 pub async fn read(who: Caller, mode: &str, size: u32, mut stream: ByteStream) {
     match mode {
         mode if mode.starts_with("exact") => return read_exact(who, mode, size, stream).await,
+        "release" | "release-full" => {
+            if mode == "release" {
+                take(&mut stream.0, &data(size)).await;
+            }
+            observed(who).await;
+            drop(stream);
+            return;
+        }
         "drop" => return,
         "stop-reader" | "stop-reader-large" | "slow" | "gather" | "charge" | "writer-cancel" => {
             observed(who.copy()).await;

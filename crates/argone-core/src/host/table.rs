@@ -21,6 +21,8 @@ use futures_util::task::AtomicWaker;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
@@ -78,6 +80,10 @@ type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
 struct Workbench {
     #[cfg(test)]
     streams: Mutex<(usize, usize)>,
+    #[cfg(test)]
+    buffers: Mutex<Vec<Weak<AtomicUsize>>>,
+    #[cfg(test)]
+    results: Arc<()>,
     access: Access,
     engine: TimedEngine,
     limits: Limits,
@@ -291,6 +297,10 @@ impl Host {
         let host = Self(Arc::new(Workbench {
             #[cfg(test)]
             streams: Mutex::default(),
+            #[cfg(test)]
+            buffers: Mutex::default(),
+            #[cfg(test)]
+            results: Arc::default(),
             access,
             engine,
             limits,
@@ -717,6 +727,29 @@ impl Host {
                 report(&id, end);
             },
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_pipe(&self) -> (Arc<AtomicUsize>, Arc<()>) {
+        let held = Arc::new(AtomicUsize::new(0));
+        let mut buffers = self.0.buffers.lock().unwrap();
+        buffers.retain(|buffer| buffer.strong_count() > 0);
+        buffers.push(Arc::downgrade(&held));
+        (held, self.0.results.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_pipes(&self) -> (Vec<usize>, usize) {
+        let buffers = self
+            .0
+            .buffers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|held| held.load(Ordering::Relaxed))
+            .collect();
+        (buffers, Arc::strong_count(&self.0.results) - 1)
     }
 
     #[cfg(test)]

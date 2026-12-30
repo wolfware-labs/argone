@@ -265,6 +265,8 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
             "withdraw" | "continue" => &[131_073],
             "writer-cancel" => &[65_546],
             "leave" => &[3 << 20],
+            "release" => &[1],
+            "release-full" => &[170_000],
             "charge" | "lost" | "refused" | "withdraw-first" | "stop-writer" | "stop-reader" => {
                 &[1]
             }
