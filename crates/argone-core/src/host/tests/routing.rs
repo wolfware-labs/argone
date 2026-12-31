@@ -8,9 +8,12 @@ use super::support::{
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
-use argone_policy::module::{Identity, ModuleId};
+use argone_policy::module::{Identity, ModuleId, Owner};
+use argone_policy::signature::{PublicKey, attach, signed_message};
+use ed25519_dalek::{Signer, SigningKey};
 use futures_channel::oneshot;
 use futures_executor::block_on;
+use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
 use wasmtime::component::Val;
 
@@ -977,5 +980,31 @@ fn an_unreadable_grants_file_refuses_the_call() {
     pair.run("small").unwrap();
     std::fs::write(pair.files.grants_path(), "[").unwrap();
     assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    pair.check_alive(1);
+}
+
+#[test]
+#[ignore = "needs a build that trusts this test key"]
+fn a_module_signed_by_argone_needs_no_grant() {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let needs = (true, false);
+    let provider = provider(&mut files, "test.provider", needs, needs);
+    let path = &files.paths[&provider];
+    let unsigned = std::fs::read(path).unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = PublicKey(key.verifying_key().to_bytes());
+    let signature = key.sign(&signed_message(&unsigned).unwrap());
+    let signed = attach(&unsigned, public, &signature.to_bytes()).unwrap();
+    std::fs::write(path, signed).unwrap();
+    files.warm_guest(&provider, "provider");
+
+    let (pair, _) = Pair::open(files, sender, provider, Limits::default());
+    assert_eq!(pair.identity(&pair.provider).owner(), Owner::Argone);
+    assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
+    let network = BTreeSet::from([NETWORK.parse().unwrap()]);
+    let caller = pair.identity(&pair.sender);
+    pair.grants.grant(&caller, &network).unwrap();
+    pair.run("small").unwrap();
     pair.check_alive(1);
 }

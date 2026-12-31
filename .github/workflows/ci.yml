@@ -74,11 +74,17 @@ jobs:
           cargo test --locked -p argone-core --lib -- --exact --ignored \
             host::tests::module::the_default_limit_counts_computing_but_not_waiting | tee "$RUNNER_TEMP/host-limit.txt"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/host-limit.txt"
-      - name: Test the signer with a debug key
+      - name: Test the signer and a signed module with a debug key
         if: matrix.platform == 'Linux'
+        shell: bash
         env:
-          ARGONE_TEST_PUBLIC_KEY: "0707070707070707070707070707070707070707070707070707070707070707"
-        run: cargo test --locked -p argone-policy --lib signer
+          # The public half of the key in a_module_signed_by_argone_needs_no_grant.
+          ARGONE_TEST_PUBLIC_KEY: "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+        run: |
+          cargo test --locked -p argone-policy --lib signer
+          cargo test --locked -p argone-core --lib -- --exact --ignored \
+            host::tests::routing::a_module_signed_by_argone_needs_no_grant | tee "$RUNNER_TEMP/signed-module.txt"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/signed-module.txt"
       - name: Build the workspace
         run: cargo build --locked --workspace
       - name: Check that a release build refuses a test key
