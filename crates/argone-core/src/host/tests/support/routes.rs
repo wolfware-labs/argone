@@ -2,7 +2,7 @@
 
 use super::guest::guest;
 use super::notes::MANIFEST;
-use super::{Files, Reports};
+use super::{Files, PING, Reports};
 use crate::host::{Host, Limits, engine};
 use argone_policy::access::Access;
 use argone_policy::chain::Chain;
@@ -54,6 +54,13 @@ pub fn sender(files: &mut Files) -> ModuleId {
         "contracts",
         &format!("capabilities = ['{NETWORK}']\n{MANIFEST}"),
     )
+}
+
+pub fn with_network(files: &mut Files, name: &str, declarations: &str) -> ModuleId {
+    let manifest = format!(
+        "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']\n{declarations}"
+    );
+    files.add_packed(&wat::parse_str(PING).unwrap(), &manifest)
 }
 
 fn renamed(name: &str, from: &str, to: &str) -> Vec<u8> {

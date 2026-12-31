@@ -1,7 +1,7 @@
 //! Check manifest subscriptions, delivery and the separate event budget.
 
 use super::loop_wait::LOOP_WAIT;
-use super::support::routes::NETWORK;
+use super::support::routes::{NETWORK, with_network};
 use super::support::{
     Caller, Files, PING, WAIT, command, contract, open, ping_call, wait, without_caller,
 };
@@ -161,7 +161,6 @@ fn assert_refused(host: &Host, publisher: &Caller, event: &str) {
 
 fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
     let mut files = Files::new();
-    let bytes = wat::parse_str(PING).unwrap();
     let changed = contract("changed");
     let needs = |check| if check { &[NETWORK][..] } else { &[] };
     let publisher = format!(
@@ -170,12 +169,11 @@ fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
         needs(reveals)
     );
     let subscriber = format!("subscriptions=['{changed}']");
-    let ids = [("a", &publisher), ("b", &subscriber), ("c", &subscriber)].map(|(name, declaration)| {
-        let manifest = format!(
-            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']\n{declaration}"
-        );
-        files.add_packed(&bytes, &manifest)
-    });
+    let ids = [
+        with_network(&mut files, "a", &publisher),
+        with_network(&mut files, "b", &subscriber),
+        with_network(&mut files, "c", &subscriber),
+    ];
     let (host, _) = open(&files);
     (files, host, ids)
 }

@@ -948,24 +948,17 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
-    use routes::NETWORK;
+    use routes::{NETWORK, with_network};
 
     let changed = contract("changed");
     let unlisted = contract("unlisted");
     let mut files = Files::new();
-    let bytes = wat::parse_str(PING).unwrap();
-    let mut add = |name: &str, declaration: &str| {
-        let manifest = format!(
-            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']\n{declaration}"
-        );
-        files.add_packed(&bytes, &manifest)
-    };
     let event =
         format!("events=[{{name='{changed}',requires=['{NETWORK}'],reveals=['{NETWORK}']}}]");
-    let publisher = add("publisher", &event);
+    let publisher = with_network(&mut files, "publisher", &event);
     let subscription = format!("subscriptions=['{changed}']");
     let subscribers: BTreeSet<_> = (0..8)
-        .map(|i| add(&format!("listener{i}"), &subscription))
+        .map(|i| with_network(&mut files, &format!("listener{i}"), &subscription))
         .collect();
     let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (load, chain) = source(&host, &publisher);

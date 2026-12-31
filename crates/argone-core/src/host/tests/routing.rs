@@ -1,7 +1,9 @@
 //! Exercise the contract router with two independent module stores.
 
 use super::contracts::{LARGE_WAIT, keep, run_with_limit};
-use super::support::routes::{NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender};
+use super::support::routes::{
+    NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender, with_network,
+};
 use super::support::{
     Caller, Files, PING, WAIT, command, number_call, open, ping_with_exports, resource_imports,
     wait, within_limit, without_caller,
@@ -708,9 +710,7 @@ fn with_third_caller(requires: bool, reveals: bool) -> (Pair, Caller, Receiver<O
     let sender = sender(&mut files);
     let needs = (requires, reveals);
     let provider = provider(&mut files, "test.provider", needs, needs);
-    let third = files.add_packed(&wat::parse_str(PING).unwrap(), &format!(
-        "id='test.third'\nname='Third'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']"
-    ));
+    let third = with_network(&mut files, "third", "");
     let (pair, calls) = Pair::open(files, sender, provider, Limits::default());
     let third = Caller::get(&pair.host, &third);
     (pair, third, calls)
