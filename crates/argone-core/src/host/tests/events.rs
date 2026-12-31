@@ -234,6 +234,112 @@ fn an_unreadable_grants_file_refuses_the_event() {
     assert!(!host.running().contains_key(&c));
 }
 
+#[cfg(unix)]
+mod changes_during_grant_reads {
+    use super::super::support::within;
+    use super::{
+        Caller, Files, Host, RequestError, Selection, WAIT, contract, grant, guarded, receive,
+        send, without_caller,
+    };
+    use std::collections::BTreeSet;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::process::Command;
+    use std::sync::mpsc::{self, Receiver};
+    use std::thread;
+
+    /// Opening the writing end of the FIFO waits for the host to open the reading end.
+    fn hold_next_read(files: &Files) -> Receiver<File> {
+        let path = files.grants_path();
+        let pipe = path.with_extension("pipe");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::rename(pipe, &path).unwrap();
+        let (opened, held) = mpsc::channel();
+        thread::spawn(move || opened.send(OpenOptions::new().write(true).open(path).unwrap()));
+        held
+    }
+
+    /// Replace the FIFO before releasing the reader so the next check opens a regular file.
+    fn restore(files: &Files, text: &[u8]) {
+        let path = files.grants_path();
+        let next = path.with_extension("next");
+        fs::write(&next, text).unwrap();
+        fs::rename(next, path).unwrap();
+    }
+
+    #[test]
+    fn a_publisher_that_ends_during_the_reads_cannot_publish() {
+        let results = [Host::stop, Host::restart].map(|end| {
+            let (files, host, [a, b, c]) = guarded(true, true);
+            let caller = Caller::get(&host, &a);
+            grant(&files, &host, &[&a, &b, &c]);
+            let text = fs::read(files.grants_path()).unwrap();
+            within(move || {
+                thread::scope(|scope| {
+                    let held = hold_next_read(&files);
+                    let publish = scope.spawn(|| {
+                        host.publish(
+                            &contract("changed"),
+                            &a,
+                            caller.load,
+                            &caller.chain,
+                            1,
+                            |_| without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) }))),
+                        )
+                    });
+                    let mut writer = held.recv_timeout(WAIT).unwrap();
+                    restore(&files, &text);
+                    end(&host, &a);
+                    writer.write_all(&text).unwrap();
+                    drop(writer);
+                    let result = publish.join().unwrap();
+                    let running = host.running();
+                    (result, running.contains_key(&b), running.contains_key(&c))
+                })
+            })
+        });
+        assert_eq!(results, [(Err(RequestError::Unavailable), false, false); 2]);
+    }
+
+    #[test]
+    fn a_subscriber_turned_on_during_the_reads_gets_nothing() {
+        let (files, host, [a, b, c]) = guarded(true, true);
+        grant(&files, &host, &[&a, &c]);
+        let text = fs::read(files.grants_path()).unwrap();
+        let mut selection = Selection {
+            enabled: BTreeSet::from([a.clone(), c.clone()]),
+            ..Selection::default()
+        };
+        host.select(&selection);
+        let caller = Caller::get(&host, &a);
+        within(move || {
+            thread::scope(|scope| {
+                let first = hold_next_read(&files);
+                let publish = scope.spawn(|| send(&host, &caller, "changed", 1));
+                let mut publisher = first.recv_timeout(WAIT).unwrap();
+                let second = hold_next_read(&files);
+                publisher.write_all(&text).unwrap();
+                drop(publisher);
+
+                let mut subscriber = second.recv_timeout(WAIT).unwrap();
+                restore(&files, &text);
+                selection.enabled.insert(b.clone());
+                host.select(&selection);
+                subscriber.write_all(&text).unwrap();
+                drop(subscriber);
+                assert_eq!(receive(&publish.join().unwrap()).receiver, c);
+                assert!(!host.running().contains_key(&b));
+            })
+        });
+    }
+}
+
 #[test]
 fn an_event_starts_its_subscriber() {
     let (_files, host, caller, b) = start(Limits::default());
