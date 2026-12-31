@@ -71,9 +71,24 @@ fn installed_modules() {{
         self.assertIn("1 passed", self.tool("test", "first").stdout)
         self.assertIn("installed_modules", self.tool("test", "second", code=1).stdout)
 
+    def test_copies_tracked_files(self):
+        self.expect_modules("second")
+        subprocess.run(["git", "add", "."], cwd=self.root, env=self.env, check=True)
+        self.assertIn("1 passed", self.tool("test", "first").stdout)
+
     def test_finds_a_file_taken_from_a_module(self):
         (self.root / "features/first/message.txt").write_text("hello")
         self.app.write_text('pub const MESSAGE: &str = include_str!("../../../features/first/message.txt");\n')
+        self.assertIn("message.txt", self.tool("test", "first", code=1).stderr)
+        self.tool("test", "second")
+
+    def test_finds_a_file_only_the_normal_build_takes(self):
+        (self.root / "features/first/message.txt").write_text("hello")
+        self.app.with_name("main.rs").write_text("""
+#[cfg(not(test))]
+const _: &str = include_str!("../../../features/first/message.txt");
+fn main() {}
+""")
         self.assertIn("message.txt", self.tool("test", "first", code=1).stderr)
         self.tool("test", "second")
 
