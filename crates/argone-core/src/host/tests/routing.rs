@@ -301,7 +301,7 @@ fn leaving_bytes_in_the_buffer_interrupts_the_stream() {
     check_final_result(&["exact-unread"]);
 }
 
-fn wait_for_pipes(host: &Host, expected: &[usize], results: usize) {
+pub(super) fn wait_for_pipes(host: &Host, expected: &[usize], results: usize) {
     let start = std::time::Instant::now();
     loop {
         let (buffers, waiting) = host.open_pipes();

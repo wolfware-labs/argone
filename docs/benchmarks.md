@@ -143,6 +143,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.route.stream.granted` | Repeat the two transfers with grant checks for both plugins |
 | `host.route.stream.tiny.plain` | Write 64 KiB one byte at a time while the reader keeps reading, without required capabilities |
 | `host.route.stream.tiny` | Repeat the one-byte writes with a grants file just under 1 MiB |
+| `host.native.open` | Open a workbench with a linked provider, refuse a file under its ID and look up the provider |
+| `host.native.call` | Send one number to a linked provider and check the reply |
+| `host.native.values` | Send 10,000 records with text to a linked provider and verify the returned records |
+| `host.native.stream` | Send and verify 1 MiB in each direction between a WebAssembly module and a linked provider |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
@@ -151,6 +155,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.publish.stale` | Refuse an event from a stopped run |
 | `host.activity.8` | Read activity for eight modules with 64 unanswered requests each |
 | `host.activity.canceled` | Read the same activity after all callers give up while the work continues |
+| `host.activity.native` | Read activity for one module with 64 unanswered calls to one linked provider |
 | `host.call.panic` | Wait for a failure report after a panic whose payload also panics on drop |
 | `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
 | `host.memory.grow` | Grow linear memory by one page within the module's memory budget |

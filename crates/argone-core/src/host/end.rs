@@ -116,7 +116,7 @@ impl<T> Drop for Guarded<T> {
     }
 }
 
-fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
+pub(super) fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
         if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
             // The second payload's destructor could panic too.

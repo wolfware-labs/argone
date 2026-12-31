@@ -3,12 +3,14 @@
 use super::activity::{self, Activity, Running};
 use super::log::{Log, Output};
 use super::module::Mailbox;
+use super::native::{Linked, Native};
 use super::permit::Budget;
 use super::request::{Caller, Request};
 use super::{
     Answer, Call, CodeCache, Ended, Limits, Module, Permit, Permits, RequestError, State,
     TimedEngine, contract, start,
 };
+use argone_abi::Callers;
 use argone_policy::access::Access;
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
@@ -60,13 +62,15 @@ impl From<RequestError> for StartError {
     }
 }
 
-/// The files, initial selection and grants for one workbench.
+/// The files, linked modules, initial selection and grants for one workbench.
 pub struct Modules {
+    /// Linked modules indexed by ID. A file with the same ID is refused.
+    pub native: BTreeMap<ModuleId, Native>,
     /// Module files indexed by their expected IDs.
     pub files: BTreeMap<ModuleId, PathBuf>,
     /// Enabled modules and any choices among service providers.
     pub selection: Selection,
-    /// The host registers each verified file with this grants store.
+    /// The host registers each linked module and each verified file with this grants store.
     pub access: Access,
 }
 
@@ -84,7 +88,9 @@ struct Workbench {
     buffers: Mutex<Vec<Weak<AtomicUsize>>>,
     #[cfg(test)]
     results: Arc<()>,
-    access: Access,
+    access: Arc<Access>,
+    callers: Callers,
+    native: BTreeMap<ModuleId, Arc<Linked>>,
     engine: TimedEngine,
     limits: Limits,
     code: Option<Arc<CodeCache>>,
@@ -99,15 +105,23 @@ struct Table {
     entries: BTreeMap<ModuleId, Entry>,
 }
 
+pub(super) struct Service {
+    pub identity: Identity,
+    pub contract: Contract,
+    pub native: Option<Arc<Linked>>,
+}
+
 impl Table {
     fn subscribers(&self, event: &str) -> impl Iterator<Item = &ModuleId> {
         self.registry.available().filter(move |id| {
-            self.entries[*id]
-                .file
-                .manifest()
-                .subscriptions
-                .iter()
-                .any(|name| name.as_str() == event)
+            self.entries.get(*id).is_some_and(|entry| {
+                entry
+                    .file
+                    .manifest()
+                    .subscriptions
+                    .iter()
+                    .any(|name| name.as_str() == event)
+            })
         })
     }
 
@@ -254,6 +268,7 @@ impl Host {
     ) -> (Self, Vec<(ModuleId, FileError)>) {
         let Modules {
             files,
+            native,
             selection,
             mut access,
         } = modules;
@@ -263,7 +278,18 @@ impl Host {
         let mut errors = Vec::new();
         let mut catalog = BTreeMap::new();
         let mut entries = BTreeMap::new();
+        let mut linked = BTreeMap::new();
+        for (id, module) in native {
+            access.add_built_in(id.clone());
+            let module = Linked::new(id.clone(), module, limits.unfinished);
+            catalog.insert(id.clone(), module.services());
+            linked.insert(id, Arc::new(module));
+        }
         for (id, path) in files {
+            if linked.contains_key(&id) {
+                errors.push((id, FileError::BuiltInId));
+                continue;
+            }
             match ModuleFile::read(path, &id, &keys, limits.file) {
                 Ok(file) => {
                     access.add(file.identity(), file.manifest().capabilities.clone());
@@ -301,7 +327,9 @@ impl Host {
             buffers: Mutex::default(),
             #[cfg(test)]
             results: Arc::default(),
-            access,
+            access: Arc::new(access),
+            callers: Callers::default(),
+            native: linked,
             engine,
             limits,
             code: code.map(Arc::new),
@@ -313,14 +341,15 @@ impl Host {
         (host, errors)
     }
 
-    /// Verified identities and declarations of enabled modules in ID order, even before they run.
+    /// Verified identities and manifests of enabled module files in ID order, even before they run.
     pub fn manifests(&self) -> Vec<(Identity, Manifest)> {
         let table = self.0.table.lock().unwrap();
         table
             .registry
             .enabled()
-            .map(|id| {
-                let file = &table.entries[id].file;
+            .filter_map(|id| table.entries.get(id))
+            .map(|entry| {
+                let file = &entry.file;
                 (file.identity().clone(), file.manifest().clone())
             })
             .collect()
@@ -338,19 +367,34 @@ impl Host {
         })
     }
 
-    pub(super) fn provider(&self, service: &ContractName) -> Option<(Identity, Contract)> {
+    pub(super) fn provider(&self, service: &ContractName) -> Option<Service> {
         let table = self.0.table.lock().unwrap();
         let id = table.registry.provider(service.as_str())?;
+        if let Some(native) = self.0.native.get(id) {
+            return Some(Service {
+                identity: native.identity.clone(),
+                contract: native.contract(service)?.clone(),
+                native: Some(native.clone()),
+            });
+        }
         let file = &table.entries[id].file;
         let contract = file
             .manifest()
             .services
             .iter()
             .find(|item| item.name == *service)?;
-        Some((file.identity().clone(), contract.clone()))
+        Some(Service {
+            identity: file.identity().clone(),
+            contract: contract.clone(),
+            native: None,
+        })
     }
 
-    pub(super) fn access(&self) -> &Access {
+    pub(super) fn native_callers(&self) -> &Callers {
+        &self.0.callers
+    }
+
+    pub(super) fn access(&self) -> &Arc<Access> {
         &self.0.access
     }
 
@@ -475,7 +519,12 @@ impl Host {
             })
             .collect();
         drop(table);
-        activity::snapshot(running, self.0.limits.unfinished, self.0.engine.now())
+        activity::snapshot(
+            running,
+            &self.0.native,
+            self.0.limits.unfinished,
+            self.0.engine.now(),
+        )
     }
 
     /// Stop and start the module only when the user asks. Restarting loses
@@ -604,6 +653,26 @@ impl Host {
         Box::pin(awaited)
     }
 
+    pub(super) fn native_request(
+        &self,
+        provider: &Linked,
+        caller: &ModuleId,
+        load: LoadId,
+        bytes: usize,
+        buffers: usize,
+    ) -> Result<Arc<Request>, RequestError> {
+        let table = self.0.table.lock().unwrap();
+        let sender = table.current(caller, load)?;
+        let provider_id = provider.identity.id();
+        if !table.registry.available().any(|id| id == provider_id) {
+            return Err(RequestError::Unavailable);
+        }
+        let permit = sender
+            .account
+            .take_with_buffers(provider_id.clone(), bytes, buffers)?;
+        provider.requests.reserve(permit)
+    }
+
     fn prepare(
         &self,
         table: &mut Table,
@@ -652,6 +721,9 @@ impl Host {
     }
 
     fn start(&self, table: &mut Table, id: &ModuleId, cause: Cause) -> Result<(), StartError> {
+        if !table.entries.contains_key(id) {
+            return Err(RequestError::Unavailable.into());
+        }
         match table.registry.begin_load(id, cause) {
             Start::NotEnabled | Start::Down => Err(RequestError::Unavailable.into()),
             Start::Active | Start::Loading => Ok(()),

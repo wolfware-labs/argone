@@ -296,6 +296,17 @@ async fn run(who: Caller, command: &str) -> Result<(), Refusal> {
         }
         "wrong-stream" => copies::download(who).await.map(drop),
         "alive" => Ok(()),
+        "cancel-number" => {
+            let mut call = Box::pin(values::number(who.copy(), 42));
+            std::future::poll_fn(|cx| {
+                assert!(call.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            bindings::observed(who).await;
+            drop(call);
+            Ok(())
+        }
         "patch" => {
             assert_eq!(copies::number(who, 21).await?, 21);
             Ok(())

@@ -27,6 +27,28 @@ pub struct Pair {
 
 pub type Observed = (Chain, oneshot::Sender<()>);
 
+pub fn link_observed(
+    send: mpsc::Sender<Observed>,
+) -> impl Fn(&mut wasmtime::component::Linker<crate::host::State>) -> wasmtime::Result<()> + Send + Sync
+{
+    move |linker| {
+        let send = send.clone();
+        linker
+            .root()
+            .func_wrap_concurrent("observed", move |cx, (who,): (Resource<Chain>,)| {
+                let send = send.clone();
+                Box::pin(async move {
+                    let chain = cx.with(|mut store| store.data_mut().take_caller(who))?;
+                    let (resume, pause) = oneshot::channel();
+                    if send.send((chain, resume)).is_ok() {
+                        let _ = pause.await;
+                    }
+                    Ok(())
+                })
+            })
+    }
+}
+
 pub fn sender(files: &mut Files) -> ModuleId {
     files.add_plugin(
         "contracts",
@@ -95,14 +117,18 @@ commands = [{{ id = "calls", label = "Calls", requires = [], reveals = [] }}]
     files.add_component("provider", bytes, &manifest)
 }
 
+pub fn versioned_sender(files: &mut Files, import: &str) -> ModuleId {
+    files.add_component(
+        "contracts",
+        &renamed("contracts", "argone:test/copies@0.1.0", import),
+        MANIFEST,
+    )
+}
+
 impl Pair {
     pub fn version(import: &str, export: &str) -> Self {
         let mut files = Files::new();
-        let sender = files.add_component(
-            "contracts",
-            &renamed("contracts", "argone:test/copies@0.1.0", import),
-            MANIFEST,
-        );
+        let sender = versioned_sender(&mut files, import);
         let provider = provider_at(
             &mut files,
             "test.provider",
@@ -142,22 +168,7 @@ impl Pair {
         limits: Limits,
     ) -> (Self, Receiver<Observed>, Reports) {
         let (send, observed) = mpsc::channel();
-        let (host, reports) = files.open(engine().unwrap(), limits, move |linker| {
-            let send = send.clone();
-            linker
-                .root()
-                .func_wrap_concurrent("observed", move |cx, (who,): (Resource<Chain>,)| {
-                    let send = send.clone();
-                    Box::pin(async move {
-                        let chain = cx.with(|mut store| store.data_mut().take_caller(who))?;
-                        let (resume, pause) = oneshot::channel();
-                        if send.send((chain, resume)).is_ok() {
-                            let _ = pause.await;
-                        }
-                        Ok(())
-                    })
-                })
-        });
+        let (host, reports) = files.open(engine().unwrap(), limits, link_observed(send));
         let mut grants = files.access();
         for (identity, manifest) in host.manifests() {
             grants.add(&identity, manifest.capabilities);

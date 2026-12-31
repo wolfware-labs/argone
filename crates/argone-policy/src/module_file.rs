@@ -26,6 +26,8 @@ pub struct ModuleFile {
 /// Why the workbench could not open or start a module.
 #[derive(Debug)]
 pub enum FileError {
+    /// A linked module already owns the configured ID.
+    BuiltInId,
     /// Opening or reading the file failed.
     Io(io::Error),
     /// The file exceeds the host's byte limit.
@@ -45,6 +47,7 @@ pub enum FileError {
 impl fmt::Display for FileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::BuiltInId => f.write_str("the module ID belongs to a built-in module"),
             Self::Io(error) => error.fmt(f),
             Self::TooLarge => f.write_str("the module file exceeds the size limit"),
             Self::Signature(error) => error.fmt(f),
