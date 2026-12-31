@@ -1,18 +1,23 @@
 //! Exercise a workbench using only the public host interface.
 
-use crate::host::{Answer, Call, CodeCache, Ended, Host, Limits, Source, State, TimedEngine};
+use crate::host::{
+    Answer, Call, CodeCache, Ended, Host, Limits, Modules, Source, State, TimedEngine,
+};
+use argone_policy::access::Access;
+use argone_policy::chain::Chain;
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
+use argone_policy::registry::Selection;
 use futures_executor::block_on;
 use futures_util::future::BoxFuture;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-use wasmtime::component::{Accessor, Instance, Linker};
+use wasmtime::component::{Accessor, Instance, Linker, Resource};
 
 /// Leave room for several failed waits before the mutation runner stops the suite.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -22,11 +27,18 @@ pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static)
 }
 
 pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    within_limit(WAIT, work)
+}
+
+pub fn within_limit<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
     });
-    receive.recv_timeout(WAIT).unwrap()
+    receive.recv_timeout(limit).unwrap()
 }
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
@@ -75,17 +87,49 @@ impl Files {
     }
 
     pub fn add_bytes(&mut self, name: &str, bytes: &[u8], events: &[&str]) -> ModuleId {
-        let id: ModuleId = format!("test.{name}").parse().unwrap();
-        let path = self.directory.join(format!("{id}.wasm"));
         let events: Vec<_> = events.iter().map(|name| contract(name)).collect();
+        self.write(name, bytes, &format!("subscriptions={events:?}\n"))
+    }
+
+    pub fn add_provider(&mut self, name: &str, component: &str) -> ModuleId {
         let ping = contract("ping");
+        let service = format!("[[services]]\nname='{ping}'\nrequires=[]\nreveals=[]\n");
+        self.write(name, &wat::parse_str(component).unwrap(), &service)
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8], declarations: &str) -> ModuleId {
         let text = format!(
-            "id='{id}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nsubscriptions={events:?}\n\
-             [[services]]\nname='{ping}'\nrequires=[]\nreveals=[]\n"
+            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\n{declarations}"
         );
+        self.add_packed(bytes, &text)
+    }
+
+    pub fn add_packed(&mut self, bytes: &[u8], text: &str) -> ModuleId {
+        let id = manifest::parse(text.as_bytes()).unwrap().id;
+        let path = self.directory.join(format!("{id}.wasm"));
         fs::write(&path, manifest::embed(bytes, text.as_bytes()).unwrap()).unwrap();
         self.paths.insert(id.clone(), path);
         id
+    }
+
+    pub fn grants_path(&self) -> PathBuf {
+        self.directory.join("private").join("grants.toml")
+    }
+
+    pub fn access(&self) -> Access {
+        Access::new(self.grants_path())
+    }
+
+    pub fn modules(&self, enabled: BTreeSet<ModuleId>) -> Modules {
+        Modules {
+            files: self.paths.clone(),
+            native: BTreeMap::new(),
+            selection: Selection {
+                enabled,
+                ..Selection::default()
+            },
+            access: self.access(),
+        }
     }
 
     pub fn open(
@@ -94,11 +138,25 @@ impl Files {
         limits: Limits,
         link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
     ) -> (Host, Reports) {
+        self.open_with_modules(
+            engine,
+            limits,
+            self.modules(self.paths.keys().cloned().collect()),
+            link,
+        )
+    }
+
+    pub fn open_with_modules(
+        &self,
+        engine: TimedEngine,
+        limits: Limits,
+        modules: Modules,
+        link: impl Fn(&mut Linker<State>) -> wasmtime::Result<()> + Send + Sync + 'static,
+    ) -> (Host, Reports) {
         let (send, reports) = mpsc::channel();
         let (host, errors) = Host::new(
             engine,
-            self.paths.clone(),
-            &self.paths.keys().cloned().collect(),
+            modules,
             limits,
             self.code
                 .clone()
@@ -153,19 +211,186 @@ pub fn without_caller<T: 'static>(call: PlainCall<T>) -> Call<T> {
 }
 
 pub fn ping_call() -> Call<u32> {
-    without_caller(Box::new(|accessor, instance| {
+    number_call("ping")
+}
+
+pub fn number_call(name: &'static str) -> Call<u32> {
+    without_caller(Box::new(move |accessor, instance| {
         Box::pin(async move {
-            let ping = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, "ping"))?;
-            let (result,) = ping.call_concurrent(accessor, ()).await?;
+            let function = accessor.with(|cx| instance.get_typed_func::<(), (u32,)>(cx, name))?;
+            let (result,) = function.call_concurrent(accessor, ()).await?;
             Ok((result, 4))
         })
     }))
 }
 
+pub fn swap_call() -> Call<Chain> {
+    Box::new(|cx, instance, caller| {
+        Box::pin(async move {
+            let swap = cx.with(|ctx| {
+                instance.get_typed_func::<(Resource<Chain>,), (Resource<Chain>,)>(ctx, "swap")
+            })?;
+            let (copy,) = swap.call_concurrent(cx, (caller,)).await?;
+            let chain = cx.with(|mut ctx| ctx.data_mut().take_caller(copy))?;
+            Ok((chain, 0))
+        })
+    })
+}
+
 pub const PING: &str = r#"(component
     (core module $m (func (export "ping") (result i32) i32.const 42))
     (core instance $i (instantiate $m))
-    (func (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+    (func $ping (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
+
+pub fn ping_with_exports(exports: &str) -> String {
+    let ping = PING.strip_suffix(')').unwrap();
+    format!("{ping}\n{exports})")
+}
+
+pub fn command_interface(exports: &str) -> String {
+    ping_with_exports(&format!(
+        r#"(core module $commands
+            (func (export "run") (result i32) i32.const 0)
+            (func (export "callback") (param i32 i32 i32) (result i32) i32.const 0))
+        (core instance $commands (instantiate $commands))
+        (func $run async (canon lift (core func $commands "run")
+            async (callback (core func $commands "callback"))))
+        (instance $interface {exports})
+        (export "argone:core/commands@0.1.0" (instance $interface))"#
+    ))
+}
+
+pub const CONTRACT_TYPES: &str = r#"
+    (import "argone:core/callers@0.1.0" (instance $callers
+        (export "caller" (type (sub resource)))))
+    (alias export $callers "caller" (type $caller))
+    (type $cases (enum "busy" "too-large" "unavailable" "not-allowed" "different-type"
+        "unsupported-type" "interrupted" "answer-lost" "withheld"))
+    (import "argone:core/contracts@0.1.0" (instance $contracts
+        (export "refusal" (type (eq $cases)))))
+    (alias export $contracts "refusal" (type $refusal))"#;
+
+pub fn imported_resources(own: usize) -> String {
+    let exports = |range: std::ops::Range<usize>| {
+        range
+            .map(|n| format!(r#"(export "handle{n}" (type (sub resource)))"#))
+            .collect::<String>()
+    };
+    let first = exports(0..own / 2);
+    let rest = exports(own / 2..own);
+    ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "argone:test/first@0.1.0" (instance $first {first}))
+        (alias export $first "handle0" (type $shared))
+        (import "argone:test/rest@0.1.0" (instance
+            (export "caller" (type (eq $caller)))
+            (export "shared" (type (eq $shared)))
+            {rest}))"#
+    ))
+}
+
+pub fn resource_imports() -> String {
+    let types = CONTRACT_TYPES.replace(
+        r#"(export "caller" (type (sub resource)))"#,
+        r#"(export "caller" (type $made (sub resource)))
+        (export "begin" (func (result (own $made))))"#,
+    );
+    ping_with_exports(&format!(
+        r#"{types}
+        (import "argone:test/values@0.1.0" (instance $values
+            (export "caller" (type $who (eq $caller)))
+            (export "refusal" (type $no (eq $refusal)))
+            (export "handle" (type (sub resource)))
+            (export "number" (func async (param "who" (own $who)) (param "value" u32)
+                (result (result u32 (error $no)))))))
+        (alias export $values "handle" (type $handle))
+        (import "argone:test/things@0.1.0" (instance
+            (export "handle" (type (eq $handle)))
+            (export "other" (type (sub resource)))))
+        (core module $memory (memory (export "memory") 1))
+        (core instance $memory (instantiate $memory))
+        (core func $begin (canon lower (func $callers "begin")))
+        (core func $number (canon lower (func $values "number")
+            (memory (core memory $memory "memory"))))
+        (core module $call
+            (import "" "memory" (memory 1))
+            (import "" "begin" (func $begin (result i32)))
+            (import "" "number" (func $number (param i32 i32 i32)))
+            (func (export "call") (result i32)
+                (call $number (call $begin) (i32.const 42) (i32.const 8))
+                (if (i32.load8_u (i32.const 8)) (then unreachable))
+                (i32.load (i32.const 12))))
+        (core instance $call (instantiate $call (with "" (instance
+            (export "memory" (memory $memory "memory"))
+            (export "begin" (func $begin))
+            (export "number" (func $number))))))
+        (func (export "call") async (result u32) (canon lift (core func $call "call")))"#
+    ))
+}
+
+pub const ALL_TYPES: &str = r#"
+    (type $choice-type (variant (case "missing") (case "value" (option (list string)))))
+    (import "choice" (type $choice (eq $choice-type)))
+    (type $data-type (record
+        (field "flag" bool) (field "count" u32) (field "index" u64)
+        (field "change" s32) (field "distance" s64) (field "ratio" f64)
+        (field "choice" $choice) (field "status" (result bool (error $refusal)))))
+    (import "data" (type $data (eq $data-type)))
+    (type $bytes (tuple (stream u8) (future (result (error $refusal)))))"#;
+
+pub const ALL_VALUES: &str = r#"async (param "who" (own $caller)) (param "data" $data)
+    (param "bytes" $bytes) (param "more" $bytes) (result (result $bytes (error $refusal)))"#;
+
+pub fn service(signature: &str, flat: &str) -> String {
+    let asynchronous = if signature.starts_with("async") {
+        r#"async (callback (core func $service "callback"))"#
+    } else {
+        ""
+    };
+    format!(
+        r#"(core module $service
+            (memory (export "memory") 1)
+            (func (export "realloc") (param i32 i32 i32 i32) (result i32) unreachable)
+            (func (export "ping") (param {flat}) (result i32) unreachable)
+            (func (export "callback") (param i32 i32 i32) (result i32) unreachable))
+        (core instance $service (instantiate $service))
+        (func $service {signature}
+            (canon lift (core func $service "ping")
+                (memory (core memory $service "memory"))
+                (realloc (core func $service "realloc")) {asynchronous}))"#
+    )
+}
+
+pub fn contract_ping(exports: &str) -> String {
+    let ping = service(
+        r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#,
+        "i32",
+    );
+    ping_with_exports(&format!("{CONTRACT_TYPES}{ping}{exports}"))
+}
+
+pub fn provider(contracts: &[&str]) -> String {
+    let mut exports = String::from(r#"(instance $contract (export "ping" (func $service)))"#);
+    for name in contracts {
+        exports.push_str(&format!(r#"(export "{name}" (instance $contract))"#));
+    }
+    contract_ping(&exports)
+}
+
+pub const PING_NAME: &str = "argone:test/ping@0.1.0";
+pub const BARE_PING: &str = r#"(export "argone:test/ping@0.1.0" (func $ping))"#;
+pub const NESTED_PING: &str = r#"
+    (instance $inner (export "ping" (func $service)))
+    (instance $outer (export "inner" (instance $inner)))
+    (export "argone:test/ping@0.1.0" (instance $outer))"#;
+pub const PING_WITH_TYPES: &str = r#"
+    (type $number u32)
+    (type $handle (resource (rep i32)))
+    (instance $contract
+        (export "number" (type $number))
+        (export "handle" (type $handle))
+        (export "ping" (func $service)))
+    (export "argone:test/ping@0.1.0" (instance $contract))"#;
 
 pub const ASYNC: &str = r#"(component
     (import "record" (func $record async))
@@ -231,15 +456,22 @@ pub const CALLERS: &str = r#"(component
     (type $core (instance
         (export "caller" (type (sub resource)))
         (type $owned (own 0))
+        (export "[method]caller.copy" (func (param "self" (borrow 0)) (result $owned)))
         (export "begin" (func (result $owned)))))
-    (import "argone:test/core" (instance $core (type $core)))
+    (import "argone:core/callers@0.1.0" (instance $core (type $core)))
     (alias export $core "caller" (type $caller))
+    (alias export $core "[method]caller.copy" (func $copy))
     (alias export $core "begin" (func $begin))
+    (core func $copy (canon lower (func $copy)))
     (core func $begin (canon lower (func $begin)))
     (core func $drop (canon resource.drop $caller))
     (core module $m
         (import "" "begin" (func $begin (result i32)))
+        (import "" "copy" (func $copy (param i32) (result i32)))
         (import "" "drop" (func $drop (param i32)))
+        (func (export "swap") (param i32) (result i32)
+            local.get 0 call $copy
+            local.get 0 call $drop)
         (func (export "start") (result i32) call $begin)
         (func (export "ping") (result i32) call $begin call $drop i32.const 42)
         (func (export "release") (param i32) local.get 0 call $drop)
@@ -250,7 +482,10 @@ pub const CALLERS: &str = r#"(component
                 (br_if $again (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))))
     (core instance $i (instantiate $m (with "" (instance
         (export "begin" (func $begin))
+        (export "copy" (func $copy))
         (export "drop" (func $drop))))))
+    (func (export "swap") (param "handle" (own $caller)) (result (own $caller))
+        (canon lift (core func $i "swap")))
     (func (export "start") (result (own $caller)) (canon lift (core func $i "start")))
     (func (export "ping") (result u32) (canon lift (core func $i "ping")))
     (func (export "keep") (param "handle" (own $caller)) (result u32)

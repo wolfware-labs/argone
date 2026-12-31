@@ -4,10 +4,11 @@ use super::log::Log;
 use super::table::Origin;
 use super::timers::Timers;
 use super::{Host, Limits};
+use argone_abi::{LABEL_BYTES, VALUE_BYTES};
 use argone_policy::module::Identity;
 use argone_policy::registry::LoadId;
 use std::sync::Arc;
-use wasmtime::component::ResourceTable;
+use wasmtime::component::{ResourceTable, Val};
 use wasmtime::{Engine, ResourceLimiter, Result, Store};
 
 /// Per-module store data shared by host functions.
@@ -61,6 +62,7 @@ impl Limits {
             .expect("the host engine enables concurrency")
             .set_max_capacity(self.async_entries);
         // Allow the host to refuse data above one peer's share before Wasmtime traps.
+        const _: () = assert!(size_of::<Val>() + 2 * LABEL_BYTES <= 2 * VALUE_BYTES);
         store.set_hostcall_fuel(self.requests.bytes_per_peer.saturating_mul(2));
         store.set_epoch_deadline(1);
         store

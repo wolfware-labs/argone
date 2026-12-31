@@ -1,5 +1,6 @@
 //! Load a component, deliver requests and report how the module ended.
 
+use super::caller::link_callers;
 use super::end::{End, Guarded};
 use super::engine::Watch;
 use super::request::{Caller, Request, Requests};
@@ -188,6 +189,8 @@ pub(crate) fn start(
             let component = load(engine)?;
             let linker = linker.insert(Linker::new(engine));
             link_wasi(linker)?;
+            link_callers(linker)?;
+            super::route::link(linker, &component)?;
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine, origin));
             let timers = store.data().timers.clone();

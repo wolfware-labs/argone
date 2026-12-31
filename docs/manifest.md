@@ -128,20 +128,54 @@ For example, the WIT interface
 - Write `argone:<package>/<interface>@<version>` in at most 128 bytes.
   Both the package and interface start with a lowercase ASCII letter.
   Use lowercase ASCII letters and digits, with single hyphens between
-  groups. A trailing hyphen is invalid.
+  groups. A trailing hyphen is invalid. The package `argone:core` is
+  reserved for the core.
 - Below 1.0, keep the major and minor numbers (`0.1.3` becomes `0.1`).
   From 1.0 on, keep only the major number (`1.2.3` becomes `1`).
   In `0.N` or `N`, write a positive 64-bit unsigned decimal integer
   for `N`, without leading zeros. Versions below 0.1.0 and versions
   with suffixes have no short form.
 
-The reader checks the spelling. It does not yet compare declarations
-with the component's imports or exports.
+The manifest reader checks the spelling. At each start, the host compares
+the component's `argone:` exports with the manifest. Plain names and
+other namespaces are outside this check.
+
+Each export whose name starts with `argone:` must be an interface that
+contains only functions, types and resources. The host refuses a bare
+function or a nested interface. An interface with only types and resources
+needs no service declaration and cannot provide a service.
+
+The only interface with functions a module can export from `argone:core`
+is [`commands`](#commands-and-tool-windows). List the command IDs in
+`commands` instead of declaring a service.
+
+For other `argone:` interfaces with functions, export the full WIT name
+and declare its short name in `services` or `subscriptions`.
+Publishing an event in `events` does not declare an export. Every service
+needs a matching export. For a subscription, the export is optional.
+Two exported contracts cannot share a short name. For example, the
+module above can export `argone:text/changes@0.1.0` or
+`argone:text/changes@0.1.3`, but it cannot export both.
+
+Use the full WIT name for imports too. An imported contract needs a
+valid short form but no manifest entry. You can import two patch
+versions with the same short name. Across all imported interfaces,
+including system interfaces, a module can import at most 64 distinct
+resources.
+
+The host checks functions on both sides of each contract outside
+`argone:core`, including subscription exports. Each function must be
+async, take an owned `caller` from `argone:core/callers` first and return
+a `result`. Its error must be `refusal` or a variant with a case that
+holds a `refusal`. Use only the
+[supported types](sdk.md#choose-types-for-the-contract). A `byte-stream`
+must be a whole argument or the whole success value.
 
 ## Capabilities
 
-A declaration requests permission. It grants nothing. Argone does not
-yet check grants (#30). The reader accepts only these names.
+A declaration requests permission. The host [checks grants](access.md)
+for contract calls. Commands and events do not use this check yet.
+The reader accepts only these names.
 
 - `read-files`, `write-files`, `watch-files`, `search` and `read-sources`
 - `write-git` for writes to `.git` and `write-argone` for writes to `.argone`
@@ -172,6 +206,13 @@ Only the module can use its own storage. Request `storage` in
 Each command, tool window or view has an `id` of one [ID part](#module-ids)
 up to 64 bytes and a display `label`. Commands belong to the module and
 need no contract name.
+
+If you declare any commands, export `argone:core/commands@0.1.0` once.
+Another patch version in the 0.1 series also works. The host refuses
+to start the module if the interface is missing, if its `run` function
+is missing or synchronous, or if the module exports the interface
+without declaring any commands. The [Rust SDK](sdk.md) supplies the
+export through `commands!`.
 
 A menu or toolbar reference joins the module ID and command ID with a dot.
 Split at the last dot. A reference to this module's own command must match
@@ -240,7 +281,12 @@ loader must handle it like an unsupported interface version.
 ## Loading order
 
 Create the [WASM host](wasm-host.md) off the UI thread when opening
-a workbench. The host calls
+a workbench. If a file has the same expected ID as a
+[native provider](wasm-host.md#native-providers), the host reports
+`FileError::BuiltInId` for that file without reading it. The built-in
+keeps its ID and the host checks the other files as usual.
+
+For each remaining file the host calls
 [`ModuleFile::read`](../crates/argone-policy/src/module_file.rs)
 with the expected ID from the core's list of modules. The file name
 does not establish the ID. The default file limit is 64 MiB.
@@ -258,11 +304,13 @@ does not establish the ID. The default file limit is 64 MiB.
    0.1.9 passes and 0.2.0 fails.
 
 The host keeps the checked manifest, identity, path and SHA-256 digest.
-On first use, `ModuleFile::read_again` reads the file under the same size
+On each start, `ModuleFile::read_again` reads the file under the same size
 limit and compares its digest. A change fails that load. If the host
 has a usable [saved entry](wasm-host.md#compiled-code) for those exact
 bytes, it loads the entry. Otherwise, Wasmtime validates and compiles
-the bytes from the second read.
+the bytes from the second read. In both cases the host checks the
+[imported and exported contracts](#contract-names) before linking
+imports. A mismatch fails the load.
 
 For inspection alone, `manifest::read(file)` reads the declarations without
 checking the signer or the right to use the ID.

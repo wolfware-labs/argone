@@ -5,10 +5,11 @@ use super::loop_wait::LOOP_WAIT;
 use super::support::{
     ASYNC, PING, WAIT, module, peer, ping, ping_with, start_module, test_permits, wait,
 };
-use super::support::{CALLERS, simple_request};
+use super::support::{CALLERS, simple_request, swap_call};
 use crate::host::table::Origin;
 use crate::host::{Allowance, Ended, Limits, Module, Permits, RequestError, engine};
-use crate::host::{Answer, Call, Permit, State, link_callers, start};
+use crate::host::{Answer, Call, Permit, State, start};
+use argone_abi::MESSAGE_BYTES;
 use argone_policy::chain::Chain;
 use argone_policy::module::{Identity, Owner};
 use futures_channel::oneshot;
@@ -633,6 +634,62 @@ fn large_requests_are_limited_by_bytes() {
 }
 
 #[test]
+fn a_full_request_still_gets_its_answer() {
+    let permits = test_permits(Limits::default());
+    let (receiver, _) = module(PING, |_| Ok(()));
+    let (send, ran) = mpsc::channel();
+    let request = |answer| {
+        let send = send.clone();
+        simple_request(
+            &receiver,
+            permits.take(peer(0), MESSAGE_BYTES).unwrap(),
+            Box::new(move |_, _| {
+                Box::pin(async move {
+                    send.send(()).unwrap();
+                    Ok((42, answer))
+                })
+            }),
+        )
+    };
+    let unread = request(MESSAGE_BYTES);
+    ran.recv_timeout(WAIT).unwrap();
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+    assert_eq!(permits.usage().1, 2 * MESSAGE_BYTES);
+    assert_eq!(wait(unread), Ok(42));
+    assert_eq!(
+        wait(request(MESSAGE_BYTES + 1)),
+        Err(RequestError::AnswerDropped)
+    );
+    assert_eq!(permits.usage().1, 0);
+}
+
+#[test]
+fn an_answer_over_the_total_is_dropped() {
+    let permits = small();
+    let mut request = permits.take(peer(0), 6).unwrap();
+    assert_eq!(request.grow(7), Err(RequestError::AnswerDropped));
+    assert_eq!(permits.usage().1, 6);
+    assert_eq!(request.grow(6), Ok(()));
+    assert_eq!(permits.usage().1, 12);
+}
+
+#[test]
+fn both_counts_come_back() {
+    let permits = small();
+    let _held = permits.take(peer(0), 1).unwrap();
+    for (request, answer) in [(3, 7), (7, 3)] {
+        let mut permit = permits.take(peer(0), request).unwrap();
+        assert_eq!(permit.grow(answer), Ok(()));
+        assert_eq!(permits.usage().1, 11);
+        assert_eq!(permits.take(peer(0), 1).err(), Some(RequestError::Busy));
+        assert!(permits.take(peer(1), 1).is_ok());
+        drop(permit);
+        assert_eq!(permits.usage().1, 1);
+        assert!(permits.take(peer(0), 7).is_ok());
+    }
+}
+
+#[test]
 fn an_answer_is_charged_to_its_caller() {
     let permits = small();
     let (receiver, _) = module(PING, |_| Ok(()));
@@ -645,7 +702,7 @@ fn an_answer_is_charged_to_its_caller() {
             Box::new(move |_, _| {
                 Box::pin(async move {
                     send.send(()).unwrap();
-                    Ok((42, 4))
+                    Ok((42, 8))
                 })
             }),
         )
@@ -784,7 +841,7 @@ fn caller_module(name: &str, limits: Limits) -> (Module, Identity, mpsc::Receive
         limits,
         origin,
         move |engine| Component::from_binary(engine, &bytes),
-        |linker| link_callers(&mut linker.instance("argone:test/core")?),
+        |_| Ok(()),
         || {},
         move |end| {
             let _ = send.send(end);
@@ -879,6 +936,40 @@ fn a_kept_handle_keeps_its_chain() {
     let number = retain(&b, Chain::begin(&a).pass_to(&receiver));
     assert_eq!(wait(ping(&b)), Ok(42));
     assert_eq!(wait(take(&b, number)).unwrap().modules(), [a, receiver]);
+}
+
+#[test]
+fn a_copy_outlives_the_handle_it_came_from() {
+    let (b, receiver, _) = caller_module("b", Limits::default());
+    let a = Identity::new("test.a".parse().unwrap(), Owner::Argone).unwrap();
+    let chain = Chain::begin(&a).pass_to(&receiver);
+    assert_eq!(
+        wait(b.request(permit(), chain.clone(), swap_call())),
+        Ok(chain)
+    );
+}
+
+#[test]
+fn a_module_can_import_a_later_patch() {
+    let text = CALLERS.replace("argone:core/callers@0.1.0", "argone:core/callers@0.1.3");
+    let (receiver, _) = module(&text, |_| Ok(()));
+    assert_eq!(wait(ping(&receiver)), Ok(42));
+}
+
+#[test]
+fn copying_a_handle_with_a_full_table_stops_the_module() {
+    let limits = Limits {
+        callers: 1,
+        ..Limits::default()
+    };
+    let (module, id, reports) = caller_module("a", limits);
+    let answer = module.request(permit(), Chain::begin(&id), swap_call());
+    assert_eq!(wait(answer), Err(RequestError::Interrupted));
+    let end = reports.recv_timeout(WAIT).unwrap();
+    assert!(
+        matches!(&end, Ended::Failed(text) if text.contains("resource table has no free keys")),
+        "{end:?}"
+    );
 }
 
 #[test]

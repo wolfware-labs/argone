@@ -22,7 +22,7 @@ pub struct Limits {
     pub unfinished: usize,
     /// Requests and answers for each caller, including the core.
     pub requests: Allowance,
-    /// Bytes for requests and answers across the whole workbench.
+    /// Bytes for requests and answers across the workbench, including 64 KiB per open stream.
     pub total_bytes: usize,
     /// Events held by each subscriber, counted by publisher.
     pub events: Allowance,
@@ -37,9 +37,10 @@ pub struct Allowance {
     pub requests: usize,
     /// Maximum outstanding requests or events with one peer.
     pub requests_per_peer: usize,
-    /// Total bytes for requests or events. Request bytes include answers.
+    /// Total bytes for events or for requests plus their answers and 64 KiB per open stream.
     pub bytes: usize,
-    /// Bytes for requests or events with one peer. Request bytes include answers.
+    /// Bytes with one peer. Count each event or the larger of each request and its answer.
+    /// Excludes the 64 KiB buffer for each open stream.
     pub bytes_per_peer: usize,
 }
 
@@ -66,7 +67,7 @@ impl Default for Limits {
                 requests: 256,
                 requests_per_peer: 64,
                 bytes: 128 << 20,
-                bytes_per_peer: 32 << 20,
+                bytes_per_peer: argone_abi::MESSAGE_BYTES,
             },
         }
     }

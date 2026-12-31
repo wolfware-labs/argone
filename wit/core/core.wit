@@ -1,0 +1,60 @@
+/// What the core gives every module and what a module can give the core.
+package argone:core@0.1.0;
+
+/// Handles that say who a piece of work is for.
+interface callers {
+    /// The modules behind one request, in the order they joined it.
+    /// Only the core can read the chain.
+    resource caller {
+        /// Get another handle for the same request. You can keep the copy
+        /// after you return an answer or drop the original.
+        copy: func() -> caller;
+    }
+
+    /// Get a handle for work this module starts itself.
+    begin: func() -> caller;
+}
+
+/// What every contract between modules uses.
+interface contracts {
+    /// Why a call or a stream has no result.
+    enum refusal {
+        /// There is no room for the request yet.
+        busy,
+        /// The request exceeded the limit. The provider did not run.
+        too-large,
+        /// The provider or the function is missing.
+        unavailable,
+        /// A module in the caller chain lacks a grant.
+        not-allowed,
+        /// The two sides declare different types.
+        different-type,
+        /// The function uses a type that cannot cross between modules.
+        unsupported-type,
+        /// The provider or stream writer stopped, or the provider returned
+        /// a refusal, even for an oversized answer. Check what took effect.
+        interrupted,
+        /// The provider ran but the answer could not reach you. Do not repeat the call.
+        answer-lost,
+        /// A check failed after the provider started. Do not repeat the call.
+        withheld,
+    }
+
+    /// Bytes, then whether they are complete.
+    type byte-stream = tuple<stream<u8>, future<result<_, refusal>>>;
+}
+
+/// Export this to run the commands your manifest declares.
+interface commands {
+    use callers.{caller};
+
+    /// Run one command. The core passes only IDs from your manifest.
+    /// On failure, return one line of plain text for the user.
+    run: async func(caller: caller, command: string) -> result<_, string>;
+}
+
+/// A module that provides commands.
+world commands-module {
+    import callers;
+    export commands;
+}

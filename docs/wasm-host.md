@@ -6,27 +6,52 @@ loads the component or answers a request.
 
 ## Loading and first use
 
-Call `Host::new` off the UI thread. Give it the module IDs and paths
-from the core, the enabled set, the limits, an optional cache and
-callbacks for imports and exit reports. Only use paths to module files
+Call `Host::new` off the UI thread. Pass `Modules` with the module files,
+[native providers](#native-providers), a `Selection` and an
+[access store](access.md). The host registers each file's verified
+identity and declared capabilities.
+Supply the engine, limits, optional cache and callbacks for imports
+and exit reports separately. Only use paths to module files
 the core manages. A path to a pipe, for example, could block the read.
 
 The host [checks the files](manifest.md#loading-order) and returns
 each refused ID with its error. Other modules remain available.
-`Host::manifests` lists the enabled modules' declarations in ID order
-so the shell can draw menus and buttons before any module runs.
+`Host::manifests` pairs each enabled file's verified identity with
+its declarations in ID order. The shell can name the owner and draw
+menus and buttons before any module runs.
 Changing a file on disk cannot change that list. Open a new host to
 pick up added or replaced files.
 
-`Host::providers` includes an enabled module before it starts. Opening
-a view, running a command, calling a service or delivering a subscribed
-event starts the module on first use. The thread rereads the file and
-checks its digest. A [saved entry](#compiled-code) lets the thread
-skip only the compilation step. The linker supplies all imports,
-including the [system interfaces](#system-interfaces).
-A changed file or missing import fails the load. Calls that arrive
-during loading share the same queue. If loading fails, they all get
-`Unavailable`.
+`Host::providers` lists available candidates by service declaration.
+Before first use, it can list a module that lacks a matching export.
+Use this list to offer a choice. The host resolves calls itself.
+
+Opening a view, running a command, calling a service or delivering a
+subscribed event starts a WebAssembly module on first use. The thread
+rereads the file and checks its digest. A [saved entry](#compiled-code) lets
+the thread skip only the compilation step. The host checks the
+[imported and exported contracts](manifest.md#contract-names) on every
+start. It compares exports with the manifest and checks the signatures
+of contract functions in both directions.
+
+Outside the core package, each contract function must be async and take
+an owned `caller` first. The host checks that the resource comes from
+`argone:core/callers` at a supported patch version. Each function
+returns a `result` whose error is the
+[core refusal](../wit/core/core.wit) or a variant with a case that holds
+one. The nine refusal cases must appear in the same order as in the
+core package. The host checks the
+[type and name limits](sdk.md#choose-types-for-the-contract) inside
+each argument and result. If a signature fails a check, the module's
+exit report names the interface, function and rule.
+
+After these checks the linker supplies all imports, including the
+[system interfaces](#system-interfaces).
+
+A changed file, a mismatch between exports and declarations or a missing
+import fails the load. The module then drops out of `Host::providers`.
+Calls that arrive during loading share the same queue. If loading fails,
+they all get `Unavailable`.
 
 A module that has ended provides no services. Only a user action
 can start it again. Background calls and events skip it. Turning a
@@ -115,6 +140,156 @@ It skips entries larger than that limit.
 
 ## Calls between modules
 
+### Choose a provider
+
+`Host::select` applies the enabled modules and provider choices together.
+Each choice maps a [short service name](manifest.md#contract-names) to a
+module ID. The chosen module must be enabled, declare the service and
+be able to take calls. A failed provider never hands its calls to another
+module. Changing the choice affects subsequent calls.
+
+Without a choice, exactly one enabled module must declare the service.
+An enabled module that stopped still counts. `Host::conflicts` lists
+services with several enabled providers and no choice, in name order.
+
+### Route a contract call
+
+1. The host takes the sender's caller handle, even if it refuses the
+   call. It finds the provider and adds its verified identity to the chain.
+2. After releasing the module table lock, it [checks grants](access.md)
+   for both `requires` and `reveals`. It counts the arguments without
+   the handle and queues the request on the sender's account.
+3. A WebAssembly receiver looks up the full interface and function.
+   Compatible patches can call each other. Parameter names, types and the result
+   must match. A failed lookup or comparison releases the receiver's
+   handle and returns a refusal. Both modules can keep working.
+4. The host calls the export with a new local handle, counts the answer
+   and checks `reveals` again before passing the answer back.
+
+| Refusal | Cause |
+|---|---|
+| `busy` | No space for this request, its stream buffers or its caller handle |
+| `too-large` | The request alone exceeds the allowance |
+| `unavailable` | No single available provider, missing function, failed start or closed workbench |
+| `not-allowed` | The first grant check failed |
+| `different-type` | The two signatures differ |
+| `unsupported-type` | Reserved. The host never sends this refusal because a module with an unsupported contract type does not load. |
+| `interrupted` | The provider stopped during the call or returned a refusal |
+| `answer-lost` | The answer exceeded the allowance or a native answer had the wrong type |
+| `withheld` | A grant check failed before delivery of the answer or a piece of a stream |
+
+The host reports a refusal in the import's error type. For a variant
+it uses the first case holding a refusal. A refusal from the provider,
+either as the error itself or directly inside any of its cases,
+becomes `interrupted`. Elsewhere the same value is ordinary data.
+
+### Native providers
+
+To link a service into Argone, implement [`Provider`](../crates/argone-abi/src/lib.rs).
+In the workbench, put [`Native::new(services, provider)`](../crates/argone-core/src/host/native.rs)
+under its module ID in `Modules::native`. Declare each short service name
+once with its `requires` and `reveals`. Enable the ID in the selection.
+A linked service follows the [same choice rules](#choose-a-provider)
+as a WebAssembly service. The host registers the module as a built-in.
+It has no file, manifest, store or thread to start or restart.
+Turning off a linked module makes new calls return `unavailable`.
+Calls it already accepted can finish because the host has no run to stop.
+
+The host checks grants and charges the sender as usual. It calls
+`Provider::call` on the sender's thread with an owned `Caller`, a `Hold`,
+the full interface name, the function name and the arguments in
+declaration order. Only the issuing workbench can read the caller chain.
+Return a future promptly and hand slow work to another thread. The
+sender can answer other calls while the future waits.
+
+The interface name carries the caller's version, including the patch
+number. Accept every version covered by the declared
+[short name](manifest.md#contract-names). Check the function and decode
+its arguments. Return `Answer::NoFunction` for an unknown function.
+
+All callers share the provider's places for unfinished requests.
+Move the `Hold` into any work that outlives the future and drop it
+when that work ends. Dropping the hold immediately counts the
+provider's work only while the future lives. Cancellation drops the
+future. The hold gives no notification. Stopping or restarting a
+module cannot release a hold. Only dropping it or closing the
+workbench gives its place back.
+
+Use `Value::Record` with the declared field names in order. Use
+`Value::Case` for an enum or variant, with a payload only when the
+case declares one. An absent result payload is distinct from a
+present `Value::Option(None)`.
+
+| Provider answer | What the caller gets |
+|---|---|
+| `Answer::Done` | The contract's success or error. The host checks it against the import, replaces provider refusals and checks `reveals` again. |
+| `Answer::NoFunction` | `unavailable`. Nothing ran. |
+| `Answer::WrongType` | `different-type`. Nothing ran. |
+| `Answer::Stopped` | `interrupted`. The work may have taken effect. |
+
+If a value is missing or two record fields are out of order, the host
+reports `answer-lost` without repeating the call. A panic while calling
+the provider, polling its future or dropping the future interrupts
+the call. The sender can keep running.
+
+For a stream argument or success value, use `Value::Bytes`. Poll
+`Bytes::poll_next` until it returns `Ok(None)` for success or
+`Err(Stopped)` for failure. A pending writer must arrange to wake
+the task. The host skips empty pieces and yields before polling
+again. It splits large pieces across the [64 KiB buffer](#send-a-byte-stream).
+Keep pieces small because the writer's allocation is separate from
+that buffer. A writer panic interrupts the stream. Dropping the reader
+stops further delivery. The sender pays for the request until the host
+has dropped the future, the sender has read or dropped the answer,
+the stream source and buffers are gone and the provider has dropped
+its hold.
+
+See the [native provider tests](../crates/argone-core/src/host/tests/native.rs)
+for calls from a WebAssembly module.
+
+### Send a byte stream
+
+1. The writer supplies a byte stream and a future for the final result.
+   The host gives the reader a new pair in its own store. This also
+   works when a module calls its own service.
+2. The host gathers writes in a 64 KiB buffer. A full buffer makes
+   the writer wait. Each read takes as many available bytes as fit.
+3. Before handing over bytes, the reader's thread checks the chain
+   against `requires` and `reveals` for an argument, or just `reveals`
+   for an answer. The writer can keep filling the buffer during this
+   check. A failed check discards waiting bytes. It cannot take back
+   bytes already delivered.
+4. Read to the end and check the final result. There is no deadline
+   for the writer to report it. The user can stop either module.
+
+A module can pass a stream on, with a separate buffer and grant check
+at each step. The final result is `ok` only when every byte reached
+the next step. When the last reader drops both the stream and the final
+result, the buffers along the way close too. If a module supplied its
+own final result and kept the original, the original can then report
+`interrupted`.
+
+| Event | What the reader sees | What the writer sees |
+|---|---|---|
+| The writer finishes successfully | `ok` | All writes completed |
+| The writer returns any refusal | `interrupted` | The stream ended |
+| The writer stops or closes without a result | `interrupted` | The stream ended |
+| A module passing the stream on stops before handing over every byte | The bytes that arrived, then `interrupted` | If still writing, the next write reports that the reader left |
+| A grant check fails during a read | `withheld` | The next write reports that the reader left |
+| The reader takes every byte and keeps or drops the stream | The writer's result once the writer finishes, without another read | All writes completed |
+| The reader drops the stream with bytes waiting or the writer sends more bytes after the reader leaves | `interrupted` | The next write reports that the reader left |
+| The reader's module stops | Nothing further | The next write reports that the reader left |
+| The reader cancels a pending read | The next read can continue | The writer can still wait for space |
+| The writer cancels a waiting write | The reader gets the bytes already accepted | The writer can write again |
+| The host refuses the call before it runs | No stream reaches the provider | The caller gets the refusal and the next write reports that the reader left |
+
+When a plugin needs a grant, one check can read up to 1 MiB from
+the grants file. Bytes gathered from many writes need only one check
+if the reader takes them together. Reading one byte at a time can
+require a check per byte.
+
+### Queue a request
+
 `Host::request` queues a call and returns an `Answer` future. The
 `Source` determines which account pays and which caller chain the
 receiver gets. The chain lists each module identity once, in the
@@ -131,16 +306,20 @@ A host function takes the calling module's ID and load number from
 When A then calls C, A pays and C gets A, B, C. Using the last module
 in the chain would charge B. The host refuses requests and events from
 a run that has already been replaced. The chain records who took part.
-Permission checks belong to #30.
+The contract router checks grants. Direct calls to `Host::request`
+make no permission check.
 
-`link_callers` defines the caller resource and `begin` import. Each
-delivery owns a handle to its chain. Pass it to the guest or consume
-it with `State::take_caller`. The guest can keep a handle, drop it or
-use `begin` to start a chain with its own identity. Handles are local
-to a store. A full caller table makes a delivery return `Busy` before
-the call runs. The receiver drops the refused call. A panic in that
-cleanup ends the receiver as `Failed`. If the guest asks `begin` for
-one more handle when the table is full, the module stops.
+The host links [`argone:core/callers@0.1.0`](../wit/core/core.wit) for
+every module. Each delivery owns a handle to its chain. Pass it to
+the guest or consume it with `State::take_caller`. The guest can keep
+the handle or call `copy` to get a second handle to the same chain.
+Dropping one leaves the other valid. Use `begin` to start a chain
+with the guest's own identity.
+
+Handles are local to a store. A full caller table makes a delivery return
+`Busy` before the call runs. The receiver drops the refused call. A panic in that
+cleanup ends the receiver as `Failed`. If the guest calls `begin` or
+`copy` when the table is full, the module stops.
 
 Use **async exports and async imports** for contract calls. A module
 waiting for another module can then answer a call back from it. With
@@ -153,8 +332,26 @@ Canceling a call, stopping the caller or trapping in it ends the
 caller's wait. The receiver can still complete the work. A caller
 must account for this when deciding whether to retry a write.
 
-An `Err` from a call stops the receiver for every caller. This includes
-a missing export. Return expected errors inside the answer.
+An `Err` from the core's Rust call stops the receiver for every caller.
+Return expected errors inside the answer. The contract router does this
+even for a missing export. A queued contract call holds only host data.
+Dropping it on refusal runs no module code, so a guest cannot panic
+during this cleanup.
+
+### Run a command
+
+`Host::run_command` takes a module ID and a local command ID. An unknown
+module or undeclared command returns `Unavailable` without starting
+anything. For a declared command, the host sends a `Source::User` request
+and passes the caller handle and command ID to the plugin's async `run`.
+The host makes no permission check. The window does not offer commands yet.
+
+- A plugin error arrives inside the answer. The host charges the full
+  error length, replaces undrawable characters with spaces and returns
+  one line of at most 1,024 bytes. The module keeps running.
+- A panic or a mismatch in the parameter or result types interrupts
+  the request and ends the module. The next user command can start it
+  again. See the [sample plugin](sdk.md).
 
 ## What a request costs
 
@@ -163,13 +360,29 @@ has its own account for commands and background work. The code making
 the call supplies its size, including every string and list. The host
 reserves those bytes before it starts the receiver. It adds the size
 of the answer when the receiver replies. The permit comes back when
-all three conditions hold.
+all these conditions hold.
 
 - The receiver has finished all work the request started.
-- The module has dropped its handles to the calls it made (`subtask.drop`).
+- A WebAssembly receiver has dropped its handles to the calls it made
+  (`subtask.drop`). For a native receiver the host has dropped the
+  future and the provider has dropped its hold.
 - The caller has read or dropped the answer.
+- Each stream has ended and its source and buffer are gone. Dropping
+  the reader frees the buffer. A native source can still be working.
 
-Work that continues after the answer still counts. A module that
+The host reserves 64 KiB per stream argument and per possible stream
+answer before the provider runs. Each buffer counts toward the caller's
+total and the workbench budget. The receiver's share counts only the
+message. A stream itself costs 192 bytes, plus 64 for the result around
+a stream answer. The host charges that message when the answer arrives,
+so the caller can still get `answer-lost`.
+
+If there is too little room for the buffers, the call returns `busy`
+and nothing ran. If the request and buffers could never fit together,
+it returns `too-large`. Even an error answer or a type mismatch keeps
+the reservation until the host releases the request.
+
+Work that continues after the answer still counts. A WebAssembly module that
 keeps those handles can fill up and answer `Busy` even with nothing
 running. If it never drops them, it stays full until it is stopped.
 
@@ -178,8 +391,11 @@ running. If it never drops them, it stays full until it is stopped.
 | All receivers together | 256 | 128 MiB |
 | Any one receiver | 64 | 32 MiB |
 
-One silent receiver can use its share. Four can use the entire
-allowance. Other callers have their own limits.
+For each request, the receiver's share counts the larger of the request
+and its answer. The caller's total counts both. A 32 MiB request with a
+32 MiB answer uses 32 MiB of the receiver's share and 64 MiB of the
+caller's total. Two such exchanges with different receivers can fill
+the caller's byte allowance. Other callers have their own limits.
 
 A receiver has 512 places for requests and events together. A queued
 request takes a place, as does an unread answer. Eight callers with
@@ -190,9 +406,10 @@ handle limit.
 
 ## How the workbench shares memory
 
-The default budgets are 512 MiB for requests and answers and 128 MiB
-for events. The host divides half of each budget equally among its
-accounts and shares the rest. An account uses its own part first.
+The default budgets are 512 MiB for requests, answers and their stream
+buffers and 128 MiB for events. The host divides half of each budget
+equally among its accounts and shares the rest. An account uses its
+own part first.
 The number of accounts stays fixed for the life of the workbench.
 Each module file counts even when turned off. Requests have one extra
 account for the core.
@@ -221,6 +438,11 @@ The two budgets cover up to 640 MiB of reported sizes. They exclude
 request bookkeeping, the stores and data in transit before the host
 knows its size. Each module can have one such copy of up to 64 MiB.
 If 100 modules copy that much at once, the copies can add 6,400 MiB.
+
+During a call between WebAssembly modules, Wasmtime keeps the sender's
+arguments until the answer arrives. The host counts the request once and makes a
+second copy for the receiver. It drops that copy before charging
+the answer.
 
 ## Events
 
@@ -274,6 +496,8 @@ in ID order. Modules can keep working during the readings.
   still waits for. The host measures it in ticks. An event or a
   canceled wait has no age.
 - `waiting_for` names the modules that still owe this one an answer.
+  A linked provider can appear here. It has no reading of its own
+  and cannot be restarted.
   A module waiting on another can look unresponsive too.
 - `unfinished` counts occupied places, including work after an answer.
   At the limit, `at_limit` is true and a command gets `Busy`, even
@@ -339,9 +563,18 @@ The totals for requests, answers and events limit only what the core holds for m
 
 The copy limit is twice one receiver's share. Up to that limit, the
 host refuses a request that does not fit or drops an answer that does
-not fit. Copying more stops the module. A list also costs its elements'
-size in the host, on top of their text. Split large transfers across
-calls.
+not fit. Copying more stops the module.
+
+The [SDK's size check](sdk.md#check-the-size-before-sending) counts
+64 bytes per value, including each container and each value inside it.
+Add the UTF-8 bytes of every string. Omit the leading caller handle.
+A byte stream and its final result count as three values. Split a
+message over 32 MiB across calls. The [stream buffer](#what-a-request-costs)
+counts separately.
+
+The copy limit leaves room for a field name and a case name on the
+same value. Each name can take up to 40 bytes. The host checks at
+compile time that a Wasmtime value and both names fit in 128 bytes.
 
 A request to grow a memory or table beyond the budget fails inside
 the module. A trap ends only that module. Stopping a module raises

@@ -3,7 +3,7 @@
 //! Use [`ModuleFile`](crate::module_file::ModuleFile) to check a module before
 //! running it. Tools that only inspect declarations can call [`read`] alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -72,9 +72,119 @@ pub const INTERFACE: Version = Version {
 impl Manifest {
     /// A patch release keeps the same interface.
     pub fn is_supported(&self) -> bool {
-        self.interface.major == INTERFACE.major && self.interface.minor == INTERFACE.minor
+        is_compatible(&self.interface)
+    }
+
+    /// Compare services and commands with the full WIT names of exported interfaces.
+    /// A subscription may have an export but does not require one.
+    ///
+    /// # Errors
+    /// Reports invalid or repeated names in export order, then missing services
+    /// in manifest order, then the first undeclared contract by short name.
+    /// Reports a missing or undeclared commands interface last.
+    pub fn check_exports<'a>(
+        &self,
+        contracts: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), ExportError> {
+        let mut exports = BTreeMap::new();
+        let mut commands = None;
+        for name in contracts {
+            let previous = if is_commands(name) {
+                commands.replace(name)
+            } else {
+                let short = ContractName::from_interface(name)
+                    .map_err(|_| ExportError::Name(name.to_owned()))?;
+                exports.insert(short, name)
+            };
+            if let Some(first) = previous {
+                return Err(ExportError::Repeated {
+                    first: first.to_owned(),
+                    second: name.to_owned(),
+                });
+            }
+        }
+        for service in &self.services {
+            if exports.remove(&service.name).is_none() {
+                return Err(ExportError::Missing(service.name.clone()));
+            }
+        }
+        for subscription in &self.subscriptions {
+            exports.remove(subscription);
+        }
+        if let Some((name, _)) = exports.pop_first() {
+            return Err(ExportError::Undeclared(name));
+        }
+        match (commands, self.commands.is_empty()) {
+            (None, false) => Err(ExportError::MissingCommands),
+            (Some(name), true) => Err(ExportError::UndeclaredCommands(name.to_owned())),
+            _ => Ok(()),
+        }
     }
 }
+
+fn is_compatible(version: &Version) -> bool {
+    version.major == INTERFACE.major && version.minor == INTERFACE.minor
+}
+
+/// Accept the full name of the core's commands interface at a version this host supports.
+pub fn is_commands(name: &str) -> bool {
+    core_interface(name, "argone:core/commands@")
+}
+
+/// Accept the full name of the core's callers interface at a version this host supports.
+pub fn is_callers(name: &str) -> bool {
+    core_interface(name, "argone:core/callers@")
+}
+
+fn core_interface(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|version| version.parse::<Version>().ok())
+        .is_some_and(|version| is_compatible(&version))
+}
+
+/// Why a component's exported contracts do not match its manifest.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ExportError {
+    /// The full interface name has no valid short name.
+    Name(String),
+    /// Two exports have the same short name.
+    Repeated { first: String, second: String },
+    /// A declared service has no matching export.
+    Missing(ContractName),
+    /// No service or subscription declares this export.
+    Undeclared(ContractName),
+    /// The manifest declares commands but the component has no commands interface.
+    MissingCommands,
+    /// The component exports a commands interface without declaring any commands.
+    UndeclaredCommands(String),
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => {
+                write!(f, "the module exports {name}, which is not a contract name")
+            }
+            Self::Repeated { first, second } => {
+                write!(f, "the module exports both {first} and {second}")
+            }
+            Self::Missing(name) => write!(f, "the module declares {name} but does not export it"),
+            Self::Undeclared(name) => {
+                write!(f, "the module exports {name} but does not declare it")
+            }
+            Self::MissingCommands => write!(
+                f,
+                "the module declares commands but does not export argone:core/commands@{}.{}",
+                INTERFACE.major, INTERFACE.minor
+            ),
+            Self::UndeclaredCommands(name) => {
+                write!(f, "the module exports {name} but declares no commands")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
 
 /// A service or event and its declared permissions.
 #[derive(Clone, Debug, Eq, PartialEq)]

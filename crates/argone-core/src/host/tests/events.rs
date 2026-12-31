@@ -7,6 +7,7 @@ use super::support::{
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
+use argone_policy::registry::Selection;
 use futures_channel::oneshot;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,7 +112,10 @@ fn a_subscription_exists_before_the_module_runs() {
     let id = files.add_with_subscriptions("on", PING, &["changed"]);
     files.add_with_subscriptions("off", PING, &["changed"]);
     let (host, _) = files.open(engine().unwrap(), Limits::default(), |_| Ok(()));
-    host.set_enabled(&BTreeSet::from([id.clone()]));
+    host.select(&Selection {
+        enabled: BTreeSet::from([id.clone()]),
+        ..Selection::default()
+    });
     let subscriptions = host.subscriptions(&contract("changed"));
     assert_eq!(subscriptions.len(), 1);
     assert_eq!(subscriptions[0].modules().len(), 1);

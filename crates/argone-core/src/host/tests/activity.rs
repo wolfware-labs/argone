@@ -9,8 +9,8 @@ use crate::host::{
     Activity, Answer, Ended, Host, Limits, RequestError, Source, engine, engine_with_manual_ticks,
 };
 use argone_policy::module::ModuleId;
+use argone_policy::registry::Selection;
 use futures_channel::oneshot;
-use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -359,7 +359,7 @@ fn restart_replaces_a_silent_module() {
     assert_eq!(wait(command(&host, &id)), Ok(42));
     assert_eq!(wait(answer), Err(RequestError::Interrupted));
     assert_eq!(activity(&host, &id).oldest_unanswered, None);
-    host.set_enabled(&BTreeSet::new());
+    host.select(&Selection::default());
     host.restart(&id);
     assert!(host.activity().is_empty());
 }

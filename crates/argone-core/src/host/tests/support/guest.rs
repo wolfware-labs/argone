@@ -5,7 +5,7 @@ use crate::host::{Answer, Host, Limits, Source, engine};
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
@@ -14,13 +14,30 @@ use std::time::{Duration, Instant};
 const BUILD_LIMIT: Duration = Duration::from_secs(120);
 const TARGET: &str = "wasm32-wasip3";
 
-fn guest(name: &str) -> Vec<u8> {
+pub const COMMANDS: &str = r#"
+id = "test.commands"
+name = "Commands"
+version = "1.0.0"
+interface = "0.1.0"
+commands = [
+    { id = "count", label = "Count", requires = [], reveals = [] },
+    { id = "fail", label = "Fail", requires = [], reveals = [] },
+    { id = "panic", label = "Panic", requires = [], reveals = [] },
+    { id = "keep", label = "Keep", requires = [], reveals = [] },
+    { id = "use-kept", label = "Use kept", requires = [], reveals = [] },
+    { id = "copy", label = "Copy", requires = [], reveals = [] },
+    { id = "begin", label = "Begin", requires = [], reveals = [] },
+]
+"#;
+
+pub fn guest(name: &str) -> Vec<u8> {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let folder = BUILT.get_or_init(|| {
         let target = std::env::current_exe().unwrap().with_file_name("guests");
         let mut cargo = Command::new(env!("CARGO"))
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["build", "--release", "--locked", "-p", "argone-guests"])
+            .args(["-p", "argone-sample", "--lib", "--bins", "--examples"])
             .args(["--target", TARGET, "--target-dir"])
             .arg(&target)
             .env_remove("RUSTFLAGS")
@@ -44,32 +61,51 @@ fn guest(name: &str) -> Vec<u8> {
         }
         target.join(TARGET).join("release")
     });
-    fs::read(folder.join(format!("{name}.wasm"))).unwrap()
+    let file = format!("{name}.wasm");
+    match fs::read(folder.join(&file)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::read(folder.join("examples").join(file)).unwrap()
+        }
+        result => result.unwrap(),
+    }
+}
+
+pub fn has_saved_code(folder: &Path) -> bool {
+    fs::read_dir(folder).unwrap().any(|entry| {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        bytes.len() == 64
+            && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && entry.file_type().unwrap().is_file()
+    })
 }
 
 impl Files {
     pub fn add_guest(&mut self, name: &str) -> ModuleId {
         let id = self.add_bytes(name, &guest(name), &[]);
-        let folder = std::env::current_exe()
-            .unwrap()
-            .with_file_name("guest-code");
-        self.warm_guest(&id, folder.join(name));
+        self.warm_guest(&id, name);
         id
     }
 
-    fn warm_guest(&mut self, id: &ModuleId, folder: PathBuf) {
-        self.code = Some(folder);
-        self.compile_guest(id);
-        let saved = fs::read_dir(self.code.as_ref().unwrap())
+    pub fn add_plugin(&mut self, name: &str, manifest: &str) -> ModuleId {
+        self.add_component(name, &guest(name), manifest)
+    }
+
+    pub fn add_component(&mut self, name: &str, bytes: &[u8], manifest: &str) -> ModuleId {
+        let id = self.add_packed(bytes, manifest);
+        self.warm_guest(&id, name);
+        id
+    }
+
+    fn warm_guest(&mut self, id: &ModuleId, name: impl AsRef<Path>) {
+        let folder = std::env::current_exe()
             .unwrap()
-            .any(|entry| {
-                let entry = entry.unwrap();
-                let name = entry.file_name();
-                let bytes = name.as_encoded_bytes();
-                bytes.len() == 64
-                    && bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && entry.file_type().unwrap().is_file()
-            });
+            .with_file_name("guest-code")
+            .join(name);
+        self.code.get_or_insert(folder);
+        self.compile_guest(id);
+        let saved = has_saved_code(self.code.as_ref().unwrap());
         assert!(saved, "no compiled code for {id}");
     }
 

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use argone_policy::capability::Capability;
 use argone_policy::contract::ContractName;
-use argone_policy::manifest::{self, MAX_BYTES, MAX_ITEMS};
+use argone_policy::manifest::{self, ExportError, MAX_BYTES, MAX_ITEMS};
 use argone_policy::module::{Identity, ModuleId, Owner};
 use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::signature::{PublicKey, attach, signed_message};
@@ -99,6 +99,7 @@ fn contracts() -> io::Result<()> {
         full[0],
         "argone:text/changes@1.2.3-rc",
         "other:text/changes@1",
+        "argone:core/window@0.1",
     ];
     let refuse =
         || black_box(invalid).map(|text| text.parse::<ContractName>().unwrap_err().to_string());
@@ -106,11 +107,83 @@ fn contracts() -> io::Result<()> {
     assert!(messages[0].contains(short[0]));
     assert_eq!(messages[1], "invalid contract name");
     assert_eq!(messages[2], "invalid contract name");
+    assert_eq!(messages[3], "invalid contract name");
     bench::measure("contract.refused", 100_000, refuse)
+}
+
+fn exports() -> io::Result<()> {
+    let callers = || {
+        black_box([
+            "argone:core/callers@0.1.3",
+            "argone:core/callers@0.2.0",
+            "argone:core/callers@0.1",
+            "argone:test/callers@0.1.0",
+        ])
+        .map(manifest::is_callers)
+    };
+    assert_eq!(callers(), [true, false, false, false]);
+    bench::measure("manifest.callers", 100_000, callers)?;
+
+    let mut text =
+        format!("{SMALL}[[commands]]\nid='greet'\nlabel='Hello'\nrequires=[]\nreveals=[]\n");
+    let commands = manifest::parse(text.as_bytes()).unwrap();
+    let interface = "argone:core/commands@0.1.0";
+    let mut names = Vec::with_capacity(MAX_ITEMS);
+    names.push(interface.to_owned());
+    for index in 0..MAX_ITEMS - 1 {
+        let name = format!("argone:test/s{index}@0.1");
+        text.push_str(&format!(
+            "[[services]]\nname='{name}'\nrequires=[]\nreveals=[]\n"
+        ));
+        names.push(format!("{name}.0"));
+    }
+    let provider = manifest::parse(text.as_bytes()).unwrap();
+    assert_eq!(provider.services.len(), MAX_ITEMS - 1);
+    assert_eq!(provider.commands.len(), 1);
+    let check = || {
+        black_box(&provider)
+            .check_exports(black_box(&names).iter().map(String::as_str))
+            .unwrap()
+    };
+    check();
+    bench::measure("manifest.exports", 1_000, check)?;
+
+    let text = format!("{SMALL}subscriptions=['argone:test/changed@0.1']");
+    let listener = manifest::parse(text.as_bytes()).unwrap();
+    let refuse = || {
+        let listener = black_box(&listener);
+        [
+            listener.check_exports(["argone:test/ping"]).unwrap_err(),
+            listener
+                .check_exports(["argone:test/ping@0.1.0", "argone:test/ping@0.1.3"])
+                .unwrap_err(),
+            black_box(&provider).check_exports([]).unwrap_err(),
+            listener
+                .check_exports(["argone:test/changed@0.1.0", "argone:test/ping@0.1.0"])
+                .unwrap_err(),
+            black_box(&commands).check_exports([]).unwrap_err(),
+            listener.check_exports([interface]).unwrap_err(),
+        ]
+    };
+    assert!(matches!(
+        refuse(),
+        [
+            ExportError::Name(_),
+            ExportError::Repeated { .. },
+            ExportError::Missing(_),
+            ExportError::Undeclared(_),
+            ExportError::MissingCommands,
+            ExportError::UndeclaredCommands(_),
+        ]
+    ));
+    bench::measure("manifest.exports.refused", 10_000, || {
+        refuse().map(|error| error.to_string())
+    })
 }
 
 fn main() -> io::Result<()> {
     contracts()?;
+    exports()?;
     let label = "a".repeat(63);
     let host = format!("{label}.{label}.{label}.{}", "b".repeat(61));
     assert_eq!(host.len(), 253);

@@ -10,6 +10,7 @@ members = [
     "native/editor",
     "features/minimal",
     "sdk/argone-plugin",
+    "sdk/sample",
 ]
 exclude = ["spikes"]
 
@@ -48,3 +49,4 @@ toml_edit = { version = "0.25.22", features = ["serde"] }
 wasmtime = { version = "=51.0.2", default-features = false, features = ["component-model-async", "cranelift", "task-group-hook"] }
 wat = "1.263.0"
 windows-sys = { version = "0.61.2", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Performance", "Win32_System_Threading"] }
+wit-bindgen = { version = "0.64.1", default-features = false, features = ["async", "async-spawn", "inter-task-wakeup", "macros", "realloc", "std"] }

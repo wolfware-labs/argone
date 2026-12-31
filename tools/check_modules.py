@@ -17,11 +17,12 @@ ALLOWED = {
     "native": {"crates/argone-abi"},
     "features": {"sdk/argone-plugin"},
     "crates/argone-core": {"crates/argone-abi", "crates/argone-os", "crates/argone-policy"},
-    "crates/argone-core/guests": set(),
+    "crates/argone-core/guests": {"sdk/argone-plugin"},
     "crates/argone-policy": {"crates/argone-os"},
     "crates/argone-os": set(),
     "crates/argone-abi": set(),
-    "sdk/argone-plugin": set(),
+    "sdk/argone-plugin": {"crates/argone-abi"},
+    "sdk/sample": {"sdk/argone-plugin"},
 }
 MODULE_ROOTS = ("native", "features")
 # The launcher links the core and will also link the editor (#42).

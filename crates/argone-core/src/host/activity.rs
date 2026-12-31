@@ -2,10 +2,12 @@
 
 use super::engine::TICK_MILLIS;
 use super::module::Mailbox;
+use super::native::Linked;
 use super::request::Caller;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::LoadId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A reading for one run. The modules keep working during the snapshot.
@@ -24,6 +26,8 @@ pub struct Activity {
     /// Time spent computing since the module started, including its current poll.
     pub computing: Duration,
     /// Modules that have not answered this one yet, in ID order.
+    /// A linked provider can appear here but has no reading of its own
+    /// and cannot be restarted.
     pub waiting_for: Vec<ModuleId>,
 }
 
@@ -35,20 +39,32 @@ pub(super) struct Running {
 
 pub(super) fn snapshot(
     running: BTreeMap<ModuleId, Running>,
+    native: &BTreeMap<ModuleId, Arc<Linked>>,
     limit: usize,
     now: u64,
 ) -> Vec<Activity> {
     let mut activity = Vec::with_capacity(running.len());
     let mut waiting: BTreeMap<ModuleId, BTreeSet<ModuleId>> = BTreeMap::new();
+    let mut record = |module: &ModuleId, id: ModuleId, load: LoadId| {
+        if running.get(&id).is_none_or(|source| source.load != load) {
+            return false;
+        }
+        waiting.entry(id).or_default().insert(module.clone());
+        true
+    };
+    for (module, provider) in native {
+        for (id, load) in provider.pending_senders() {
+            record(module, id, load);
+        }
+    }
     for (module, run) in &running {
         let mailbox = &run.mailbox;
         let mut oldest = None;
         for (since, caller) in mailbox.requests.unanswered() {
-            if let Caller::Module(id, load) = caller {
-                if running.get(&id).is_none_or(|source| source.load != load) {
-                    continue;
-                }
-                waiting.entry(id).or_default().insert(module.clone());
+            if let Caller::Module(id, load) = caller
+                && !record(module, id, load)
+            {
+                continue;
             }
             oldest = Some(oldest.map_or(since, |first: u64| first.min(since)));
         }

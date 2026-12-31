@@ -1,14 +1,19 @@
 # WebAssembly interfaces
 
 This directory holds the WIT definitions shared by the host and WebAssembly
-modules. The [Rust SDK](../sdk/argone-plugin/) will expose those interfaces to
-module authors. The [minimal module](../features/minimal/) builds without
-bindings while the interfaces are being designed.
+modules. The [Rust SDK](../docs/sdk.md) exposes the
+[core package](core/core.wit), `argone:core@0.1.0`.
 
-There will be a core package for what the core provides (window slots,
-commands, settings and host services) and one package for each contract
-between modules, owned by the module that provides it. The first contract
-package will be the editor's contract.
+- Import `callers` to begin a caller chain or copy a handle to one.
+- Export `commands` to run the commands your manifest declares.
+- Use the types in `contracts` for a refusal or a byte stream with a
+  final result. This interface defines no functions. See the
+  [contract guide](../docs/sdk.md#contracts-between-modules) for an
+  example you can run against a test host.
+
+Each contract between modules will have its own package, owned by the
+module that provides it.
+The first contract package will be the editor's contract.
 
 A [manifest](../docs/manifest.md#contract-names) names a contract by its
 compatible version, so `argone:text/changes@0.1.3` becomes `argone:text/changes@0.1`.

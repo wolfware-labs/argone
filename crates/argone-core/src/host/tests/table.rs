@@ -1,13 +1,14 @@
 //! Check a workbench's module files, runs and reports.
 
 use super::support::{
-    ASYNC, Caller, Files, LOOP, PING, Reports, WAIT, command, contract, open, ping_call, wait,
-    within, without_caller,
+    ASYNC, Caller, Files, LOOP, PING, PING_NAME, Reports, WAIT, command, contract, open, ping_call,
+    provider, wait, within, without_caller,
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
-use argone_policy::module::ModuleId;
+use argone_policy::module::{ModuleId, Owner};
 use argone_policy::module_file::FileError;
+use argone_policy::registry::Selection;
 use futures_channel::oneshot;
 use futures_util::FutureExt;
 use std::collections::BTreeSet;
@@ -54,16 +55,16 @@ fn a_command_runs_in_its_module() {
 #[test]
 fn a_refused_file_is_returned_and_the_others_run() {
     let mut files = Files::new();
-    let good = files.add("good", PING);
-    let other = files.add("other", &PING.replace("i32.const 42", "f32.const 42"));
+    let component = provider(&[PING_NAME]);
+    let good = files.add_provider("good", &component);
+    let other = files.add_provider("other", &component.replace("i32.const 42", "f32.const 42"));
     let bad: ModuleId = "test.bad".parse().unwrap();
     let wrong = files.paths.remove(&other).unwrap();
     files.paths.insert(bad.clone(), wrong);
     let (send, reports) = mpsc::channel();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([good.clone(), bad.clone()]),
+        files.modules(BTreeSet::from([good.clone(), bad.clone()])),
         Limits::default(),
         None,
         |_| Ok(()),
@@ -87,7 +88,7 @@ fn a_refused_file_is_returned_and_the_others_run() {
 #[test]
 fn a_refused_thread_leaves_the_module_free_to_start_again() {
     let mut files = Files::new();
-    let id = files.add("a", PING);
+    let id = files.add_provider("a", &provider(&[PING_NAME]));
     let (host, reports) = open(&files);
     let failed = || {
         assert_eq!(
@@ -134,8 +135,7 @@ fn the_file_limit_applies_at_open_and_again_at_launch() {
     };
     let (_, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([id.clone()]),
+        files.modules(BTreeSet::from([id.clone()])),
         limits,
         None,
         |_| Ok(()),
@@ -188,8 +188,7 @@ fn a_disabled_module_never_loads() {
     let loads = count.clone();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::new(),
+        files.modules(BTreeSet::new()),
         Limits::default(),
         None,
         move |_| {
@@ -202,7 +201,10 @@ fn a_disabled_module_never_loads() {
     assert_eq!(wait(command(&host, &id)), Err(RequestError::Unavailable));
     assert_eq!(count.load(Ordering::Relaxed), 0);
     assert!(host.running().is_empty());
-    host.set_enabled(&BTreeSet::from([id.clone()]));
+    host.select(&Selection {
+        enabled: BTreeSet::from([id.clone()]),
+        ..Selection::default()
+    });
     assert_eq!(wait(command(&host, &id)), Ok(42));
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
@@ -265,7 +267,7 @@ fn turning_a_module_off_ends_its_work() {
         answers.push(command(&host, id));
         started.recv_timeout(WAIT).unwrap();
     }
-    host.set_enabled(&BTreeSet::new());
+    host.select(&Selection::default());
     assert!(host.running().is_empty());
     resume.send(()).unwrap();
     let mut stopped = BTreeSet::new();
@@ -298,7 +300,7 @@ fn reports_name_the_module() {
 #[test]
 fn a_module_stopped_while_loading_loads_again() {
     let mut files = Files::new();
-    let id = files.add("a", PING);
+    let id = files.add_provider("a", &provider(&[PING_NAME]));
     let (host, reports, loading, resume) = hold_first_load(&files, engine().unwrap());
     let first = command(&host, &id);
     loading.recv_timeout(WAIT).unwrap();
@@ -352,14 +354,44 @@ fn a_ready_module_is_active() {
 }
 
 #[test]
+fn manifests_name_the_verified_owner() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add("b", &PING.replace("42", "43"));
+    let (host, _) = open(&files);
+    let entries = host.manifests();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].0.owner(), entries[1].0.owner());
+    for ((identity, manifest), id) in entries.into_iter().zip([a, b]) {
+        assert_eq!(manifest.id, id);
+        assert_eq!(identity.id(), &id);
+        assert!(matches!(identity.owner(), Owner::Content(_)));
+        let inspect = without_caller(Box::new(|cx, _| {
+            Box::pin(async move {
+                let seen = cx.with(|mut cx| cx.data_mut().identity().clone());
+                Ok((seen, 0))
+            })
+        }));
+        assert_eq!(
+            wait(host.request(&id, Source::User, 0, inspect)),
+            Ok(identity)
+        );
+    }
+}
+
+#[test]
 fn manifests_are_there_before_any_module_runs() {
     let mut files = Files::new();
-    let b = files.add("b", PING);
-    files.add("off", PING);
-    let a = files.add("a", PING);
+    let component = provider(&[PING_NAME]);
+    let b = files.add_provider("b", &component);
+    files.add_provider("off", &component);
+    let a = files.add_provider("a", &component);
     let (host, _) = open(&files);
-    host.set_enabled(&BTreeSet::from([a.clone(), b.clone()]));
-    let ids: Vec<_> = host.manifests().into_iter().map(|m| m.id).collect();
+    host.select(&Selection {
+        enabled: BTreeSet::from([a.clone(), b.clone()]),
+        ..Selection::default()
+    });
+    let ids: Vec<_> = host.manifests().into_iter().map(|(_, m)| m.id).collect();
     assert_eq!(ids, [a, b]);
     assert_eq!(host.providers(&contract("ping")), ids);
     assert!(host.running().is_empty());
@@ -406,14 +438,13 @@ fn a_report_can_call_the_host() {
     let (done, reports) = mpsc::channel();
     let (host, errors) = Host::new(
         engine().unwrap(),
-        files.paths.clone(),
-        &BTreeSet::from([id.clone()]),
+        files.modules(BTreeSet::from([id.clone()])),
         Limits::default(),
         None,
         |_| Ok(()),
         move |id, end| {
             let host = receive.lock().unwrap().recv_timeout(WAIT).unwrap();
-            assert_eq!(host.manifests()[0].id, *id);
+            assert_eq!(host.manifests()[0].1.id, *id);
             host.stop(id);
             done.send(end).unwrap();
         },
@@ -452,7 +483,7 @@ fn one_per_peer() -> Limits {
 #[test]
 fn the_first_call_starts_the_provider_and_waits() {
     let mut files = Files::new();
-    let id = files.add("provider", PING);
+    let id = files.add_provider("provider", &provider(&[PING_NAME]));
     let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap());
     assert_eq!(host.providers(&contract("ping")), std::slice::from_ref(&id));
     assert!(host.running().is_empty());
@@ -512,7 +543,7 @@ fn two_first_calls_start_it_once() {
 #[test]
 fn a_call_to_a_failed_module_fails_at_once() {
     let mut files = Files::new();
-    let id = files.add("a", PING);
+    let id = files.add_provider("a", &provider(&[PING_NAME]));
     let starts = Arc::new(AtomicUsize::new(0));
     let loads = starts.clone();
     let (host, reports) = files.open(engine().unwrap(), Limits::default(), move |_| {
@@ -804,9 +835,14 @@ fn unread_answers_of_one_module_leave_the_others_alone() {
 #[test]
 fn a_refused_request_starts_nothing() {
     let mut files = Files::new();
-    let a = files.add("a", PING);
-    let failed = files.add("failed", "(component)");
-    let new = files.add("new", PING);
+    let component = provider(&[PING_NAME]);
+    let a = files.add_provider("a", &component);
+    let broken = component.replace(
+        r#"(func $ping (export "ping")"#,
+        r#"(func $ping (export "pong")"#,
+    );
+    let failed = files.add_provider("failed", &broken);
+    let new = files.add_provider("new", &component);
     let limits = Limits {
         requests: Allowance {
             requests: 1,

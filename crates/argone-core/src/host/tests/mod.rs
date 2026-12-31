@@ -5,11 +5,16 @@ mod activity;
 mod answers_first;
 mod budget;
 mod calls;
+mod commands;
+mod contract;
+mod contracts;
 mod events;
 mod limits;
 #[path = "support/loop_wait.rs"]
 pub(super) mod loop_wait;
 mod module;
+mod native;
+mod routing;
 pub(super) mod support;
 mod table;
 mod wasi;

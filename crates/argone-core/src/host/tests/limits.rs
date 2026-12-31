@@ -37,6 +37,14 @@ fn memories_and_tables_share_one_budget() -> Result<()> {
 }
 
 #[test]
+fn one_request_can_fill_the_message_limit() {
+    assert_eq!(
+        Limits::default().requests.bytes_per_peer,
+        argone_abi::MESSAGE_BYTES
+    );
+}
+
+#[test]
 fn default_limits_are_the_documented_ones() {
     assert_eq!(
         Limits::default(),

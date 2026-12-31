@@ -6,13 +6,14 @@ revision used by the core.
 
 ```sh
 cargo build --locked --workspace
-cargo build --locked -p argone-minimal --target wasm32-wasip3
+cargo build --locked -p argone-minimal -p argone-sample --target wasm32-wasip3
 ```
 
-The first command builds all nine crates for the host, including the desktop
+The first command builds all ten crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
-The second command builds the minimal module as a WASI 0.3 component.
-Look for `wasm32-wasip3/debug/argone_minimal.wasm` under Cargo's target directory.
+The second command builds the minimal module and the [sample plugin](sdk.md)
+as WASI 0.3 components. Look for `argone_minimal.wasm` and `argone_sample.wasm`
+in `wasm32-wasip3/debug/` under Cargo's target directory.
 
 The [WASM host tests](../crates/argone-core/src/host/tests/wasi.rs) build
 the Rust guests for `wasm32-wasip3` in release mode. Run them with
@@ -23,17 +24,23 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 | `crates/argone` | `argone` | Desktop launcher |
 | `crates/argone-core` | `argone-core` | Shell and [WASM host](wasm-host.md) |
 | `crates/argone-core/guests` | `argone-guests` | Rust programs for the host tests and benchmarks |
-| `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), the characters the core can draw, [module file checks](manifest.md#loading-order), [project paths](paths.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
+| `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), [grants](access.md), the characters the core can draw, [module file checks](manifest.md#loading-order), [project paths](paths.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
-| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
+| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor, and the size rule for messages |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
+| `sdk/sample` | `argone-sample` | [Plugin with one command](sdk.md) |
 | `tools/bench` | No package | Benchmarks, tests and the `results` example include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
 modules use the SDK for the [WIT interfaces](../wit/). No module depends on
-another module.
+another module. The [host router](../crates/argone-core/src/host/route.rs)
+passes plain values and byte streams from WebAssembly modules to
+other WebAssembly modules or [native providers](wasm-host.md#native-providers).
+The policy crate selects the provider and checks grants.
+Run the [tests with both guests](../crates/argone-core/src/host/tests/routing.rs)
+with `cargo test --locked -p argone-core --lib host::tests::routing`.
 
 The editor is a crate of its own that becomes part of the `argone` program.
 The editing view work (#42) links it in. Until then the launcher does not use
@@ -76,11 +83,12 @@ The table lists the other paths each crate can use.
 | Modules under `native/` | `crates/argone-abi` |
 | Modules under `features/` | `sdk/argone-plugin` |
 | `crates/argone-core` | `crates/argone-abi`, `crates/argone-os`, `crates/argone-policy` |
-| `crates/argone-core/guests` | None |
+| `crates/argone-core/guests` | `sdk/argone-plugin` |
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
 | `crates/argone-abi` | None |
-| `sdk/argone-plugin` | None |
+| `sdk/argone-plugin` | `crates/argone-abi` |
+| `sdk/sample` | `sdk/argone-plugin` |
 
 `argone-core` uses `argone-os` only to read the clocks' steps. Folder checks
 and private folders go through `argone-policy`.

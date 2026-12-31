@@ -40,12 +40,14 @@ CI neither compares nor publishes the times.
 
 ## Settings and shared stores
 
-Run the [store](../crates/argone-policy/benches/store.rs) and
+Run the [store](../crates/argone-policy/benches/store.rs),
+[access](../crates/argone-policy/benches/access.rs) and
 [settings](../crates/argone-policy/benches/settings.rs) benchmarks in
 release mode. Measurements are pending a quiet machine.
 
 ```sh
 cargo bench --locked -p argone-policy --bench store --profile release
+cargo bench --locked -p argone-policy --bench access --profile release
 cargo bench --locked -p argone-policy --bench settings --profile release
 ```
 
@@ -60,6 +62,16 @@ cargo bench --locked -p argone-policy --bench settings --profile release
 | `store.read.1mib` | Parse 1 MiB of TOML with 65,536 keys from memory |
 | `store.watch.wake` | Time both the update of a 200-key store and the wait for the other window to wake |
 | `folder.settings` | Look up the path to your settings folder |
+| `folder.access` | Look up the path to your grants folder |
+| `access.add_built_in` | Register a module with declarations, then try built-ins with a new ID and the registered ID |
+| `access.check.argone` | Check a declared read in a chain of two Argone modules |
+| `access.check.refused` | Refuse a write the second module did not declare |
+| `access.check.unknown` | Refuse an unknown second caller before reading a malformed grants file |
+| `access.check.plugin` | Check a plugin against an unchanged file with 200 identities |
+| `access.check.changed` | Refresh one of 20 windows and check a plugin after another window replaces the file |
+| `access.grant` | Grant a plugin two capabilities and save the file |
+| `access.withdraw` | Withdraw one of the two grants and save the file |
+| `access.remove_grants` | Remove the remaining grant for a module ID and save the file |
 | `settings.resolve.built_in` | Build the declarations and resolve the undo limit from an untrusted project |
 | `settings.construct.limit` | Create one limit after checking its name, bounds and default |
 | `settings.construct.text` | Check the name and effect and create one text setting |
@@ -77,8 +89,9 @@ event from one update cannot satisfy the next wait.
 ## WASM host
 
 Run the [host benchmark](../crates/argone-core/benches/host.rs) from
-the workspace root. It uses small components written as WebAssembly
-text and checks the result of each operation.
+the workspace root. It uses WebAssembly text components and Rust guests
+and checks the result of each operation. Every module start includes
+linking the caller interface.
 
 ```sh
 cargo bench --locked -p argone-core --bench host --profile release
@@ -88,17 +101,21 @@ cargo bench --locked -p argone-core --bench host --profile release
 |---|---|
 | `host.start.small` | Open a workbench, compile a small component without a cache and read its first answer |
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
+| `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
+| `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
+| `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
 | `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
 | `host.start.locked` | Compile a component while another writer holds the lock, skip the save and read the answer |
 | `host.start.trim` | Start with 512 other entries, save the component, remove 256 old entries and one more to meet the size limit, then read the answer |
-| `host.open.8` | Read, check and hash eight module files and index their services without starting the modules |
+| `host.open.8` | Read, check and hash eight files that each export a service and index their declarations without starting the modules |
 | `host.open.refused` | Open a workbench with one file above its size limit |
-| `host.manifests.8` | Copy the manifests of eight enabled modules |
+| `host.manifests.8` | Copy the verified identities and manifests of eight enabled modules |
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
+| `host.load.contract` | Refuse six modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>` or import 65 distinct resources |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -109,7 +126,27 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.request.large` | Refuse a request that could never fit |
 | `host.answer.dropped` | Complete a request and discard its answer when the shared bytes are in use |
 | `host.caller.begin` | Create a caller handle in the guest and drop it |
+| `host.caller.copy` | Copy the handle in the guest, drop the original and consume the copy in the host |
 | `host.caller.full` | Answer a request with `Busy` when the caller table has no room |
+| `host.command.run` | Run a command that copies its caller handle and drops the copy |
+| `host.command.error` | Run a command that returns a long error, replace a line break and cut the text to 1,024 bytes |
+| `host.command.undeclared` | Refuse a command ID missing from the manifest |
+| `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
+| `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
+| `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
+| `host.route.call` | Run a command that sends one number to another module and checks the reply |
+| `host.route.values` | Send 10,000 records with text and receive them back, counting and copying both messages |
+| `host.route.granted` | Send a number between two plugins and read their grants before the request and before returning the answer |
+| `host.route.refused` | Refuse three calls for a missing grant, a missing provider and a parameter type mismatch |
+| `host.route.stream` | Send and verify 1 MiB as an argument and another 1 MiB as an answer without required capabilities |
+| `host.route.stream.passed` | Pass 1 MiB as an argument and another 1 MiB as an answer through a second module and verify both transfers |
+| `host.route.stream.granted` | Repeat the two transfers with grant checks for both plugins |
+| `host.route.stream.tiny.plain` | Write 64 KiB one byte at a time while the reader keeps reading, without required capabilities |
+| `host.route.stream.tiny` | Repeat the one-byte writes with a grants file just under 1 MiB |
+| `host.native.open` | Open a workbench with a linked provider, refuse a file under its ID and look up the provider |
+| `host.native.call` | Send one number to a linked provider and check the reply |
+| `host.native.values` | Send 10,000 records with text to a linked provider and verify the returned records |
+| `host.native.stream` | Send and verify 1 MiB in each direction between a WebAssembly module and a linked provider |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
@@ -118,6 +155,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.publish.stale` | Refuse an event from a stopped run |
 | `host.activity.8` | Read activity for eight modules with 64 unanswered requests each |
 | `host.activity.canceled` | Read the same activity after all callers give up while the work continues |
+| `host.activity.native` | Read activity for one module with 64 unanswered calls to one linked provider |
 | `host.call.panic` | Wait for a failure report after a panic whose payload also panics on drop |
 | `host.call.text.1mib` | Copy 1 MiB of UTF-8 into a module and read it back |
 | `host.memory.grow` | Grow linear memory by one page within the module's memory budget |
@@ -161,7 +199,7 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 
 | Row | One operation |
 |---|---|
-| `registry.new` | Build a three-module catalog with two modules enabled |
+| `registry.new` | Build a three-module catalog with two modules enabled and one provider choice |
 | `registry.begin` | Start loading an inactive module |
 | `registry.finish` | Mark a matching load active |
 | `registry.stop` | Stop an active module |
@@ -174,6 +212,8 @@ cargo bench --locked -p argone-policy --bench module_registry --profile release
 | `registry.retry` | Start a failed module on user action and record another failure |
 | `registry.active.hit` | Check an active module |
 | `registry.active.miss` | Check a failed module |
+| `registry.provider` | Look up a unique service, a conflict and a chosen provider among 128 enabled modules |
+| `registry.conflicts` | List the unresolved conflict among 128 enabled modules with two shared services and one choice |
 | `registry.provider.hit` | Find a service with an available provider |
 | `registry.provider.miss` | Look up a service whose only provider failed |
 | `registry.enabled` | List enabled modules, including a failed one |
@@ -274,7 +314,10 @@ The small [manifest](manifest.md) contains just the four required keys.
 |---|---|
 | `contract.parse` | Parse two short contract names with versions `0.1` and `1`. |
 | `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
-| `contract.refused` | Reject a full version, a prerelease and a different namespace, then format the three errors. |
+| `contract.refused` | Reject a full version, a prerelease, a different namespace and the reserved `argone:core` package, then format the four errors. |
+| `manifest.callers` | Check four callers interface names. One has a supported patch, one has a different minor version, one lacks a patch and one belongs to another package. |
+| `manifest.exports` | Match 256 full interface names to 255 services and the interface for one declared command. |
+| `manifest.exports.refused` | Format six errors. Two cover invalid and repeated names. The other four cover missing and undeclared exports for services and commands. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |

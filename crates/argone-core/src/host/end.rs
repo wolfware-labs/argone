@@ -116,7 +116,7 @@ impl<T> Drop for Guarded<T> {
     }
 }
 
-fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
+pub(super) fn catch<T>(f: impl FnOnce() -> T) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|payload| {
         if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
             // The second payload's destructor could panic too.
@@ -132,6 +132,10 @@ fn plain(error: &wasmtime::Error) -> String {
     } else {
         error.to_string()
     };
+    one_line(&message)
+}
+
+pub(super) fn one_line(message: &str) -> String {
     let mut text = String::new();
     for c in message.chars() {
         let c = if is_drawable(c) { c } else { ' ' };

@@ -8,7 +8,7 @@ use argone_policy::chain::Chain;
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
-use argone_policy::registry::LoadId;
+use argone_policy::registry::{LoadId, Selection};
 use futures_executor::block_on;
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
-    ASYNC, CALLERS, Files, LOOP, PING, Reports, WAIT, command, contract, ping_call, wait,
+    ASYNC, BARE_PING, CALLERS, Files, LOOP, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports,
+    WAIT, command, contract, ping_call, ping_with_exports, provider, swap_call, wait,
     without_caller,
 };
 
@@ -29,6 +30,12 @@ use support::{
 mod bench;
 #[path = "../src/host/tests/support/guest.rs"]
 mod guest;
+#[path = "../src/host/tests/support/notes.rs"]
+mod notes;
+#[path = "../src/host/refusal.rs"]
+mod refusal;
+#[path = "../src/host/tests/support/routes.rs"]
+mod routes;
 #[path = "../src/host/tests/support/host.rs"]
 mod support;
 
@@ -50,7 +57,7 @@ fn main() -> io::Result<()> {
     measure_stop("host.stop.idle", launch().0)?;
 
     let disable = |(host, id, reports): Running| {
-        host.set_enabled(&BTreeSet::new());
+        host.select(&Selection::default());
         assert_eq!(reports.recv_timeout(WAIT), Ok((id, Ended::Stopped)));
     };
     disable(launch().0);
@@ -79,12 +86,18 @@ fn main() -> io::Result<()> {
     system_interfaces(&engine)?;
     output(&engine)?;
     open(&engine)?;
+    contracts(&engine)?;
     load_failure(&engine)?;
     full_budget(&engine)?;
     full_subscriber(&engine)?;
     stop_waiting(&engine)?;
     shared(&engine)?;
     callers(&engine)?;
+    commands(&engine)?;
+    sdk_contracts(&engine)?;
+    route_calls()?;
+    native_calls(&engine)?;
+    native_activity(&engine)?;
     between(&engine)?;
     publish(&engine)?;
     activity(&engine)?;
@@ -192,9 +205,10 @@ fn full_cache(folder: PathBuf) -> io::Result<PathBuf> {
 
 fn open(engine: &TimedEngine) -> io::Result<()> {
     let ping = contract("ping");
+    let component = provider(&[PING_NAME]);
     let mut files = Files::new();
     for i in 0..8 {
-        files.add(&format!("module{i}"), PING);
+        files.add_provider(&format!("module{i}"), &component);
     }
     let open = || files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (host, _) = open();
@@ -214,14 +228,74 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     })
 }
 
+fn contracts(engine: &TimedEngine) -> io::Result<()> {
+    use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
+
+    let measure_start = |row: &str, files: &Files, id: &ModuleId| {
+        let launch = || start_small(files, engine, id);
+        let (running, answer) = launch();
+        assert_eq!(answer, 42);
+        stop(running);
+        bench::measure(row, 20, launch)
+    };
+    let mut files = Files::new();
+    let ping = service(ALL_VALUES, "i32");
+    let typed = ping_with_exports(&format!(
+        "{CONTRACT_TYPES}{ALL_TYPES}{ping}{PING_WITH_TYPES}"
+    ));
+    let id = files.add_provider("typed", &typed);
+    measure_start("host.start.contract", &files, &id)?;
+
+    let mut files = Files::new();
+    let id = files.add("caller", &support::resource_imports());
+    measure_start("host.start.import", &files, &id)?;
+
+    let mut files = Files::new();
+    let sync = support::command_interface(r#"(export "run" (func $ping))"#);
+    let invalid = ping_with_exports(&format!(
+        r#"{CONTRACT_TYPES}
+        (import "{PING_NAME}" (instance (export "ping" (func async
+            (param "who" (own $caller)) (param "bytes" (list u8))
+            (result (result (error $refusal)))))))"#
+    ));
+    let ids = [
+        files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
+        files.add("bare", &ping_with_exports(BARE_PING)),
+        files.add("nested", &support::contract_ping(NESTED_PING)),
+        files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
+        files.add("invalid", &invalid),
+        files.add("resources", &support::imported_resources(64)),
+    ];
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let load = || {
+        ids.each_ref().map(|id| {
+            let result = block_on(command(black_box(&host), id));
+            let report = reports.recv_timeout(WAIT).unwrap();
+            (result, report)
+        })
+    };
+    let messages = [
+        "the module exports both argone:test/ping@0.1.0 and argone:test/ping@0.1.3",
+        "the module exports argone:test/ping@0.1.0, which is not an interface",
+        "the module exports argone:test/ping@0.1.0, where inner is not a function or a type",
+        "the module exports argone:core/commands@0.1.0, where run is not async",
+        "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
+        "the module imports more than 64 resources",
+    ];
+    for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
+        assert_eq!(result, Err(RequestError::Unavailable));
+        assert_eq!(report, (id.clone(), Ended::Failed(message.into())));
+    }
+    bench::measure("host.load.contract", 20, load)
+}
+
 fn load_failure(engine: &TimedEngine) -> io::Result<()> {
     let mut files = Files::new();
     let id = files.add("changed", PING);
     let refuse = || {
         Host::new(
             engine.clone(),
-            black_box(files.paths.clone()),
-            &BTreeSet::from([id.clone()]),
+            black_box(files.modules(BTreeSet::from([id.clone()]))),
             Limits {
                 file: 1,
                 ..Limits::default()
@@ -445,9 +519,7 @@ fn callers(engine: &TimedEngine) -> io::Result<()> {
             callers,
             ..Limits::default()
         };
-        files.open(engine.clone(), limits, |linker| {
-            host::link_callers(&mut linker.instance("argone:test/core")?)
-        })
+        files.open(engine.clone(), limits, |_| Ok(()))
     };
     let (host, reports) = open(1);
     let begin = || block_on(command(black_box(&host), &id)).unwrap();
@@ -455,11 +527,306 @@ fn callers(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.caller.begin", 1000, begin)?;
     stop((host, id.clone(), reports));
 
+    let (host, reports) = open(2);
+    let copy = || block_on(black_box(&host).request(&id, Source::User, 0, swap_call())).unwrap();
+    assert_eq!(copy().modules()[0].id(), &id);
+    bench::measure("host.caller.copy", 1000, copy)?;
+    stop((host, id.clone(), reports));
+
     let (host, reports) = open(0);
     let refuse = || block_on(command(black_box(&host), &id)).unwrap_err();
     assert_eq!(refuse(), RequestError::Busy);
     bench::measure("host.caller.full", 1000, refuse)?;
     stop((host, id, reports));
+    Ok(())
+}
+
+fn commands(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add_plugin("argone_guests", guest::COMMANDS);
+    let launch = || {
+        let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        block_on(host.run_command(&id, "copy")).unwrap().unwrap();
+        (host, id.clone(), reports)
+    };
+    let running = launch();
+    bench::measure("host.start.plugin", 20, launch)?;
+
+    let run = |command| block_on(black_box(&running.0).run_command(&id, command));
+    let copy = || run("copy").unwrap().unwrap();
+    copy();
+    bench::measure("host.command.run", 1000, copy)?;
+    let error = || run("fail").unwrap().unwrap_err();
+    assert_eq!(error(), format!("a {}", "x".repeat(1022)));
+    bench::measure("host.command.error", 1000, error)?;
+    let refused = || run("unknown").unwrap_err();
+    assert_eq!(refused(), RequestError::Unavailable);
+    bench::measure("host.command.undeclared", 10_000, refused)?;
+    stop(running);
+    Ok(())
+}
+
+fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let id = files.add_plugin("contracts", notes::MANIFEST);
+    let (send, calls) = mpsc::channel();
+    let (host, reports) = files.open(
+        engine.clone(),
+        Limits::default(),
+        notes::link_notes(send, notes::Options::default()),
+    );
+    let run = |command| {
+        block_on(black_box(&host).run_command(&id, command))
+            .unwrap()
+            .unwrap();
+        calls.try_recv().unwrap().1
+    };
+    let size = || run("size");
+    assert_eq!(size(), notes::Action::Count(1));
+    bench::measure("host.contract.size", 1000, size)?;
+    let write = || run("large-write");
+    assert_eq!(write(), notes::Action::Write(vec![7; 1 << 20], Ok(())));
+    bench::measure("host.contract.write", 100, write)?;
+    let read = || run("large-read");
+    assert_eq!(read(), notes::Action::Read((1 << 20) + 100));
+    bench::measure("host.contract.read", 100, read)?;
+    stop((host, id, reports));
+    Ok(())
+}
+
+fn route_calls() -> io::Result<()> {
+    use routes::Pair;
+    let run = |pair: &Pair, name| {
+        block_on(black_box(&pair.host).run_command(&pair.sender, name)).unwrap()
+    };
+    let pair = Pair::new(false, false);
+    let small = || run(&pair, "small").unwrap();
+    small();
+    bench::measure("host.route.call", 1000, small)?;
+    let values = || run(&pair, "many").unwrap();
+    values();
+    bench::measure("host.route.values", 20, values)?;
+
+    let guarded = Pair::new(true, true);
+    let mismatch = Pair::version("argone:test/values@0.1.3", "argone:test/values@0.1.0");
+    let refused = || {
+        [
+            run(&guarded, "small").unwrap_err(),
+            run(&pair, "patch").unwrap_err(),
+            run(&mismatch, "wrong-param").unwrap_err(),
+        ]
+    };
+    assert_eq!(
+        refused(),
+        [
+            "Refusal::NotAllowed",
+            "Refusal::Unavailable",
+            "Refusal::DifferentType"
+        ]
+    );
+    bench::measure("host.route.refused", 1000, refused)?;
+
+    guarded.grant_all();
+    let granted = || run(&guarded, "small").unwrap();
+    granted();
+    bench::measure("host.route.granted", 1000, granted)?;
+
+    let transfer = |pair| {
+        run(pair, "upload-transfer").unwrap();
+        run(pair, "download-transfer").unwrap();
+    };
+    bench::measure("host.route.stream", 20, || transfer(&pair))?;
+    let route = Pair::new(false, false);
+    route.select_sender();
+    let passed = || {
+        run(&route, "upload-forward-transfer").unwrap();
+        run(&route, "download-forward-transfer").unwrap();
+    };
+    passed();
+    bench::measure("host.route.stream.passed", 20, passed)?;
+    bench::measure("host.route.stream.granted", 20, || transfer(&guarded))?;
+    guarded.large_grants();
+    bench::measure("host.route.stream.tiny.plain", 1, || {
+        run(&pair, "upload-tiny").unwrap()
+    })?;
+    bench::measure("host.route.stream.tiny", 1, || {
+        run(&guarded, "upload-tiny").unwrap()
+    })
+}
+
+struct Echo;
+
+struct Block(Option<Vec<u8>>);
+
+impl argone_abi::Bytes for Block {
+    fn poll_next(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<Option<Vec<u8>>, argone_abi::Stopped>> {
+        std::task::Poll::Ready(Ok(self.0.take()))
+    }
+}
+
+impl argone_abi::Provider for Echo {
+    fn call(
+        &self,
+        _: argone_abi::Caller,
+        _: argone_abi::Hold,
+        interface: &str,
+        function: &str,
+        mut arguments: Vec<argone_abi::Value>,
+    ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
+        use argone_abi::{Answer, Value};
+        let name = argone_policy::contract::ContractName::from_interface(interface).unwrap();
+        assert_eq!(name.as_str(), routes::VALUES);
+        if matches!(function, "number" | "many") {
+            return Box::pin(std::future::ready(Answer::Done(Ok(arguments.pop()))));
+        }
+        let [Value::Text(mode), Value::U32(size), ..] = &arguments[..] else {
+            unreachable!()
+        };
+        assert_eq!(mode, "transfer");
+        assert_eq!(*size, 1 << 20);
+        let data: Vec<u8> = (0..*size).map(|n| (n % 251) as u8).collect();
+        if function == "download" {
+            let bytes = Value::Bytes(Box::new(Block(Some(data))));
+            return Box::pin(std::future::ready(Answer::Done(Ok(Some(bytes)))));
+        }
+        assert_eq!(function, "upload");
+        let Some(Value::Bytes(mut bytes)) = arguments.pop() else {
+            unreachable!()
+        };
+        Box::pin(async move {
+            let mut offset = 0;
+            while let Some(piece) = std::future::poll_fn(|cx| bytes.poll_next(cx))
+                .await
+                .unwrap()
+            {
+                let end = offset + piece.len();
+                assert_eq!(piece, &data[offset..end]);
+                offset = end;
+            }
+            assert_eq!(offset, data.len());
+            Answer::Done(Ok(None))
+        })
+    }
+}
+
+fn native_modules(
+    files: &Files,
+    sender: &ModuleId,
+    linked: &ModuleId,
+    provider: impl argone_abi::Provider + 'static,
+) -> host::Modules {
+    use argone_policy::manifest::Contract;
+    let mut modules = files.modules([sender.clone(), linked.clone()].into());
+    let service = Contract {
+        name: routes::VALUES.parse().unwrap(),
+        requires: BTreeSet::new(),
+        reveals: BTreeSet::new(),
+    };
+    modules
+        .native
+        .insert(linked.clone(), host::Native::new([service], provider));
+    modules
+}
+
+fn native_calls(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let sender = routes::sender(&mut files);
+    let linked: ModuleId = "linked".parse().unwrap();
+    let modules = || native_modules(&files, &sender, &linked, Echo);
+    let collision = || {
+        let mut modules = modules();
+        modules
+            .files
+            .insert(linked.clone(), files.paths[&sender].clone());
+        let (host, errors) = Host::new(
+            engine.clone(),
+            black_box(modules),
+            Limits::default(),
+            None,
+            |_| Ok(()),
+            |_, _| {},
+        );
+        assert!(matches!(&errors[..], [(id, FileError::BuiltInId)] if id == &linked));
+        assert_eq!(
+            host.providers(routes::VALUES),
+            std::slice::from_ref(&linked)
+        );
+        errors[0].1.to_string()
+    };
+    assert_eq!(collision(), "the module ID belongs to a built-in module");
+    bench::measure("host.native.open", 20, collision)?;
+    let (host, reports) = files.open_with_modules(
+        engine.clone(),
+        Limits::default(),
+        modules(),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let run = |name| {
+        block_on(black_box(&host).run_command(&sender, name))
+            .unwrap()
+            .unwrap()
+    };
+    let call = || run("small");
+    call();
+    bench::measure("host.native.call", 1000, call)?;
+    let many = || run("many");
+    many();
+    bench::measure("host.native.values", 20, many)?;
+    let transfer = || {
+        run("upload-transfer");
+        run("download-transfer");
+    };
+    transfer();
+    bench::measure("host.native.stream", 20, transfer)?;
+    stop((host, sender, reports));
+    Ok(())
+}
+
+struct Silent(mpsc::Sender<()>);
+
+impl argone_abi::Provider for Silent {
+    fn call(
+        &self,
+        _: argone_abi::Caller,
+        _: argone_abi::Hold,
+        _: &str,
+        _: &str,
+        _: Vec<argone_abi::Value>,
+    ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
+        self.0.send(()).unwrap();
+        Box::pin(std::future::pending())
+    }
+}
+
+fn native_activity(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let sender = routes::sender(&mut files);
+    let linked = "linked".parse().unwrap();
+    let (send, started) = mpsc::channel();
+    let (host, reports) = files.open_with_modules(
+        engine.clone(),
+        Limits::default(),
+        native_modules(&files, &sender, &linked, Silent(send)),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let calls: Vec<_> = (0..64)
+        .map(|_| host.run_command(&sender, "small"))
+        .collect();
+    for _ in &calls {
+        started.recv_timeout(WAIT).unwrap();
+    }
+    let snapshot = || black_box(&host).activity();
+    let current = snapshot();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].module, sender);
+    assert_eq!(current[0].unfinished, 64);
+    assert_eq!(current[0].waiting_for, [linked]);
+    bench::measure("host.activity.native", 1000, snapshot)?;
+    drop(calls);
+    stop((host, sender, reports));
     Ok(())
 }
 
