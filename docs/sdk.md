@@ -157,7 +157,8 @@ cargo test --locked -p argone-core --lib host::tests::contracts
    type. If you need to report other errors too, use a variant with
    a case that holds a `refusal`.
 3. Use the same `wit-bindgen` version as the SDK. In `wit_bindgen::generate!`,
-   point `path` at the [core package](../wit/core/core.wit) and your WIT.
+   point `path` at the [core package](../sdk/argone-plugin/wit/core/core.wit)
+   and your WIT.
    Map the two interfaces to the SDK with these supported paths.
 
 ```rust
@@ -281,7 +282,8 @@ closure passed to `send` must return `Err(Stopped)`.
 
 ### Decide whether to retry
 
-The [core package](../wit/core/core.wit) defines nine refusal cases.
+The [core package](../sdk/argone-plugin/wit/core/core.wit) defines
+nine refusal cases.
 Use this table for a refusal you receive from a call or stream. If
 your own `read_to_end` hits its limit, the provider has already sent
 data. Check what took effect before repeating the call.

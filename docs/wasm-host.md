@@ -38,9 +38,9 @@ Outside the core package, each contract function must be async and take
 an owned `caller` first. The host checks that the resource comes from
 `argone:core/callers` at a supported patch version. Each function
 returns a `result` whose error is the
-[core refusal](../wit/core/core.wit) or a variant with a case that holds
-one. The nine refusal cases must appear in the same order as in the
-core package. The host checks the
+[core refusal](../sdk/argone-plugin/wit/core/core.wit) or a variant with
+a case that holds one. The nine refusal cases must appear in the same
+order as in the core package. The host checks the
 [type and name limits](sdk.md#choose-types-for-the-contract) inside
 each argument and result. If a signature fails a check, the module's
 exit report names the interface, function and rule.
@@ -309,8 +309,8 @@ a run that has already been replaced. The chain records who took part.
 The contract router checks grants. Direct calls to `Host::request`
 make no permission check.
 
-The host links [`argone:core/callers@0.1.0`](../wit/core/core.wit) for
-every module. Each delivery owns a handle to its chain. Pass it to
+The host links [`argone:core/callers@0.1.0`](../sdk/argone-plugin/wit/core/core.wit)
+for every module. Each delivery owns a handle to its chain. Pass it to
 the guest or consume it with `State::take_caller`. The guest can keep
 the handle or call `copy` to get a second handle to the same chain.
 Dropping one leaves the other valid. Use `begin` to start a chain
