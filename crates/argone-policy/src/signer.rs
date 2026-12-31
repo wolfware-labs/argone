@@ -25,7 +25,7 @@ pub struct TrustedKeys<'a> {
     keys: &'a [PublicKey],
 }
 
-/// Only [`Signer::Argone`] skips the permission prompt. A removed key
+/// A module with [`Signer::Argone`] needs declared capabilities but no stored grant. A removed key
 /// identifies a publisher. [`crate::manifest::identify`] refuses reserved
 /// module IDs from publishers and unsigned modules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

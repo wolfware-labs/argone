@@ -32,19 +32,22 @@ The last top-level section is a custom section named `argone:signature`.
 Its 97 bytes after the name are the format byte `01`, the public key and
 the signature, in that order. The complete section takes 116 bytes.
 The [verifier](../crates/argone-policy/src/signature.rs) checks section
-boundaries and the signature. The [loader](manifest.md#loading-order)
-planned for #28 must then call
-[`manifest::identify(file, signer)`](../crates/argone-policy/src/manifest.rs),
-compare the ID with the expected one and check the interface version.
-It must validate and compile the same WebAssembly bytes it checked.
+boundaries and the signature.
+
+Before accepting a module file, the host calls
+[`ModuleFile::read`](../crates/argone-policy/src/module_file.rs) to check
+the signature, manifest, expected ID and interface version. The host keeps
+the file's digest. On each start it reads the file again and refuses to
+start the module if the digest changed. See
+[Loading order](manifest.md#loading-order).
 
 ## Package Argone's modules
 
 Each workspace member under `features/` becomes one signed file named after
 its Cargo package, such as `argone-minimal.wasm`. File names are unsigned.
 Each module needs a `manifest.toml` with a unique module ID and the same
-version it sets in its own `Cargo.toml`. Before loading a shipped module,
-the loader must look up its signed ID in the list of modules to load.
+version it sets in its own `Cargo.toml`. The host takes each file with
+its expected ID and refuses a file that declares a different ID.
 
 Run the [packaging tool](../tools/package_modules.py) from the workspace
 root in Bash on Linux with Python 3.11 or newer. Both commands require a
@@ -119,9 +122,10 @@ hexadecimal digits. A build without debug assertions, including the
 standard release profile, rejects any value, even an empty string.
 Delete the temporary directory when you finish testing.
 
-Pass `Signer::Argone` directly to tests of host policy. For an end-to-end
-test that needs a signed component, use a separate CI step to build with
-the test key. Keep the test key out of the release list.
+Pass `Signer::Argone` directly to tests of host policy. The Linux CI step
+"Test the signer and a signed module with a debug key" runs
+[`a_module_signed_by_argone_needs_no_grant`](../crates/argone-core/src/host/tests/routing.rs)
+with a build that trusts the test key. Keep the test key out of the release list.
 
 ### Sign with AWS KMS
 
@@ -172,8 +176,11 @@ the spare's public key and `ARGONE_TEST_PUBLIC_KEY` unset.
 Ship a new Argone release with the updated list. Sign the bundled modules
 again with a key on that list. Modules and settings cannot add keys.
 
-The host must call `TrustedKeys::built_in().signer(file)`. Only `Signer::Argone`
-skips the permission prompt. A valid signature from a removed or unknown
-key identifies a publisher. A component without a signature is unsigned.
-`manifest::identify` refuses reserved module IDs in both cases. Reject
-invalid signatures.
+`Host::new` uses `TrustedKeys::built_in()`. A module signed by Argone
+must declare its capabilities but needs no stored grant. See
+[who needs a grant](access.md#who-needs-a-grant).
+
+A valid signature from a removed or unknown key identifies a publisher.
+A component without a signature is unsigned. `manifest::identify` refuses
+reserved module IDs in both cases. The host refuses a file with an
+invalid signature.
