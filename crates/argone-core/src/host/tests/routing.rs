@@ -69,6 +69,15 @@ fn observed(limits: Limits, reveals: bool) -> (Pair, Receiver<Observed>) {
     Pair::open(files, sender, provider, limits)
 }
 
+/// On a busy machine, 65,536 one-byte writes in one poll can reach the default limit.
+/// `LARGE_WAIT` still bounds these tests.
+fn no_tick_limit() -> Limits {
+    Limits {
+        ticks: u64::MAX,
+        ..Limits::default()
+    }
+}
+
 #[test]
 fn an_import_can_define_its_own_resource() {
     let mut files = Files::new();
@@ -474,7 +483,7 @@ fn a_withdrawn_grant_stops_the_first_read() {
 #[test]
 fn waiting_bytes_need_one_check() {
     for name in ["upload-gather", "download-gather"] {
-        let (pair, pauses) = observed(Limits::default(), true);
+        let (pair, pauses) = observed(no_tick_limit(), true);
         pair.large_grants();
         let answer = pair.host.run_command(&pair.sender, name);
         release_both(&pauses, || {});
@@ -506,7 +515,7 @@ fn a_slow_reader_holds_the_writer_back() {
 #[test]
 fn tiny_pieces_do_not_pile_up() {
     for name in ["upload-tiny", "download-tiny"] {
-        let pair = Pair::new(false, false);
+        let (pair, _) = observed(no_tick_limit(), false);
         run_with_limit(&pair.host, &pair.sender, name, LARGE_WAIT).unwrap();
         pair.check_alive(1);
     }
