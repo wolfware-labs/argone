@@ -1,8 +1,9 @@
 //! Check manifest subscriptions, delivery and the separate event budget.
 
 use super::loop_wait::LOOP_WAIT;
+use super::support::routes::NETWORK;
 use super::support::{
-    Caller, Files, PING, WAIT, command, contract, ping_call, wait, without_caller,
+    Caller, Files, PING, WAIT, command, contract, open, ping_call, wait, without_caller,
 };
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -130,6 +131,109 @@ fn only_listed_events_are_delivered() {
     skipped(&send(&host, &caller, "change", 1));
     assert!(!host.running().contains_key(&b));
     assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn an_event_missing_from_the_publishers_manifest_is_refused() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["unlisted"]);
+    let (host, _) = open(&files);
+    let caller = Caller::get(&host, &a);
+    assert_refused(&host, &caller, "unlisted");
+    assert!(!host.running().contains_key(&b));
+}
+
+fn assert_refused(host: &Host, publisher: &Caller, event: &str) {
+    let result = host.publish(
+        &contract(event),
+        &publisher.id,
+        publisher.load,
+        &publisher.chain,
+        1,
+        |_| without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) }))),
+    );
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("a module behind the request lacks a declaration or a grant")
+    );
+}
+
+fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
+    let mut files = Files::new();
+    let bytes = wat::parse_str(PING).unwrap();
+    let changed = contract("changed");
+    let needs = |check| if check { &[NETWORK][..] } else { &[] };
+    let publisher = format!(
+        "events=[{{name='{changed}',requires={:?},reveals={:?}}}]",
+        needs(requires),
+        needs(reveals)
+    );
+    let subscriber = format!("subscriptions=['{changed}']");
+    let ids = [("a", &publisher), ("b", &subscriber), ("c", &subscriber)].map(|(name, declaration)| {
+        let manifest = format!(
+            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\ncapabilities=['{NETWORK}']\n{declaration}"
+        );
+        files.add_packed(&bytes, &manifest)
+    });
+    let (host, _) = open(&files);
+    (files, host, ids)
+}
+
+fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
+    let access = files.grants(host);
+    for (identity, manifest) in host.manifests() {
+        if ids.contains(&identity.id()) {
+            access.grant(&identity, &manifest.capabilities).unwrap();
+        } else {
+            access.remove_grants(identity.id()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn every_module_behind_an_event_needs_its_grants() {
+    for (requires, reveals) in [(true, false), (false, true)] {
+        let (files, host, [a, b, c]) = guarded(requires, reveals);
+        let first = Caller::get(&host, &c);
+        let caller = Caller::from_request(&host, &a, first.source());
+        for allowed in [[&b, &c], [&a, &b]] {
+            grant(&files, &host, &allowed);
+            assert_refused(&host, &caller, "changed");
+            assert!(!host.running().contains_key(&b));
+        }
+        grant(&files, &host, &[&a, &b, &c]);
+        let events = send(&host, &caller, "changed", 1);
+        let received = [(); 2].map(|_| events.recv_timeout(WAIT).unwrap().receiver);
+        skipped(&events);
+        assert_eq!(BTreeSet::from(received), BTreeSet::from([b, c]));
+    }
+}
+
+#[test]
+fn a_subscriber_without_a_grant_is_skipped_and_learns_nothing() {
+    for (requires, reveals) in [(true, false), (false, true)] {
+        let (files, host, [a, b, c]) = guarded(requires, reveals);
+        let caller = Caller::get(&host, &a);
+        grant(&files, &host, &[&a, &c]);
+        assert_eq!(receive(&send(&host, &caller, "changed", 1)).receiver, c);
+        assert!(!host.running().contains_key(&b));
+        grant(&files, &host, &[&a, &b]);
+        let next = receive(&send(&host, &caller, "changed", 1));
+        assert_eq!(next.receiver, b);
+        assert!(!next.missed);
+    }
+}
+
+#[test]
+fn an_unreadable_grants_file_refuses_the_event() {
+    let (files, host, [a, b, c]) = guarded(true, true);
+    let caller = Caller::get(&host, &a);
+    grant(&files, &host, &[&a, &b, &c]);
+    std::fs::write(files.grants_path(), "[").unwrap();
+    assert_refused(&host, &caller, "changed");
+    assert!(!host.running().contains_key(&b));
+    assert!(!host.running().contains_key(&c));
 }
 
 #[test]
