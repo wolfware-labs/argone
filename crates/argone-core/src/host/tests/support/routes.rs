@@ -169,10 +169,7 @@ impl Pair {
     ) -> (Self, Receiver<Observed>, Reports) {
         let (send, observed) = mpsc::channel();
         let (host, reports) = files.open(engine().unwrap(), limits, link_observed(send));
-        let mut grants = files.access();
-        for (identity, manifest) in host.manifests() {
-            grants.add(&identity, manifest.capabilities);
-        }
+        let grants = files.grants(&host);
         let pair = Self {
             host,
             sender,
@@ -213,10 +210,6 @@ impl Pair {
 
     pub fn large_grants(&self) {
         self.grant_all();
-        let path = self.files.grants_path();
-        let mut text = std::fs::read(&path).unwrap();
-        text.extend_from_slice(b"\n#");
-        text.resize(argone_policy::store::MAX_BYTES as usize - 1, b'x');
-        std::fs::write(path, text).unwrap();
+        self.files.pad_grants();
     }
 }
