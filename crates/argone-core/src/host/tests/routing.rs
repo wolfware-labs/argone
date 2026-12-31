@@ -841,6 +841,29 @@ fn a_refused_call_ends_nobody() {
 }
 
 #[test]
+fn a_chosen_provider_that_is_not_installed_is_never_replaced() {
+    let mut files = Files::new();
+    let sender = sender(&mut files);
+    let missing = provider(&mut files, "test.missing", NO_NEEDS, NO_NEEDS);
+    let other = provider(&mut files, "test.other", NO_NEEDS, NO_NEEDS);
+    files.paths.remove(&missing).unwrap();
+    let (pair, _) = Pair::open(files, sender, other, Limits::default());
+    let mut selection = pair.selection();
+    selection.providers.insert(VALUES.into(), missing);
+    pair.host.select(&selection);
+    for _ in 0..2 {
+        assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
+        pair.run("alive").unwrap();
+    }
+    let running = pair.host.running();
+    assert_eq!(running.len(), 1);
+    assert!(running.contains_key(&pair.sender));
+    pair.host.select(&pair.selection());
+    pair.run("small").unwrap();
+    assert_eq!(pair.calls(), 1);
+}
+
+#[test]
 fn a_provider_that_fails_to_load_is_unavailable() {
     let mut files = Files::new();
     let sender = sender(&mut files);
