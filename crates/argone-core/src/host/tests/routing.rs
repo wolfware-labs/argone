@@ -487,7 +487,10 @@ fn waiting_bytes_need_one_check() {
         pair.large_grants();
         let answer = pair.host.run_command(&pair.sender, name);
         release_both(&pauses, || {});
-        assert_eq!(wait(answer), Ok(Ok(())));
+        assert_eq!(
+            within_limit(LARGE_WAIT, move || block_on(answer)),
+            Ok(Ok(()))
+        );
         assert_eq!(pair.host.stream_stats(), (65_536, 1));
         pair.check_alive(1);
     }
