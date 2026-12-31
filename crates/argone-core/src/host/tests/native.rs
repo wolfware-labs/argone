@@ -572,12 +572,37 @@ fn a_worker_can_keep_the_charge_after_the_download_closes() {
     guest.wait_for_zero_usage();
 }
 
-struct Panics;
+#[derive(Default)]
+struct Panics {
+    drops: Arc<AtomicUsize>,
+}
 
 impl Drop for Panics {
     fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
         panic!("provider cleanup");
     }
+}
+
+impl Provider for Panics {
+    fn call(
+        &self,
+        _: Caller,
+        _: Hold,
+        _: &str,
+        _: &str,
+        _: Vec<Value>,
+    ) -> BoxFuture<'static, Answer> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn dropping_a_native_module_contains_a_panic_from_its_provider() {
+    let provider = Panics::default();
+    let drops = provider.drops.clone();
+    drop(Native::new([], provider));
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
 impl Future for Panics {
@@ -594,7 +619,7 @@ fn a_panic_when_calling_polling_or_dropping_spares_the_sender() {
         let guest = Guest::new(move |_, _, _, _| match turn {
             0 => panic!("provider call"),
             1 => Box::pin(async { panic!("provider poll") }),
-            _ => Box::pin(Panics),
+            _ => Box::pin(Panics::default()),
         });
         guest.refused("Interrupted");
         assert_eq!(guest.count(), 1);
