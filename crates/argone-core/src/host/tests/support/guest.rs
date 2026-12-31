@@ -98,7 +98,7 @@ impl Files {
         id
     }
 
-    fn warm_guest(&mut self, id: &ModuleId, name: impl AsRef<Path>) {
+    pub fn warm_guest(&mut self, id: &ModuleId, name: impl AsRef<Path>) {
         let folder = std::env::current_exe()
             .unwrap()
             .with_file_name("guest-code")
