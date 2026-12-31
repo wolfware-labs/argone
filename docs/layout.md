@@ -52,10 +52,10 @@ in `features/files` will use the core's file service under the
 The shell will provide tabs and the dialog for the
 [lifecycle hook](design/2026-12-22-argone-ide-design.md#lifecycle-hook).
 
-`features/minimal` checks the component build, and stands in for Argone's
-own WebAssembly modules when M1 tests packaging, signing and updates. Remove
-it and switch those checks to the first real WebAssembly module in the same
-change that adds that module.
+`features/minimal` checks the component build and stands in for Argone's
+own WebAssembly modules when M1 tests packaging, signing, updates and the
+build without a module. Remove it and switch those checks to the first real
+WebAssembly module in the same change that adds that module.
 See [how to package Argone's modules](signing.md#package-argones-modules)
 to build and sign each WebAssembly module.
 
@@ -100,6 +100,23 @@ and give it its own row in `ALLOWED` so its dependencies get checked too.
 
 Root `Cargo.toml` patches and replacements cannot point into the workspace.
 The check does not cover patches in Cargo configuration files.
+
+## Test without a module
+
+Linux CI builds and tests the workspace with one WebAssembly module
+left out at a time. Each new workspace member under `features/` gets
+its own run automatically.
+
+From the repository root, list the package names and pick one to leave out.
+
+```sh
+python3 -I -B tools/absent_modules.py list
+python3 -I -B tools/absent_modules.py test argone-minimal
+```
+
+The [tool](../tools/absent_modules.py) copies the workspace without the
+module's directory or its entry in `Cargo.toml`. Cargo updates the copy's
+lockfile and builds in a fresh target directory. Your checkout stays unchanged.
 
 ## Spikes
 

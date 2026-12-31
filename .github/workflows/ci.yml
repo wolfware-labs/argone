@@ -43,6 +43,9 @@ jobs:
       - name: Check module dependencies
         if: matrix.platform == 'Linux'
         run: python3 -I -B tools/check_modules.py
+      - name: Test the absent module tool
+        if: matrix.platform == 'Linux'
+        run: python3 -I -B tools/test_absent_modules.py
       - name: Check that the policy crate uses neither artic nor wasmtime
         if: matrix.platform == 'Linux'
         run: |
@@ -105,3 +108,55 @@ jobs:
         run: python3 -I -B tools/test_package_modules.py
       - name: Run every benchmark once
         run: cargo test --locked --workspace --bench '*' --no-fail-fast
+
+  modules:
+    name: List the WebAssembly modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: List the modules
+        id: list
+        run: |
+          names=$(python3 -I -B tools/absent_modules.py list)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  absent:
+    name: Argone without ${{ matrix.module }}
+    needs: modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.names) }}
+    env:
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Build and test without the module
+        env:
+          MODULE: ${{ matrix.module }}
+        run: python3 -I -B tools/absent_modules.py test "$MODULE"
+
+  absent-result:
+    name: Argone without each module
+    needs: absent
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that every run passed
+        env:
+          RESULT: ${{ needs.absent.result }}
+        run: test "$RESULT" = success
