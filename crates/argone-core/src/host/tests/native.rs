@@ -406,14 +406,19 @@ fn two_senders_share_the_providers_last_place() {
     assert_eq!(guest.count(), 2);
 }
 
-#[test]
-fn the_sender_can_work_while_another_thread_answers() {
+fn waiting_provider() -> (Guest, mpsc::Receiver<oneshot::Sender<Answer>>) {
     let (send, receive) = mpsc::channel();
     let guest = Guest::new(move |_, _, _, _| {
         let (resume, answer) = oneshot::channel();
         send.send(resume).unwrap();
         Box::pin(async move { answer.await.unwrap() })
     });
+    (guest, receive)
+}
+
+#[test]
+fn the_sender_can_work_while_another_thread_answers() {
+    let (guest, receive) = waiting_provider();
     let pending = guest.host.run_command(&guest.sender, "small");
     let resume = receive.recv_timeout(WAIT).unwrap();
     assert_eq!(guest.host.usage(&guest.sender).0, 1);
@@ -425,12 +430,7 @@ fn the_sender_can_work_while_another_thread_answers() {
 
 #[test]
 fn activity_names_a_linked_provider_until_its_last_answer() {
-    let (send, calls) = mpsc::channel();
-    let guest = Guest::new(move |_, _, _, _| {
-        let (resume, answer) = oneshot::channel();
-        send.send(resume).unwrap();
-        Box::pin(async move { answer.await.unwrap() })
-    });
+    let (guest, calls) = waiting_provider();
     let start = || {
         let command = guest.host.run_command(&guest.sender, "small");
         let resume = calls.recv_timeout(LARGE_WAIT).unwrap();
@@ -655,6 +655,55 @@ fn choosing_between_linked_and_loaded_providers() {
     selection.enabled.remove(&guest.native);
     guest.host.select(&selection);
     guest.refused("Unavailable");
+}
+
+#[test]
+fn a_native_provider_must_still_be_available_when_reserving_a_call() {
+    let guest = Guest::new(|_, _, _, _| unreachable!());
+    guest.run("alive").unwrap();
+    let load = guest.host.running()[&guest.sender].0;
+    let service = VALUES.parse().unwrap();
+    let provider = guest.host.provider(&service).unwrap().native.unwrap();
+    let available = provider.requests.available();
+    let reserve = || {
+        guest
+            .host
+            .native_request(&provider, &guest.sender, load, VALUE_BYTES, 0)
+    };
+
+    let mut selection = Selection {
+        enabled: [guest.sender.clone()].into(),
+        ..Selection::default()
+    };
+    guest.host.select(&selection);
+    assert!(matches!(reserve(), Err(RequestError::Unavailable)));
+    let (requests, bytes, _) = guest.host.usage(&guest.sender);
+    assert_eq!((requests, bytes), (0, 0));
+    assert_eq!(provider.requests.available(), available);
+
+    selection.enabled.insert(guest.native.clone());
+    selection
+        .providers
+        .insert(VALUES.into(), guest.sender.clone());
+    guest.host.select(&selection);
+    assert!(guest.host.provider(&service).is_none());
+    reserve().unwrap();
+}
+
+#[test]
+fn a_native_provider_can_finish_an_accepted_call_after_it_is_turned_off() {
+    let (guest, receive) = waiting_provider();
+    let pending = guest.host.run_command(&guest.sender, "small");
+    let resume = receive.recv_timeout(WAIT).unwrap();
+    drop(receive);
+    guest.host.select(&Selection {
+        enabled: [guest.sender.clone()].into(),
+        ..Selection::default()
+    });
+    assert!(resume.send(done(Value::U32(42))).is_ok());
+    assert_eq!(wait(pending), Ok(Ok(())));
+    guest.refused("Unavailable");
+    assert_eq!(guest.count(), 1);
 }
 
 #[test]

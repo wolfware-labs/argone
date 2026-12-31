@@ -192,6 +192,8 @@ once with its `requires` and `reveals`. Enable the ID in the selection.
 A linked service follows the [same choice rules](#choose-a-provider)
 as a WebAssembly service. The host registers the module as a built-in.
 It has no file, manifest, store or thread to start or restart.
+Turning off a linked module makes new calls return `unavailable`.
+Calls it already accepted can finish because the host has no run to stop.
 
 The host checks grants and charges the sender as usual. It calls
 `Provider::call` on the sender's thread with an owned `Caller`, a `Hold`,

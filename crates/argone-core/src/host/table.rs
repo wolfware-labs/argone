@@ -663,10 +663,13 @@ impl Host {
     ) -> Result<Arc<Request>, RequestError> {
         let table = self.0.table.lock().unwrap();
         let sender = table.current(caller, load)?;
-        let permit =
-            sender
-                .account
-                .take_with_buffers(provider.identity.id().clone(), bytes, buffers)?;
+        let provider_id = provider.identity.id();
+        if !table.registry.available().any(|id| id == provider_id) {
+            return Err(RequestError::Unavailable);
+        }
+        let permit = sender
+            .account
+            .take_with_buffers(provider_id.clone(), bytes, buffers)?;
         provider.requests.reserve(permit)
     }
 
