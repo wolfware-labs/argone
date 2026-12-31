@@ -456,8 +456,9 @@ Run `Host::publish` off the UI thread because it can read the grants
 file. Pass the publisher ID, load and caller chain from the store.
 The host checks the run and event size first, then [checks grants](access.md).
 
-1. The publisher must declare the event. Every module in its caller
-   chain must have every capability listed under `requires` or `reveals`.
+1. The publisher must declare the event. The host adds the publisher
+   to its caller chain if it is missing. Every module in the chain
+   must have every capability listed under `requires` or `reveals`.
    If either check fails, `Host::publish` returns `NotAllowed` without
    starting any subscriber.
 2. The host checks the same capabilities for each subscriber's own

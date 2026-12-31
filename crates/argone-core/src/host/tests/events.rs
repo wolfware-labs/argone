@@ -234,6 +234,28 @@ fn an_unreadable_grants_file_refuses_the_event() {
     assert!(!host.running().contains_key(&c));
 }
 
+#[test]
+fn a_publisher_missing_from_its_chain_still_needs_its_grants() {
+    let (files, host, [a, b, c]) = guarded(true, true);
+    let publisher = Caller::get(&host, &a);
+    let other = Caller::get(&host, &c);
+    let expected = other.chain.pass_to(&publisher.chain.modules()[0]);
+    let caller = Caller {
+        chain: other.chain,
+        ..publisher
+    };
+    grant(&files, &host, &[&b, &c]);
+    assert_refused(&host, &caller, "changed");
+    assert!(!host.running().contains_key(&b));
+    grant(&files, &host, &[&a, &b, &c]);
+    let events = send(&host, &caller, "changed", 1);
+    for _ in [&b, &c] {
+        let event = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(&event.chain.modules()[..2], expected.modules());
+    }
+    skipped(&events);
+}
+
 #[cfg(unix)]
 mod changes_during_grant_reads {
     use super::super::support::within;

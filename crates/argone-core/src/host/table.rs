@@ -432,13 +432,14 @@ impl Host {
             .collect()
     }
 
-    fn event_needs(
+    fn prepare_event(
         &self,
         event: &str,
         publisher: &ModuleId,
         load: LoadId,
+        chain: &Chain,
         bytes: usize,
-    ) -> Result<BTreeSet<Capability>, RequestError> {
+    ) -> Result<(Chain, BTreeSet<Capability>), RequestError> {
         let table = self.0.table.lock().unwrap();
         let entry = table.current(publisher, load)?;
         if bytes > self.0.limits.events.bytes_per_peer {
@@ -451,17 +452,19 @@ impl Host {
             .iter()
             .find(|item| item.name.as_str() == event)
             .ok_or(RequestError::NotAllowed)?;
-        Ok(contract
+        let needed = contract
             .requires
             .union(&contract.reveals)
             .cloned()
-            .collect())
+            .collect();
+        Ok((chain.pass_to(entry.file.identity()), needed))
     }
 
     /// Publish an event without waiting for the subscribers. Take the publisher,
     /// load and caller chain from the store. Run off the UI thread because
     /// this can read the grants file.
     ///
+    /// The host adds the publisher to the chain if it is missing.
     /// Return [`RequestError::NotAllowed`] if the publisher did not declare
     /// the event or its chain fails the check for `requires` and `reveals`.
     /// Skip each subscriber whose own chain fails the same check without
@@ -483,9 +486,9 @@ impl Host {
         bytes: usize,
         call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
     ) -> Result<(), RequestError> {
-        let needed = self.event_needs(event, publisher, load, bytes)?;
+        let (chain, needed) = self.prepare_event(event, publisher, load, chain, bytes)?;
         let allows = |chain: &Chain| self.access().check(chain, &needed).is_ok();
-        if !allows(chain) {
+        if !allows(&chain) {
             return Err(RequestError::NotAllowed);
         }
         let allowed: BTreeSet<_> = self
@@ -510,7 +513,7 @@ impl Host {
                 mark.store(true, Ordering::Relaxed);
                 continue;
             };
-            match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
+            match self.reserve(&mut table, &id, Cause::Background, Some(&chain), permit) {
                 Ok(delivery) => deliveries.push((delivery, mark)),
                 Err(StartError::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
                 Err(StartError::Request(_)) => {}
