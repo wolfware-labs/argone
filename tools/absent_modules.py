@@ -35,7 +35,9 @@ def copy_without(root, workspace, module):
 def test_without(root, name):
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         workspace = Path(temporary) / "workspace"
-        os.environ["CARGO_TARGET_DIR"] = str(Path(temporary) / "target")
+        target = str(Path(temporary) / "target")
+        os.environ["CARGO_TARGET_DIR"] = target
+        os.environ["CARGO_BUILD_BUILD_DIR"] = target
         packages = modules(root)
         if name not in packages:
             raise ValueError(f"unknown module {name!a}, expected one of {', '.join(sorted(packages))}")

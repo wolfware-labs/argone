@@ -17,6 +17,7 @@ class AbsentModuleTests(unittest.TestCase):
         self.root = folder / "workspace"
         self.env = os.environ.copy()
         self.env.pop("CARGO_TARGET_DIR", None)
+        self.env.pop("CARGO_BUILD_BUILD_DIR", None)
         self.app = self.root / "crates/app/src/lib.rs"
         self.workspace()
 
@@ -78,12 +79,18 @@ fn installed_modules() {{
 
     def test_ignores_a_shared_target(self):
         self.expect_modules("first", "second")
-        self.env["CARGO_TARGET_DIR"] = str(self.root.parent / "shared")
-        subprocess.run(
-            ["cargo", "test", "--locked", "--workspace"], cwd=self.root, env=self.env, check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        self.assertIn("installed_modules", self.tool("test", "first", code=1).stdout)
+        for variable in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
+            with self.subTest(variable=variable):
+                shared = self.root.parent / variable
+                self.env[variable] = str(shared)
+                subprocess.run(
+                    ["cargo", "test", "--locked", "--workspace"], cwd=self.root, env=self.env, check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                before = {file: file.stat().st_mtime_ns for file in shared.rglob("*")}
+                self.assertIn("installed_modules", self.tool("test", "first", code=1).stdout)
+                self.assertEqual({file: file.stat().st_mtime_ns for file in shared.rglob("*")}, before)
+            del self.env[variable]
 
     def test_finds_a_dependency_on_a_module(self):
         with (self.root / "crates/app/Cargo.toml").open("a") as file:
