@@ -34,11 +34,56 @@ pub fn within_limit<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
+    in_background(work).recv_timeout(limit).unwrap()
+}
+
+pub fn in_background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
     });
-    receive.recv_timeout(limit).unwrap()
+    receive
+}
+
+/// Poll until there is an answer, or return `None` once `progress` has not changed for `limit`.
+pub fn while_changing<T, P: PartialEq>(
+    limit: Duration,
+    mut poll: impl FnMut() -> Option<T>,
+    progress: impl Fn() -> P,
+) -> Option<T> {
+    let mut last = progress();
+    let mut start = Instant::now();
+    loop {
+        let answer = poll();
+        if answer.is_some() {
+            return answer;
+        }
+        let current = progress();
+        if current != last {
+            last = current;
+            start = Instant::now();
+        } else if start.elapsed() >= limit {
+            return None;
+        }
+    }
+}
+
+#[test]
+fn a_wait_lasts_while_there_is_progress() {
+    let polls = std::cell::Cell::new(0);
+    let poll = || {
+        polls.set(polls.get() + 1);
+        (polls.get() == 5).then_some(())
+    };
+    assert_eq!(
+        while_changing(Duration::ZERO, poll, || polls.get()),
+        Some(())
+    );
+}
+
+#[test]
+fn a_wait_ends_without_progress() {
+    assert_eq!(while_changing(Duration::ZERO, || None::<()>, || ()), None);
 }
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
