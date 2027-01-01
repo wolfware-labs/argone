@@ -256,7 +256,7 @@ fn wait_for_download_release(pair: &Pair) {
             assert_eq!((requests, bytes), (0, 0));
             return;
         }
-        std::thread::park_timeout(std::time::Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -328,7 +328,7 @@ pub(super) fn wait_for_pipes(host: &Host, expected: &[usize], results: usize) {
             start.elapsed() < WAIT,
             "{buffers:?} bytes, {waiting} results"
         );
-        std::thread::park_timeout(std::time::Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -521,7 +521,7 @@ fn a_slow_reader_holds_the_writer_back() {
         let start = std::time::Instant::now();
         while pair.host.stream_stats().0 == 0 {
             assert!(start.elapsed() < WAIT);
-            std::thread::park_timeout(std::time::Duration::from_millis(1));
+            std::thread::park_timeout(Duration::from_millis(1));
         }
         assert_eq!(pair.host.stream_stats(), (65_536, 0));
         resume.send(()).unwrap();

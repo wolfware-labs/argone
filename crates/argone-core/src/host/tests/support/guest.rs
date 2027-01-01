@@ -116,6 +116,7 @@ fn a_failed_build_is_reported() {
     let rustc = Command::new("rustc")
         .arg("--unknown")
         .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let error = finish(rustc, STEP_LIMIT).unwrap_err();
