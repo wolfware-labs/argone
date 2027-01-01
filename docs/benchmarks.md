@@ -138,7 +138,9 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.lifecycle.prepare` | Ask about one tab, read 102 names of 61 characters each, shorten the first 100 and count the rest |
 | `host.lifecycle.finish` | Tell a module the user canceled a stop |
 | `host.lifecycle.absent` | Ask a running module without a lifecycle hook |
+| `host.lifecycle.finish.absent` | Tell a running module without a lifecycle hook how a change ended |
 | `host.lifecycle.down` | Skip a module that has no run |
+| `host.lifecycle.finish.down` | Try to tell a module with no run how a change ended |
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
 | `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |

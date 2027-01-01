@@ -643,10 +643,17 @@ fn lifecycle(engine: &TimedEngine) -> io::Result<()> {
     let down = || black_box(&host).prepare_change(&other, &modules);
     assert!(down().is_none());
     bench::measure("host.lifecycle.down", 10_000, down)?;
+    let finish_plain = || black_box(&host).finish_change(&other, &modules, true);
+    let finish = || block_on(finish_plain());
+    assert_eq!(finish(), Err(RequestError::Unavailable));
+    assert!(down().is_none());
+    bench::measure("host.lifecycle.finish.down", 10_000, finish)?;
     assert_eq!(block_on(command(&host, &other)), Ok(42));
     let absent = || block_on(black_box(&host).prepare_change(&other, &modules).unwrap()).unwrap();
     assert_eq!(absent(), Unsaved::default());
     bench::measure("host.lifecycle.absent", 1000, absent)?;
+    assert_eq!(finish_plain().now_or_never(), Some(Ok(())));
+    bench::measure("host.lifecycle.finish.absent", 10_000, finish)?;
     stop((host, other, reports));
     Ok(())
 }
