@@ -67,7 +67,7 @@ impl Host {
         Some(f(&mut table.run_mut(module, load)?.tabs))
     }
 
-    /// List the open tabs of all current runs.
+    /// List the open tabs of all current runs in module ID order, then by tab number.
     pub fn tabs(&self) -> Vec<Tab> {
         let table = self.0.table.lock().unwrap();
         let mut tabs = Vec::new();
