@@ -1,8 +1,8 @@
 //! Check a workbench's module files, runs and reports.
 
 use super::support::{
-    ASYNC, Caller, Files, LOOP, PING, PING_NAME, Reports, WAIT, command, contract, open, ping_call,
-    provider, wait, within, without_caller,
+    ASYNC, Caller, Files, LOOP, PING, PING_NAME, Reports, WAIT, command, contract, no_tick_limit,
+    open, ping_call, provider, wait, within, without_caller,
 };
 use crate::host::{Allowance, Answer, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -237,32 +237,25 @@ fn turning_a_module_off_ends_its_work() {
     let (entered, started) = mpsc::channel();
     let (resume, held) = mpsc::channel();
     let hold = Mutex::new(Some(held));
-    let (host, reports) = files.open(
-        engine().unwrap(),
-        Limits {
-            ticks: u64::MAX,
-            ..Limits::default()
-        },
-        move |linker| {
-            let held = hold.lock().unwrap().take();
-            if let Some(held) = held {
-                entered.send(()).unwrap();
-                held.recv_timeout(WAIT).unwrap();
-            }
-            let computing = entered.clone();
-            linker.root().func_wrap("started", move |_, ()| {
-                computing.send(()).unwrap();
-                Ok(())
-            })?;
-            let waiting = entered.clone();
-            linker
-                .root()
-                .func_wrap_concurrent::<(), (), _>("record", move |_, ()| {
-                    waiting.send(()).unwrap();
-                    Box::pin(std::future::pending())
-                })
-        },
-    );
+    let (host, reports) = files.open(engine().unwrap(), no_tick_limit(), move |linker| {
+        let held = hold.lock().unwrap().take();
+        if let Some(held) = held {
+            entered.send(()).unwrap();
+            held.recv_timeout(WAIT).unwrap();
+        }
+        let computing = entered.clone();
+        linker.root().func_wrap("started", move |_, ()| {
+            computing.send(()).unwrap();
+            Ok(())
+        })?;
+        let waiting = entered.clone();
+        linker
+            .root()
+            .func_wrap_concurrent::<(), (), _>("record", move |_, ()| {
+                waiting.send(()).unwrap();
+                Box::pin(std::future::pending())
+            })
+    });
     let mut answers = Vec::new();
     for id in [&a, &b, &c] {
         answers.push(command(&host, id));

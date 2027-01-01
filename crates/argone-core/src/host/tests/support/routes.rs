@@ -148,14 +148,14 @@ impl Pair {
 
     pub fn new(requires: bool, reveals: bool) -> Self {
         let needs = (requires, reveals);
-        Self::with_services(needs, needs)
+        Self::with_services(needs, needs, Limits::default())
     }
 
-    pub fn with_services(notes: (bool, bool), values: (bool, bool)) -> Self {
+    pub fn with_services(notes: (bool, bool), values: (bool, bool), limits: Limits) -> Self {
         let mut files = Files::new();
         let sender = sender(&mut files);
         let provider = provider(&mut files, "test.provider", notes, values);
-        Self::open(files, sender, provider, Limits::default()).0
+        Self::open(files, sender, provider, limits).0
     }
 
     pub fn open(

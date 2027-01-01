@@ -5,8 +5,8 @@ use super::support::routes::{
     NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender, with_network,
 };
 use super::support::{
-    Caller, Files, PING, WAIT, command, in_background, number_call, open, ping_with_exports,
-    resource_imports, wait, while_changing, within_limit, without_caller,
+    Caller, Files, PING, WAIT, command, in_background, no_tick_limit, number_call, open,
+    ping_with_exports, resource_imports, wait, while_changing, within_limit, without_caller,
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
@@ -74,15 +74,6 @@ fn observed(limits: Limits, reveals: bool) -> (Pair, Receiver<Observed>) {
     let needs = (false, reveals);
     let provider = provider(&mut files, "test.provider", needs, needs);
     Pair::open(files, sender, provider, limits)
-}
-
-/// On a busy machine, 65,536 one-byte writes in one poll can reach the default limit.
-/// `while_bytes_move` still ends a test whose stream stops.
-fn no_tick_limit() -> Limits {
-    Limits {
-        ticks: u64::MAX,
-        ..Limits::default()
-    }
 }
 
 #[test]
@@ -718,7 +709,7 @@ fn an_answer_lost_to_the_budget_ran_once() {
 
 #[test]
 fn each_service_has_its_own_grant_check() {
-    let pair = Pair::with_services(NO_NEEDS, (true, false));
+    let pair = Pair::with_services(NO_NEEDS, (true, false), Limits::default());
     pair.run("size").unwrap();
     assert_eq!(pair.run("small"), Err("Refusal::NotAllowed".into()));
     pair.check_alive(1);
