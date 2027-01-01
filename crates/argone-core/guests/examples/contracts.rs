@@ -13,7 +13,7 @@ mod streams;
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
 mod bindings {
     wit_bindgen::generate!({
-        path: ["../../../wit/core", "wit"],
+        path: ["../../../sdk/argone-plugin/wit/core", "wit"],
         world: "argone:test/contracts",
         additional_derives: [PartialEq],
         with: {

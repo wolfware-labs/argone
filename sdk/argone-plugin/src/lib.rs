@@ -10,7 +10,7 @@ pub mod bindings {
     pub use argone_abi::VALUE_BYTES;
 
     wit_bindgen::generate!({
-        path: "../../wit/core",
+        path: "wit/core",
         inline: "
             package argone:sdk;
             world sdk {
