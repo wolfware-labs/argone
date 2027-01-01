@@ -20,10 +20,12 @@ pub fn shorten(text: &str) -> String {
             *slot = c;
         }
     }
-    line[..len]
-        .iter()
-        .map(|&c| if is_drawable(c) { c } else { ' ' })
-        .collect()
+    line[..len].iter().copied().map(drawable).collect()
+}
+
+/// Keep the character or return a space if the core cannot draw it.
+pub fn drawable(c: char) -> char {
+    if is_drawable(c) { c } else { ' ' }
 }
 
 /// Whether the core can draw `c` in a line of text from a module.

@@ -1,6 +1,12 @@
 //! Check which characters the core can draw in module text.
 
-use argone_policy::text::{is_drawable, shorten};
+use argone_policy::text::{drawable, is_drawable, shorten};
+
+#[test]
+fn only_an_undrawable_character_becomes_a_space() {
+    assert_eq!(drawable('é'), 'é');
+    assert_eq!(drawable('\n'), ' ');
+}
 
 #[test]
 fn keeps_up_to_sixty_characters_and_cuts_longer_text_in_the_middle() {
