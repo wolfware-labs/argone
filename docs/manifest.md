@@ -169,6 +169,10 @@ versions with the same short name. Across all imported interfaces,
 including system interfaces, a module can import at most 64 distinct
 resources.
 
+When an import's short name appears in `events`, calling it
+[publishes an event](sdk.md#publish-and-receive-events), even if a
+service has the same name. Other contract imports call services.
+
 The host checks functions on both sides of each contract outside
 `argone:core`, including subscription exports. Each function must be
 async, take an owned `caller` from `argone:core/callers` first and return
@@ -176,6 +180,12 @@ a `result`. Its error must be `refusal` or a variant with a case that
 holds a `refusal`. Use only the
 [supported types](sdk.md#choose-types-for-the-contract). A `byte-stream`
 must be a whole argument or the whole success value.
+
+Event functions take no byte stream and return no success value.
+These rules apply to the publisher's import and the subscriber's
+export. If a name appears in both `services` and `subscriptions`,
+one export serves both. The module fails to load if that export
+breaks either rule.
 
 ## Capabilities
 
