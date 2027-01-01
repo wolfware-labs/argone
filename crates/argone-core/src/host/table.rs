@@ -158,6 +158,7 @@ impl Entry {
 struct Run {
     load: LoadId,
     module: Module,
+    without_hook: bool,
     waits: Waits,
     tabs: tabs::Tabs,
 }
@@ -481,8 +482,10 @@ impl Host {
         drop(stopped);
     }
 
-    pub(super) fn is_running(&self, module: &ModuleId) -> bool {
-        self.0.table.lock().unwrap().is_running(module)
+    pub(super) fn may_have_hook(&self, module: &ModuleId) -> Option<bool> {
+        let table = self.0.table.lock().unwrap();
+        let run = table.entries.get(module)?.run.as_ref()?;
+        Some(!run.without_hook)
     }
 
     /// Queue work even while the receiver loads. Only user actions can restart
@@ -660,6 +663,7 @@ impl Host {
                         entry.run = Some(Run {
                             load,
                             module,
+                            without_hook: false,
                             waits: Waits::default(),
                             tabs: tabs::Tabs::new(self.0.limits.tabs),
                         });
@@ -708,9 +712,14 @@ impl Host {
                 Ok(component)
             },
             move |linker| link(linker),
-            move || {
+            move |component| {
                 if let Some(host) = ready.upgrade() {
-                    host.table.lock().unwrap().registry.loaded(&loading, load);
+                    let without_hook = !contract::has_lifecycle(component);
+                    let mut table = host.table.lock().unwrap();
+                    if let Some(run) = table.run_mut(&loading, load) {
+                        run.without_hook = without_hook;
+                        table.registry.loaded(&loading, load);
+                    }
                 }
             },
             move |end| {

@@ -325,8 +325,12 @@ pub const PING: &str = r#"(component
     (func $ping (export "ping") (result u32) (canon lift (core func $i "ping"))))"#;
 
 pub fn ping_with_exports(exports: &str) -> String {
-    let ping = PING.strip_suffix(')').unwrap();
-    format!("{ping}\n{exports})")
+    with_exports(PING, exports)
+}
+
+pub fn with_exports(component: &str, exports: &str) -> String {
+    let base = component.strip_suffix(')').unwrap();
+    format!("{base}\n{exports})")
 }
 
 pub fn command_interface(exports: &str) -> String {

@@ -2,13 +2,14 @@
 
 use super::loop_wait::LOOP_WAIT;
 use super::support::{
-    COMMANDS, Caller, FINISH, Files, LOOP, PREPARE, Reports, TABS, WAIT, command,
+    COMMANDS, Caller, FINISH, Files, LOOP, PING, PREPARE, Reports, TABS, WAIT, command,
     lifecycle_interface, open, report_while_ticking, routes::renamed, service, wait,
     without_caller,
 };
-use super::table::hold_first_load;
+use super::table::{hold, hold_first_load, one_per_peer};
 use crate::host::{
-    Change, Ended, Host, Limits, RequestError, Source, Unsaved, engine, engine_with_manual_ticks,
+    Call, Change, Ended, Host, Limits, RequestError, Source, Unsaved, engine,
+    engine_with_manual_ticks,
 };
 use argone_abi::VALUE_BYTES;
 use argone_policy::module::ModuleId;
@@ -48,7 +49,12 @@ fn no_run_means_no_question_and_no_start() {
 #[test]
 fn an_unanswered_question_to_a_computing_module_is_an_error() {
     let mut files = Files::new();
-    let id = files.add("loop", LOOP);
+    let prepare = service(PREPARE, "i32 i32 i64 i32");
+    let finish = service(FINISH, "i32 i32 i64 i32 i32");
+    let id = files.add(
+        "loop",
+        &lifecycle_interface(LOOP, "0.1.0", &prepare, &finish),
+    );
     let (clock, tick) = engine_with_manual_ticks().unwrap();
     let (entered, running) = mpsc::channel();
     let (host, reports) = files.open(clock, Limits::default(), move |linker| {
@@ -73,7 +79,7 @@ fn an_unanswered_question_to_a_computing_module_is_an_error() {
 fn a_question_waits_for_a_loading_module_and_begins_its_own_chain() {
     let mut files = Files::new();
     let id = files.add_plugin("tabs", TABS);
-    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap());
+    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap(), Limits::default());
     host.restart(&id);
     loading.recv_timeout(WAIT).unwrap();
     let question = host
@@ -88,31 +94,94 @@ fn a_question_waits_for_a_loading_module_and_begins_its_own_chain() {
     assert_eq!(modules[0].id(), &id);
 }
 
-#[test]
-fn a_module_without_the_hook_is_ready_and_releases_every_caller() {
-    let mut files = Files::new();
-    let id = files.add_plugin("argone_guests", COMMANDS);
-    let limits = Limits {
+fn one_caller() -> Limits {
+    Limits {
         callers: 1,
         ..Limits::default()
-    };
-    let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
-    assert_eq!(run(&host, &id, "count"), Err("1".into()));
-    let change = Change::Modules(vec![]);
-    for _ in 0..2 {
-        assert_eq!(
-            wait(host.prepare_change(&id, &change).unwrap()),
-            Ok(Unsaved::default())
-        );
-        assert_eq!(wait(host.finish_change(&id, &change, false)), Ok(()));
     }
+}
+
+#[test]
+fn a_loading_module_without_the_hook_releases_the_queued_callers() {
+    let mut files = Files::new();
+    let id = files.add_plugin("argone_guests", COMMANDS);
+    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap(), one_caller());
+    host.restart(&id);
+    loading.recv_timeout(WAIT).unwrap();
+    let change = Change::Modules(vec![]);
+    let mut question = host.prepare_change(&id, &change).unwrap();
+    let mut finish = host.finish_change(&id, &change, false);
+    assert!(question.as_mut().now_or_never().is_none());
+    assert!(finish.as_mut().now_or_never().is_none());
+    resume.send(()).unwrap();
+    assert_eq!(wait(question), Ok(Unsaved::default()));
+    assert_eq!(wait(finish), Ok(()));
+    assert_eq!(run(&host, &id, "count"), Err("1".into()));
+}
+
+fn ready_despite_a_full_limit(host: &Host, id: &ModuleId) {
+    assert_eq!(wait(command(host, id)), Err(RequestError::Busy));
+    let change = Change::Modules(vec![]);
+    assert_eq!(
+        wait(host.prepare_change(id, &change).unwrap()),
+        Ok(Unsaved::default())
+    );
+    assert_eq!(wait(host.finish_change(id, &change, false)), Ok(()));
+}
+
+#[test]
+fn a_module_without_the_hook_is_ready_with_a_full_request_limit() {
+    let mut files = Files::new();
+    let id = files.add("ping", PING);
+    let one_unfinished = Limits {
+        unfinished: 1,
+        ..Limits::default()
+    };
+    for limits in [one_per_peer(), one_unfinished] {
+        let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
+        assert_eq!(wait(command(&host, &id)), Ok(42));
+        let (started, running) = mpsc::channel();
+        let answer = host.request(&id, Source::Core, 0, hold(started));
+        let release = running.recv_timeout(WAIT).unwrap();
+        ready_despite_a_full_limit(&host, &id);
+        release.send(()).unwrap();
+        assert_eq!(wait(answer), Ok(()));
+    }
+}
+
+#[test]
+fn a_module_without_the_hook_is_ready_with_a_full_caller_table() {
+    let mut files = Files::new();
+    let id = files.add("ping", PING);
+    let (host, _) = files.open(engine().unwrap(), one_caller(), |_| Ok(()));
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    let keep: Call<()> = Box::new(|_, _, _| Box::pin(async { Ok(((), 0)) }));
+    assert_eq!(wait(host.request(&id, Source::User, 0, keep)), Ok(()));
+    ready_despite_a_full_limit(&host, &id);
+}
+
+#[test]
+fn a_busy_module_without_the_hook_is_ready_at_once() {
+    let mut files = Files::new();
+    let id = files.add("ping", PING);
+    let (host, _) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    let change = Change::Modules(vec![]);
+    let (prepare, finish) = while_blocked(&host, &id, || {
+        (
+            host.prepare_change(&id, &change).unwrap().now_or_never(),
+            host.finish_change(&id, &change, false).now_or_never(),
+        )
+    });
+    assert_eq!(prepare, Some(Ok(Unsaved::default())));
+    assert_eq!(finish, Some(Ok(())));
 }
 
 #[test]
 fn only_the_current_open_tab_needs_preparation_but_close_still_finishes() {
     let mut files = Files::new();
     let id = files.add_plugin("tabs", TABS);
-    let (host, _) = open(&files);
+    let (host, _) = files.open(engine().unwrap(), one_caller(), |_| Ok(()));
     let command = |name| run(&host, &id, name);
     assert_eq!(command("open"), Err("1".into()));
     let load = host.running()[&id].0;
@@ -120,7 +189,9 @@ fn only_the_current_open_tab_needs_preparation_but_close_still_finishes() {
     let prepare = |change| wait(host.prepare_change(&id, change).unwrap()).unwrap();
     let finish = |change, canceled| wait(host.finish_change(&id, change, canceled)).unwrap();
     command("close").unwrap();
-    assert_eq!(prepare(&change), Unsaved::default());
+    for _ in 0..2 {
+        assert_eq!(prepare(&change), Unsaved::default());
+    }
     assert_eq!(last(&host, &id), "none");
     assert_eq!(command("open"), Err("2".into()));
     host.close_tab(&id, load, 2);
@@ -152,17 +223,11 @@ fn only_the_current_open_tab_needs_preparation_but_close_still_finishes() {
     );
 }
 
-#[test]
-fn a_tab_closed_while_its_question_waits_skips_prepare() {
-    let mut files = Files::new();
-    let id = files.add_plugin("tabs", TABS);
-    let (host, _) = open(&files);
-    assert_eq!(run(&host, &id, "open"), Err("1".into()));
-    let load = host.running()[&id].0;
+fn while_blocked<T>(host: &Host, id: &ModuleId, work: impl FnOnce() -> T) -> T {
     let (started, running) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let answer = host.request(
-        &id,
+        id,
         Source::User,
         0,
         without_caller(Box::new(move |_, _| {
@@ -172,12 +237,26 @@ fn a_tab_closed_while_its_question_waits_skips_prepare() {
         })),
     );
     running.recv_timeout(WAIT).unwrap();
-    let question = host
-        .prepare_change(&id, &Change::Tab { load, id: 1 })
-        .unwrap();
-    host.close_tab(&id, load, 1);
+    let result = work();
     release.send(()).unwrap();
     assert_eq!(wait(answer), Ok(()));
+    result
+}
+
+#[test]
+fn a_tab_closed_while_its_question_waits_skips_prepare() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, _) = open(&files);
+    assert_eq!(run(&host, &id, "open"), Err("1".into()));
+    let load = host.running()[&id].0;
+    let question = while_blocked(&host, &id, || {
+        let question = host
+            .prepare_change(&id, &Change::Tab { load, id: 1 })
+            .unwrap();
+        host.close_tab(&id, load, 1);
+        question
+    });
     assert_eq!(wait(question), Ok(Unsaved::default()));
     assert_eq!(last(&host, &id), "none");
 }
@@ -308,7 +387,10 @@ fn an_unreadable_list_of_names_interrupts_the_question() {
                     (realloc (core func $reply "realloc"))))"#
         );
         let mut files = Files::new();
-        let id = files.add("reply", &lifecycle_interface("0.1.0", &prepare, &finish));
+        let id = files.add(
+            "reply",
+            &lifecycle_interface(PING, "0.1.0", &prepare, &finish),
+        );
         let (host, reports) = open(&files);
         assert_eq!(wait(command(&host, &id)), Ok(42));
         if valid {

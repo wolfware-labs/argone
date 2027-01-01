@@ -370,8 +370,11 @@ The window does not make these calls yet.
    `None` means the module has no run. Otherwise await the answer.
 2. Treat **every error** as an unresponsive module. This includes an
    unreadable reply and `Unavailable` if the run ended before it could
-   answer. An empty list means ready. A module without the hook or a
-   tab that is already gone also gives an empty list.
+   answer. An empty list means ready. A loaded module without the hook
+   is ready at once, even when it is busy or a limit is full. The host
+   queues the question for a module that is still loading or has the
+   hook. A full limit then gives `Busy`, which also counts as unresponsive.
+   A tab that is already gone gives an empty list.
 3. If the close goes ahead, call `Host::close_tab`. Tell modules that
    stay open how the change ended with `Host::finish_change`. Pass
    `true` for `canceled` if the user canceled.

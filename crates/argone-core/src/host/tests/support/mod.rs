@@ -29,11 +29,13 @@ pub const PREPARE: &str =
 pub const FINISH: &str =
     r#"async (param "who" (own $caller)) (param "change" $change) (param "canceled" bool)"#;
 
-pub fn lifecycle_interface(version: &str, prepare: &str, finish: &str) -> String {
+pub fn lifecycle_interface(base: &str, version: &str, prepare: &str, finish: &str) -> String {
     let prepare = prepare.replace("$service", "$prepare");
     let finish = finish.replace("$service", "$finish");
-    ping_with_exports(&format!(
-        r#"{CONTRACT_TYPES}
+    with_exports(
+        base,
+        &format!(
+            r#"{CONTRACT_TYPES}
         (type $cases-change (variant (case "tab" u64) (case "modules" (list string))))
         (import "change" (type $change (eq $cases-change)))
         {prepare}{finish}
@@ -41,7 +43,8 @@ pub fn lifecycle_interface(version: &str, prepare: &str, finish: &str) -> String
             (export "prepare" (func $prepare))
             (export "finish" (func $finish)))
         (export "argone:core/lifecycle@{version}" (instance $interface))"#
-    ))
+        ),
+    )
 }
 
 pub fn module(
@@ -70,7 +73,7 @@ pub fn start_module(
         Origin::isolated(),
         load,
         link,
-        || {},
+        |_| {},
         move |end| {
             let _ = send.send(end);
         },

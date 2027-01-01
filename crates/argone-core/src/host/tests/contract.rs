@@ -67,7 +67,7 @@ fn lifecycle_needs_both_async_functions_with_their_exact_types() {
         prepare.replace("(own $caller)", "(own $other)")
     );
     for version in ["0.1.0", "0.1.3"] {
-        let interface = lifecycle_interface(version, &prepare, &finish);
+        let interface = lifecycle_interface(PING, version, &prepare, &finish);
         let mut files = Files::new();
         let id = files.add("valid", &interface);
         let (host, reports) = open(&files);
@@ -129,7 +129,7 @@ fn lifecycle_needs_both_async_functions_with_their_exact_types() {
         ] {
             check(
                 item,
-                lifecycle_interface(version, prepare, finish),
+                lifecycle_interface(PING, version, prepare, finish),
                 description,
             );
         }

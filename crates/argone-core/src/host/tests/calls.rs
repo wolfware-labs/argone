@@ -846,7 +846,7 @@ fn caller_module(name: &str, limits: Limits) -> (Module, Identity, mpsc::Receive
         origin,
         move |engine| Component::from_binary(engine, &bytes),
         |_| Ok(()),
-        || {},
+        |_| {},
         move |end| {
             let _ = send.send(end);
         },

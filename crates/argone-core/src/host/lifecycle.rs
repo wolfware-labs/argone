@@ -1,6 +1,6 @@
 //! Ask a running module about unsaved work before a change.
 
-use super::{Answer, Host, Source, State};
+use super::{Answer, Host, RequestError, Source, State};
 use argone_abi::VALUE_BYTES;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::LoadId;
@@ -90,8 +90,8 @@ impl Host {
     /// Ask a module to save what it can. Only a module without a run gives
     /// `None`. Treat every error from a queued question as unresponsive.
     pub fn prepare_change(&self, module: &ModuleId, change: &Change) -> Option<Answer<Unsaved>> {
-        if !self.is_running(module) {
-            return None;
+        if !self.may_have_hook(module)? {
+            return Some(Box::pin(async { Ok(Unsaved::default()) }));
         }
         let (change, load) = change.guest();
         Some(self.request(
@@ -131,6 +131,11 @@ impl Host {
 
     /// Tell a module that stayed open whether the change was canceled.
     pub fn finish_change(&self, module: &ModuleId, change: &Change, canceled: bool) -> Answer<()> {
+        match self.may_have_hook(module) {
+            None => return Box::pin(async { Err(RequestError::Unavailable) }),
+            Some(false) => return Box::pin(async { Ok(()) }),
+            Some(true) => {}
+        }
         let (change, load) = change.guest();
         self.request(
             module,

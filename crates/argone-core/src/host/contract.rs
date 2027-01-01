@@ -9,6 +9,13 @@ use wasmtime::component::{Component, ResourceType, Type};
 
 const MAX_RESOURCES: usize = 64;
 
+pub(super) fn has_lifecycle(component: &Component) -> bool {
+    component
+        .component_type()
+        .exports(component.engine())
+        .any(|(name, _)| is_lifecycle(name))
+}
+
 /// Before enabling `implements`, check `ComponentExtern::implements` here too.
 /// Before enabling canonical names, join each name with its version suffix.
 pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Result<()> {
