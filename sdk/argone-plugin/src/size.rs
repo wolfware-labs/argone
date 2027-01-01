@@ -1,7 +1,7 @@
 //! Count the bytes in a contract request or answer.
 
 use crate::{ByteStream, Refusal};
-use argone_abi::{MESSAGE_BYTES, VALUE_BYTES};
+use argone_message_size::{MESSAGE_BYTES, VALUE_BYTES};
 
 const VALUE: u64 = VALUE_BYTES as u64;
 

@@ -13,6 +13,7 @@ EDITOR = "native/editor"
 EXAMPLE = "features/example"
 OTHER = "features/other"
 ABI = "crates/argone-abi"
+MESSAGE_SIZE = "crates/argone-message-size"
 SDK = "sdk/argone-plugin"
 SAMPLE = "sdk/sample"
 CORE = "crates/argone-core"
@@ -26,7 +27,9 @@ class BoundaryTests(unittest.TestCase):
     def run_fixture(self, additions=None, *, omit=(), exclude=(), workspace="", prepare=None):
         additions = additions or {}
         root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=Path.cwd()))) / "app"
-        packages = {EDITOR, EXAMPLE, OTHER, ABI, SDK, SAMPLE, CORE, GUESTS, POLICY, OS, LAUNCHER, *additions} - set(omit)
+        packages = {
+            EDITOR, EXAMPLE, OTHER, ABI, MESSAGE_SIZE, SDK, SAMPLE, CORE, GUESTS, POLICY, OS, LAUNCHER, *additions
+        } - set(omit)
         members = sorted(p for p in packages if p not in exclude and not p.startswith("../"))
         for directory in packages:
             package = root / directory
@@ -66,7 +69,8 @@ class BoundaryTests(unittest.TestCase):
                 'outside = { git = "https://example.com/outside" }\n'
             ),
             SAMPLE: '[dependencies]\nargone-plugin = { path = "../argone-plugin" }\n',
-            SDK: '[dependencies]\nargone-abi = { path = "../../crates/argone-abi" }\n',
+            ABI: '[dependencies]\nargone-message-size = { path = "../argone-message-size" }\n',
+            SDK: '[dependencies]\nargone-message-size = { path = "../../crates/argone-message-size" }\n',
             GUESTS: '[dependencies]\nargone-plugin = { path = "../../../sdk/argone-plugin" }\n',
             CORE: (
                 '[dependencies]\nargone-abi = { path = "../argone-abi" }\n'
@@ -83,7 +87,7 @@ class BoundaryTests(unittest.TestCase):
             (EDITOR, EXAMPLE), (EXAMPLE, EDITOR), (EXAMPLE, OTHER),
             (SDK, OTHER), (EDITOR, SDK), (EXAMPLE, ABI), (EDITOR, CORE),
             (EXAMPLE, LAUNCHER), (EDITOR, "helper"), (EXAMPLE, "../app-helper"),
-            (ABI, SDK), (SDK, POLICY),
+            (ABI, SDK), (SDK, POLICY), (SDK, ABI), (MESSAGE_SIZE, ABI),
             (CORE, EDITOR), (CORE, EXAMPLE), (POLICY, CORE), (POLICY, ABI),
             (CORE, GUESTS), (GUESTS, CORE), (SAMPLE, POLICY),
         ]:
@@ -190,7 +194,7 @@ class BoundaryTests(unittest.TestCase):
                 result = self.run_fixture({member: ""})
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(f"no rule for {member}", result.stderr)
-        for missing in (EDITOR, ABI, SDK, SAMPLE, CORE, GUESTS, POLICY):
+        for missing in (EDITOR, ABI, MESSAGE_SIZE, SDK, SAMPLE, CORE, GUESTS, POLICY):
             with self.subTest(missing=missing):
                 result = self.run_fixture(omit=[missing])
                 self.assertEqual(result.returncode, 2, result.stderr)

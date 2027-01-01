@@ -1,4 +1,4 @@
-//! Native module interface and message sizes shared by the core and SDK.
+//! Interface between the core and native modules.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -6,20 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-/// Maximum size of a request or answer, in bytes.
-/// Add up the request arguments except for the leading caller handle.
-/// Count an answer as one value, including everything inside it.
-pub const MESSAGE_BYTES: usize = 32 << 20;
-
-/// Charge this many bytes for every value, plus the UTF-8 bytes of a string.
-/// A list, record, option, result or variant counts once for itself and
-/// once for each value inside it. An absent payload adds nothing.
-/// A byte stream and its final result together count as three values.
-pub const VALUE_BYTES: usize = 64;
-
-/// Maximum length in bytes of a record field name or case name.
-/// A field that holds an enum or variant can carry both names at once.
-pub const LABEL_BYTES: usize = 40;
+pub use argone_message_size::{LABEL_BYTES, MESSAGE_BYTES, VALUE_BYTES};
 
 /// A caller chain that only its issuing workbench can read.
 #[derive(Clone)]
@@ -148,7 +135,7 @@ pub trait Provider: Send + Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::{Callers, MESSAGE_BYTES};
+    use super::Callers;
 
     #[test]
     fn only_the_issuer_can_read_an_opaque_handle() {
@@ -160,10 +147,5 @@ mod tests {
         assert_eq!(issuer.get::<String>(&saved).unwrap(), "origin");
         assert!(issuer.get::<u32>(&saved).is_none());
         assert!(other.get::<String>(&saved).is_none());
-    }
-
-    #[test]
-    fn the_message_limit_is_32_mib() {
-        assert_eq!(MESSAGE_BYTES, 32 * 1024 * 1024);
     }
 }

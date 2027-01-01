@@ -1,5 +1,6 @@
 [package]
 name = "argone-plugin"
+description = "Rust SDK for WebAssembly modules"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-argone-abi.workspace = true
+argone-message-size.workspace = true
 wit-bindgen.workspace = true
 
 [lints]

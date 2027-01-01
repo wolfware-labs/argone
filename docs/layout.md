@@ -9,7 +9,7 @@ cargo build --locked --workspace
 cargo build --locked -p argone-minimal -p argone-sample --target wasm32-wasip3
 ```
 
-The first command builds all ten crates for the host, including the desktop
+The first command builds all eleven crates for the host, including the desktop
 launcher and the editor library. The launcher exits without opening a window.
 The second command builds the minimal module and the [sample plugin](sdk.md)
 as WASI 0.3 components. Look for `argone_minimal.wasm` and `argone_sample.wasm`
@@ -26,7 +26,8 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 | `crates/argone-core/guests` | `argone-guests` | Rust programs for the host tests and benchmarks |
 | `crates/argone-policy` | `argone-policy` | Module registry, identities, [manifests](manifest.md), [grants](access.md), the characters the core can draw, [module file checks](manifest.md#loading-order), [project paths](paths.md), [settings and shared stores](settings.md), signature checks, the [`argone-sign` tool](signing.md) and [caller chains](spikes/C1.20.md), with no UI, WebAssembly runtime or unsafe code |
 | `crates/argone-os` | `argone-os` | System calls with no safe interface in Rust's standard library. This crate knows nothing about Argone files, settings or messages. |
-| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor, and the size rule for messages |
+| `crates/argone-abi` | `argone-abi` | Native interface shared by the core and editor |
+| `crates/argone-message-size` | `argone-message-size` | Message size constants for the core and the SDK |
 | `native/editor` | `argone-editor` | Editor library |
 | `features/minimal` | `argone-minimal` | WebAssembly build check |
 | `sdk/argone-plugin` | `argone-plugin` | Rust SDK for WebAssembly modules |
@@ -91,8 +92,9 @@ The table lists the other paths each crate can use.
 | `crates/argone-core/guests` | `sdk/argone-plugin` |
 | `crates/argone-policy` | `crates/argone-os` |
 | `crates/argone-os` | None |
-| `crates/argone-abi` | None |
-| `sdk/argone-plugin` | `crates/argone-abi` |
+| `crates/argone-abi` | `crates/argone-message-size` |
+| `crates/argone-message-size` | None |
+| `sdk/argone-plugin` | `crates/argone-message-size` |
 | `sdk/sample` | `sdk/argone-plugin` |
 
 The launcher, `crates/argone`, is the only crate without a row. It links
