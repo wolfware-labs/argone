@@ -2,7 +2,7 @@
 
 use super::loop_wait::LOOP_WAIT;
 use super::support::{
-    Caller, Files, LOOP, PING, WAIT, command, ping_call, report_while_ticking, wait,
+    Caller, Files, LOOP, PING, WAIT, command, ping_call, report_while_ticking, wait, within_limit,
 };
 use super::{answers_first, events, table};
 use crate::host::{
@@ -329,10 +329,8 @@ fn activity_answers_while_a_module_loops() {
     let answer = command(&host, &id);
     running.recv_timeout(WAIT).unwrap();
     tick();
-    let (send, result) = mpsc::channel();
     let reader = host.clone();
-    thread::spawn(move || send.send(reader.activity()).unwrap());
-    let snapshot = result.recv_timeout(LOOP_WAIT).unwrap();
+    let snapshot = within_limit(LOOP_WAIT, move || reader.activity());
     assert_eq!(snapshot.len(), 1);
     assert_eq!(
         snapshot[0].oldest_unanswered,
