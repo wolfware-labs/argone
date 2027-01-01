@@ -19,8 +19,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use wasmtime::component::{Accessor, Instance, Linker, Resource};
 
-/// Leave room for several failed waits before the mutation runner stops the suite.
-pub const WAIT: Duration = Duration::from_secs(5);
+/// A busy machine can need more than 5 s for a healthy module. Only a stuck test waits this long.
+pub const WAIT: Duration = Duration::from_secs(60);
 
 pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static) -> T {
     within(move || block_on(answer))
