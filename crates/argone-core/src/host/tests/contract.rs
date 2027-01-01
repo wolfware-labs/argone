@@ -44,6 +44,59 @@ fn a_module_cannot_import_a_65th_resource() {
 }
 
 #[test]
+fn lifecycle_needs_both_async_functions_with_their_exact_types() {
+    let change = r#"(type $cases-change (variant (case "tab" u64) (case "modules" (list string))))
+        (import "change" (type $change (eq $cases-change)))"#;
+    let args = format!(r#"{CALLER} (param "change" $change)"#);
+    let prepare = service(
+        &format!("async {args} (result (list string))"),
+        "i32 i32 i64 i32",
+    )
+    .replace("$service", "$prepare");
+    let finish = service(
+        &format!(r#"async {args} (param "canceled" bool)"#),
+        "i32 i32 i64 i32 i32",
+    )
+    .replace("$service", "$finish");
+    let interface = format!(
+        r#"{CONTRACT_TYPES}{change}{prepare}{finish}
+        (instance $interface
+            (export "prepare" (func $prepare))
+            (export "finish" (func $finish)))
+        (export "argone:core/lifecycle@0.1.0" (instance $interface))"#
+    );
+    for (item, old, new) in [
+        ("prepare", r#"(export "prepare" (func $prepare))"#, ""),
+        ("prepare", "(func $prepare))", "(func $ping))"),
+        ("prepare", CALLER, r#"(param "who" u32)"#),
+        ("prepare", r#""tab""#, r#""other""#),
+        ("prepare", "(list string)", "(list u32)"),
+        ("prepare", "(result (list string))", "(result (list u32))"),
+        ("finish", r#"(export "finish" (func $finish))"#, ""),
+        ("finish", "(func $finish))", "(func $ping))"),
+        ("finish", r#""canceled" bool"#, r#""canceled" u32"#),
+        (
+            "finish",
+            r#""canceled" bool)"#,
+            r#""canceled" bool) (result u32)"#,
+        ),
+    ] {
+        let text = interface.replacen(old, new, 1);
+        assert_ne!(text, interface);
+        let mut files = Files::new();
+        let id = files.add("wrong", &ping_with_exports(&text));
+        let (host, reports) = open(&files);
+        assert_eq!(
+            refused(&host, &reports, &id),
+            format!(
+                "the module exports argone:core/lifecycle@0.1.0, where {item} is missing or has another type"
+            ),
+            "{old} to {new}"
+        );
+    }
+}
+
+#[test]
 fn run_must_be_async() {
     for version in ["0.1.0", "0.1.3"] {
         eprintln!("Checking synchronous run at {version}");

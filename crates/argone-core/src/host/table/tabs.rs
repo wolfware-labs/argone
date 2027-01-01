@@ -93,6 +93,11 @@ impl Host {
 }
 
 impl State {
+    pub(in crate::host) fn has_tab(&self, id: u64) -> bool {
+        self.with_tabs(|tabs| tabs.open.contains_key(&id))
+            .unwrap_or(false)
+    }
+
     fn with_tabs<T>(&self, f: impl FnOnce(&mut Tabs) -> T) -> Option<T> {
         self.host()?.with_tabs(self.identity().id(), self.load(), f)
     }

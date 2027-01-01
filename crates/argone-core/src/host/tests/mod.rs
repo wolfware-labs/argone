@@ -9,6 +9,7 @@ mod commands;
 mod contract;
 mod contracts;
 mod events;
+mod lifecycle;
 mod limits;
 #[path = "support/loop_wait.rs"]
 pub(super) mod loop_wait;

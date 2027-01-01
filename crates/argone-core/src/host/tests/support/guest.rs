@@ -45,6 +45,13 @@ commands = [
     { id = "panic", label = "Panic", requires = [], reveals = [] },
     { id = "update", label = "Update", requires = [], reveals = [] },
     { id = "fill", label = "Fill", requires = [], reveals = [] },
+    { id = "last", label = "Last", requires = [], reveals = [] },
+    { id = "hundred", label = "Hundred", requires = [], reveals = [] },
+    { id = "extra", label = "Extra", requires = [], reveals = [] },
+    { id = "many", label = "Many", requires = [], reveals = [] },
+    { id = "crash", label = "Crash", requires = [], reveals = [] },
+    { id = "hold", label = "Hold", requires = [], reveals = [] },
+    { id = "wake", label = "Wake", requires = [], reveals = [] },
 ]
 "#;
 

@@ -129,8 +129,9 @@ fn exports() -> io::Result<()> {
         format!("{SMALL}[[commands]]\nid='greet'\nlabel='Hello'\nrequires=[]\nreveals=[]\n");
     let commands = manifest::parse(text.as_bytes()).unwrap();
     let interface = "argone:core/commands@0.1.0";
-    let mut names = Vec::with_capacity(MAX_ITEMS);
+    let mut names = Vec::with_capacity(MAX_ITEMS + 1);
     names.push(interface.to_owned());
+    names.push("argone:core/lifecycle@0.1.0".to_owned());
     for index in 0..MAX_ITEMS - 1 {
         let name = format!("argone:test/s{index}@0.1");
         text.push_str(&format!(

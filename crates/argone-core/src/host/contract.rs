@@ -2,7 +2,7 @@
 
 use super::shape::{check_type, is_refusal, is_refusal_case, is_stream};
 use argone_policy::contract::ContractName;
-use argone_policy::manifest::{Manifest, is_callers, is_commands};
+use argone_policy::manifest::{Manifest, is_callers, is_commands, is_lifecycle};
 use wasmtime::Engine;
 use wasmtime::component::types::{ComponentFunc, ComponentInstance, ComponentItem};
 use wasmtime::component::{Component, ResourceType, Type};
@@ -51,6 +51,21 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 }
                 _ => wasmtime::bail!("the module exports {name} without the function run"),
             }
+        } else if is_lifecycle(name) {
+            let valid = |item, check: fn(&ComponentFunc, &[ResourceType]) -> bool| {
+                matches!(interface.get_export(engine, item).map(|export| export.ty),
+                    Some(ComponentItem::ComponentFunc(function)) if check(&function, &callers))
+            };
+            if !valid("prepare", is_prepare) {
+                wasmtime::bail!(
+                    "the module exports {name}, where prepare is missing or has another type"
+                );
+            }
+            if !valid("finish", is_finish) {
+                wasmtime::bail!(
+                    "the module exports {name}, where finish is missing or has another type"
+                );
+            }
         }
     }
     for (name, import) in ty.imports(engine) {
@@ -65,6 +80,41 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
     }
     manifest.check_exports(contracts)?;
     Ok(())
+}
+
+fn is_names(ty: &Type) -> bool {
+    matches!(ty, Type::List(list) if matches!(list.ty(), Type::String))
+}
+
+fn is_change(ty: &Type) -> bool {
+    let Type::Variant(variant) = ty else {
+        return false;
+    };
+    let mut cases = variant.cases();
+    matches!(cases.next(), Some(case) if case.name == "tab" && matches!(case.ty, Some(Type::U64)))
+        && matches!(cases.next(), Some(case) if case.name == "modules" && case.ty.as_ref().is_some_and(is_names))
+        && cases.next().is_none()
+}
+
+fn takes_change(function: &ComponentFunc, callers: &[ResourceType]) -> bool {
+    let mut params = function.params();
+    function.async_()
+        && matches!(params.next(), Some((_, Type::Own(caller))) if callers.contains(&caller))
+        && matches!(params.next(), Some((_, ty)) if is_change(&ty))
+}
+
+fn is_prepare(function: &ComponentFunc, callers: &[ResourceType]) -> bool {
+    takes_change(function, callers)
+        && function.params().len() == 2
+        && function.results().len() == 1
+        && function.results().next().as_ref().is_some_and(is_names)
+}
+
+fn is_finish(function: &ComponentFunc, callers: &[ResourceType]) -> bool {
+    takes_change(function, callers)
+        && function.params().len() == 3
+        && matches!(function.params().nth(2), Some((_, Type::Bool)))
+        && function.results().next().is_none()
 }
 
 fn is_core(name: &str) -> bool {
