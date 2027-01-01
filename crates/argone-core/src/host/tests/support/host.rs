@@ -20,8 +20,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use wasmtime::component::{Accessor, Instance, Linker, Resource};
 
-/// Leave room for several failed waits before the mutation runner stops the suite.
-pub const WAIT: Duration = Duration::from_secs(5);
+/// A busy machine can need more than 5 s for a healthy module. Only a stuck test waits this long.
+pub const WAIT: Duration = Duration::from_secs(60);
 
 pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static) -> T {
     within(move || block_on(answer))
@@ -35,11 +35,70 @@ pub fn within_limit<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
+    in_background(work).recv_timeout(limit).unwrap()
+}
+
+pub fn in_background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
     });
-    receive.recv_timeout(limit).unwrap()
+    receive
+}
+
+/// Poll until there is an answer, or return `None` once `progress` has not changed for `limit`.
+pub fn while_changing<T, P: PartialEq>(
+    limit: Duration,
+    mut poll: impl FnMut() -> Option<T>,
+    progress: impl Fn() -> P,
+) -> Option<T> {
+    let mut last = progress();
+    let mut start = Instant::now();
+    loop {
+        let answer = poll();
+        if answer.is_some() {
+            return answer;
+        }
+        let current = progress();
+        if current != last {
+            last = current;
+            start = Instant::now();
+        } else if start.elapsed() >= limit {
+            return None;
+        }
+    }
+}
+
+#[test]
+fn a_wait_lasts_while_there_is_progress() {
+    let polls = std::cell::Cell::new(0);
+    let poll = || {
+        polls.set(polls.get() + 1);
+        (polls.get() == 5).then_some(())
+    };
+    assert_eq!(
+        while_changing(Duration::ZERO, poll, || polls.get()),
+        Some(())
+    );
+}
+
+#[test]
+fn progress_restarts_the_limit() {
+    let limit = Duration::from_secs(1);
+    let polls = std::cell::Cell::new(0);
+    let poll = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            thread::sleep(limit);
+        }
+        (polls.get() == 3).then_some(())
+    };
+    assert_eq!(while_changing(limit, poll, || polls.get().min(1)), Some(()));
+}
+
+#[test]
+fn a_wait_ends_without_progress() {
+    assert_eq!(while_changing(Duration::ZERO, || None::<()>, || ()), None);
 }
 
 pub type Reports = Receiver<(ModuleId, Ended)>;

@@ -1,17 +1,20 @@
 //! Build Rust guests once and compile them before timing a request.
 
-use super::{Files, without_caller};
+use super::{Files, in_background, while_changing, without_caller};
 use crate::host::{Answer, Host, Limits, Source, engine};
 use argone_policy::module::ModuleId;
 use futures_executor::block_on;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const BUILD_LIMIT: Duration = Duration::from_secs(120);
+/// The longest wait for one step of a build. Each step takes longer on a busy machine.
+const STEP_LIMIT: Duration = Duration::from_secs(300);
 const TARGET: &str = "wasm32-wasip3";
 
 pub const COMMANDS: &str = r#"
@@ -56,36 +59,11 @@ commands = [
 "#;
 
 pub fn guest(name: &str) -> Vec<u8> {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let folder = BUILT.get_or_init(|| {
-        let target = std::env::current_exe().unwrap().with_file_name("guests");
-        let mut cargo = Command::new(env!("CARGO"))
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["build", "--release", "--locked", "-p", "argone-guests"])
-            .args(["-p", "argone-sample", "--lib", "--bins", "--examples"])
-            .args(["--target", TARGET, "--target-dir"])
-            .arg(&target)
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
-            .spawn()
-            .unwrap();
-        let start = Instant::now();
-        loop {
-            if let Some(status) = cargo.try_wait().unwrap() {
-                assert!(status.success(), "guest build failed: {status}");
-                break;
-            }
-            if start.elapsed() >= BUILD_LIMIT {
-                let _ = cargo.kill();
-                let _ = cargo.wait();
-                panic!("guest build timed out");
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        target.join(TARGET).join("release")
-    });
+    static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    let folder = BUILT
+        .get_or_init(build)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("{error}"));
     let file = format!("{name}.wasm");
     match fs::read(folder.join(&file)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -93,6 +71,81 @@ pub fn guest(name: &str) -> Vec<u8> {
         }
         result => result.unwrap(),
     }
+}
+
+fn build() -> Result<PathBuf, String> {
+    let target = std::env::current_exe().unwrap().with_file_name("guests");
+    let cargo = Command::new(env!("CARGO"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["build", "--release", "--locked", "-p", "argone-guests"])
+        .args(["-p", "argone-sample", "--lib", "--bins", "--examples"])
+        .args(["--message-format", "json-render-diagnostics"])
+        .args(["--target", TARGET, "--target-dir"])
+        .arg(&target)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    finish(cargo, STEP_LIMIT)?;
+    Ok(target.join(TARGET).join("release"))
+}
+
+/// Cargo prints a line for each finished step, so a slow build goes on and a hung one ends.
+fn finish(mut cargo: Child, limit: Duration) -> Result<(), String> {
+    let output = BufReader::new(cargo.stdout.take().unwrap());
+    let steps = Arc::new(AtomicUsize::new(0));
+    let finished = steps.clone();
+    thread::spawn(move || {
+        for _ in output.split(b'\n').map_while(Result::ok) {
+            finished.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let poll = || {
+        thread::sleep(Duration::from_millis(20));
+        cargo.try_wait().unwrap()
+    };
+    match while_changing(limit, poll, || steps.load(Ordering::Relaxed)) {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(format!("guest build failed: {status}")),
+        None => {
+            let _ = cargo.kill();
+            let _ = cargo.wait();
+            Err(format!("guest build made no progress for {limit:?}"))
+        }
+    }
+}
+
+#[test]
+fn a_hung_build_is_stopped() {
+    // Without a file, rustc waits for source text.
+    let mut rustc = Command::new("rustc")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open = rustc.stdin.take().unwrap();
+    let error = finish(rustc, Duration::ZERO).unwrap_err();
+    assert_eq!(error, "guest build made no progress for 0ns");
+    // On Windows, a second process that rustup starts can keep the pipe open.
+    #[cfg(unix)]
+    assert!(std::io::Write::write_all(&mut &open, b"x").is_err());
+    drop(open);
+}
+
+#[test]
+fn a_failed_build_is_reported() {
+    let rustc = Command::new("rustc")
+        .arg("--unknown")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let error = finish(rustc, STEP_LIMIT).unwrap_err();
+    assert!(error.starts_with("guest build failed: "), "{error}");
 }
 
 pub fn has_saved_code(folder: &Path) -> bool {
@@ -140,12 +193,10 @@ impl Files {
         let (host, _) = self.open(engine().unwrap(), Limits::default(), |_| Ok(()));
         let noop = without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) })));
         let answer = host.request(id, Source::User, 0, noop);
-        let (send, receive) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = send.send(block_on(answer));
-        });
         // A refused import still leaves compiled code in the cache.
-        let _ = receive.recv_timeout(BUILD_LIMIT).unwrap();
+        let _ = in_background(move || block_on(answer))
+            .recv_timeout(STEP_LIMIT)
+            .unwrap_or_else(|error| panic!("compiling {id}: {error}"));
     }
 }
 

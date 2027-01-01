@@ -5,8 +5,8 @@ use super::support::routes::{
     NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender, with_network,
 };
 use super::support::{
-    Caller, Files, PING, WAIT, command, number_call, open, ping_with_exports, resource_imports,
-    wait, within_limit, without_caller,
+    Caller, Files, PING, WAIT, command, in_background, number_call, open, ping_with_exports,
+    resource_imports, wait, while_changing, within_limit, without_caller,
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
@@ -17,7 +17,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use futures_channel::oneshot;
 use futures_executor::block_on;
 use std::collections::BTreeSet;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 use wasmtime::component::Val;
 
 impl Pair {
@@ -76,7 +77,7 @@ fn observed(limits: Limits, reveals: bool) -> (Pair, Receiver<Observed>) {
 }
 
 /// On a busy machine, 65,536 one-byte writes in one poll can reach the default limit.
-/// `LARGE_WAIT` still bounds these tests.
+/// `while_bytes_move` still ends a test whose stream stops.
 fn no_tick_limit() -> Limits {
     Limits {
         ticks: u64::MAX,
@@ -207,9 +208,21 @@ fn every_byte_and_the_final_result_cross_both_ways() {
     }
 }
 
-fn paused_ends(pauses: &Receiver<Observed>) -> (oneshot::Sender<()>, oneshot::Sender<()>) {
-    let (first, resume) = pauses.recv_timeout(LARGE_WAIT).unwrap();
-    let (second, other) = pauses.recv_timeout(LARGE_WAIT).unwrap();
+/// Bytes that move restart the limit, so a slow stream finishes and a stuck one fails.
+/// A read raises the check count, and a write raises the buffer's fill, so both are needed.
+fn while_bytes_move<T>(host: &Host, answer: &Receiver<T>) -> T {
+    let poll = || match answer.recv_timeout(Duration::from_millis(20)) {
+        Err(RecvTimeoutError::Timeout) => None,
+        answer => Some(answer.unwrap()),
+    };
+    let progress = || (host.stream_stats(), host.open_pipes());
+    while_changing(LARGE_WAIT, poll, progress)
+        .unwrap_or_else(|| panic!("the stream stopped at {:?}", progress()))
+}
+
+fn paused_ends(next: impl Fn() -> Observed) -> (oneshot::Sender<()>, oneshot::Sender<()>) {
+    let (first, resume) = next();
+    let (second, other) = next();
     assert_ne!(first.modules().len(), second.modules().len());
     if first.modules().len() < second.modules().len() {
         (resume, other)
@@ -219,7 +232,7 @@ fn paused_ends(pauses: &Receiver<Observed>) -> (oneshot::Sender<()>, oneshot::Se
 }
 
 fn release_both(pauses: &Receiver<Observed>, while_paused: impl FnOnce()) {
-    let (resume, other) = paused_ends(pauses);
+    let (resume, other) = paused_ends(|| pauses.recv_timeout(LARGE_WAIT).unwrap());
     while_paused();
     resume.send(()).unwrap();
     other.send(()).unwrap();
@@ -246,7 +259,7 @@ fn wait_for_download_release(pair: &Pair) {
             assert_eq!((requests, bytes), (0, 0));
             return;
         }
-        std::thread::park_timeout(std::time::Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -318,7 +331,7 @@ pub(super) fn wait_for_pipes(host: &Host, expected: &[usize], results: usize) {
             start.elapsed() < WAIT,
             "{buffers:?} bytes, {waiting} results"
         );
-        std::thread::park_timeout(std::time::Duration::from_millis(1));
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 
@@ -328,7 +341,7 @@ fn drop_passed_stream(direction: &str, full: bool) {
     let mode = if full { "release-full" } else { "release" };
     let name = format!("{direction}-forward-{mode}");
     let _answer = pair.host.run_command(&pair.sender, &name);
-    let (caller, service) = paused_ends(&pauses);
+    let (caller, service) = paused_ends(|| pauses.recv_timeout(LARGE_WAIT).unwrap());
     let (writer, reader) = if direction == "upload" {
         (caller, service)
     } else {
@@ -492,11 +505,11 @@ fn waiting_bytes_need_one_check() {
         let (pair, pauses) = observed(no_tick_limit(), true);
         pair.large_grants();
         let answer = pair.host.run_command(&pair.sender, name);
-        release_both(&pauses, || {});
-        assert_eq!(
-            within_limit(LARGE_WAIT, move || block_on(answer)),
-            Ok(Ok(()))
-        );
+        let (resume, other) = paused_ends(|| while_bytes_move(&pair.host, &pauses));
+        resume.send(()).unwrap();
+        other.send(()).unwrap();
+        let answer = in_background(move || block_on(answer));
+        assert_eq!(while_bytes_move(&pair.host, &answer), Ok(Ok(())));
         assert_eq!(pair.host.stream_stats(), (65_536, 1));
         pair.check_alive(1);
     }
@@ -511,7 +524,7 @@ fn a_slow_reader_holds_the_writer_back() {
         let start = std::time::Instant::now();
         while pair.host.stream_stats().0 == 0 {
             assert!(start.elapsed() < WAIT);
-            std::thread::park_timeout(std::time::Duration::from_millis(1));
+            std::thread::park_timeout(Duration::from_millis(1));
         }
         assert_eq!(pair.host.stream_stats(), (65_536, 0));
         resume.send(()).unwrap();
@@ -525,7 +538,9 @@ fn a_slow_reader_holds_the_writer_back() {
 fn tiny_pieces_do_not_pile_up() {
     for name in ["upload-tiny", "download-tiny"] {
         let (pair, _) = observed(no_tick_limit(), false);
-        run_with_limit(&pair.host, &pair.sender, name, LARGE_WAIT).unwrap();
+        let answer = pair.host.run_command(&pair.sender, name);
+        let answer = in_background(move || block_on(answer));
+        assert_eq!(while_bytes_move(&pair.host, &answer), Ok(Ok(())));
         pair.check_alive(1);
     }
 }
