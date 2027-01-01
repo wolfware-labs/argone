@@ -1,10 +1,10 @@
 //! Publish and receive events through a module's contract.
 
-use super::support::routes::{Observed, link_observed, renamed};
+use super::support::routes::{Observed, link_observed, renamed, with_network};
 use super::support::{
-    CHANGED, CONTRACT_TYPES, EVENT, Files, PING, Reports, STREAM_EVENT, WAIT, assert_no_callers,
-    command, event_export, event_import, grant, open, ping_with_exports, publisher, refused, run,
-    starts, subscriber, wait,
+    CHANGED, CONTRACT_TYPES, Caller, EVENT, Files, PING, Reports, STREAM_EVENT, WAIT,
+    assert_no_callers, command, event_export, event_import, grant, open, ping_with_exports,
+    publisher, refused, run, starts, subscriber, wait,
 };
 use crate::host::{Ended, Host, Limits, engine};
 use argone_policy::module::ModuleId;
@@ -188,6 +188,28 @@ fn publishing_needs_every_grant() {
     assert_eq!(received(&host, &allowed), "edit 7 Notebook");
     assert!(!host.running().contains_key(&denied));
     assert_eq!(received(&host, &denied), "");
+}
+
+#[test]
+fn publishing_needs_the_grants_of_every_module_behind_it() {
+    let mut files = Files::new();
+    let sender = files.add_plugin("publisher", &publisher(true));
+    let allowed = files.add_plugin("subscriber", &subscriber("allowed", true));
+    let third = with_network(&mut files, "third", "");
+    let (host, _, _) = listen(&files);
+    grant(&files, &host, &[&sender, &allowed]);
+    let caller = Caller::get(&host, &third);
+    let edit = || {
+        let name = "edit";
+        let call = crate::host::command::run(name.into());
+        wait(host.request(&sender, caller.source(), name.len(), call))
+    };
+    assert_eq!(edit(), Ok(Err("Refusal::NotAllowed".into())));
+    assert!(!host.running().contains_key(&allowed));
+
+    grant(&files, &host, &[&sender, &allowed, &third]);
+    assert_eq!(edit(), Ok(Ok(())));
+    assert_eq!(received(&host, &allowed), "edit 7 Notebook");
 }
 
 #[test]

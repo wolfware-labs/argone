@@ -5,7 +5,7 @@ use super::support::routes::{NETWORK, with_network};
 use super::support::{
     Caller, Files, PING, WAIT, command, contract, grant, open, ping_call, wait, without_caller,
 };
-use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
+use crate::host::{Allowance, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::Selection;
@@ -131,6 +131,25 @@ fn only_listed_events_are_delivered() {
     skipped(&send(&host, &caller, "change", 1));
     assert!(!host.running().contains_key(&b));
     assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn an_event_nobody_can_receive_is_never_built() {
+    let (_files, host, caller, subscriber) = start(per_publisher(1));
+    let publish = |name| {
+        host.publish_with(
+            &contract(name),
+            &caller.id,
+            caller.load,
+            &caller.chain,
+            1,
+            || -> fn(bool) -> Call<()> { panic!("built an event for nobody") },
+        )
+    };
+    assert_eq!(publish("change"), Ok(()));
+    let held = receive(&send(&host, &caller, "changed", 1));
+    assert_eq!(held.receiver, subscriber);
+    assert_eq!(publish("changed"), Ok(()));
 }
 
 #[test]
