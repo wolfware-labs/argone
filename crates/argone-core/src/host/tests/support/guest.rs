@@ -102,9 +102,13 @@ fn a_hung_build_is_stopped() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let _open = rustc.stdin.take();
+    let open = rustc.stdin.take().unwrap();
     let error = finish(rustc, Duration::ZERO).unwrap_err();
     assert_eq!(error, "guest build made no progress for 0ns");
+    // On Windows, a second process that rustup starts can keep the pipe open.
+    #[cfg(unix)]
+    assert!(std::io::Write::write_all(&mut &open, b"x").is_err());
+    drop(open);
 }
 
 #[test]

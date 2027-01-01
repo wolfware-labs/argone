@@ -82,6 +82,20 @@ fn a_wait_lasts_while_there_is_progress() {
 }
 
 #[test]
+fn progress_restarts_the_limit() {
+    let limit = Duration::from_secs(1);
+    let polls = std::cell::Cell::new(0);
+    let poll = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            thread::sleep(limit);
+        }
+        (polls.get() == 3).then_some(())
+    };
+    assert_eq!(while_changing(limit, poll, || polls.get().min(1)), Some(()));
+}
+
+#[test]
 fn a_wait_ends_without_progress() {
     assert_eq!(while_changing(Duration::ZERO, || None::<()>, || ()), None);
 }
