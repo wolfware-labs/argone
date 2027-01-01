@@ -20,7 +20,7 @@ mod tests {
     use super::{LABEL_BYTES, MESSAGE_BYTES, VALUE_BYTES};
 
     #[test]
-    fn every_module_counts_with_the_same_sizes() {
+    fn the_sizes_are_32_mib_64_and_40_bytes() {
         assert_eq!(MESSAGE_BYTES, 32 * 1024 * 1024);
         assert_eq!(VALUE_BYTES, 64);
         assert_eq!(LABEL_BYTES, 40);
