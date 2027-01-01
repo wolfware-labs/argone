@@ -299,11 +299,12 @@ order it first received the request.
 |---|---|---|---|
 | `User` | Core | Receiver alone | Yes |
 | `Core` | Core | Receiver alone | No |
-| `Running` | Core | Receiver alone | No |
+| `Running(load)` | Core | Receiver alone | No |
 | `Module` | Calling module | Incoming chain with the receiver added if new | No |
 
-`Core` can start a module for the first time. `Running` only queues work
-for a module that is loading or running.
+`Core` can start a module for the first time. `Running(load)` names one
+run. It queues work only while that run is loading or running. The work
+never reaches a later run.
 
 A host function takes the calling module's ID and load number from
 `State`. If A calls B and B calls A back, the chain still reads A, B.
@@ -367,17 +368,21 @@ The host can ask about one tab or a list of modules about to stop.
 The window does not make these calls yet.
 
 1. Call `Host::prepare_change` with `Change::Tab` or `Change::Modules`.
-   `None` means the module has no run. Otherwise await the answer.
+   `None` means the module has no run or the tab belongs to an earlier
+   run. Otherwise keep the `Asked` value and await the answer.
 2. Treat **every error** as an unresponsive module. This includes an
    unreadable reply and `Unavailable` if the run ended before it could
    answer. An empty list means ready. A loaded module without the hook
    is ready at once, even when it is busy or a limit is full. The host
    queues the question for a module that is still loading or has the
    hook. A full limit then gives `Busy`, which also counts as unresponsive.
-   A tab that is already gone gives an empty list.
+   A tab the module already closed in this run gives an empty list.
 3. If the close goes ahead, call `Host::close_tab`. Tell modules that
-   stay open how the change ended with `Host::finish_change`. Pass
-   `true` for `canceled` if the user canceled.
+   stay open how the change ended with `Host::finish_change`. Pass a
+   reference to the `Asked` value and set `canceled` to `true` if the
+   user canceled. If you get `Busy`, try again with the same value.
+   If the run you asked has ended, you get `Unavailable` even if a new
+   run has started. After a restart, ask the new run again.
 
 The host charges the full reply before keeping the first 100 names.
 `Unsaved::more` counts the rest. Titles and names use one line of plain

@@ -8,7 +8,7 @@ use super::support::{
 };
 use super::table::{hold, hold_first_load, one_per_peer};
 use crate::host::{
-    Call, Change, Ended, Host, Limits, RequestError, Source, Unsaved, engine,
+    Asked, Call, Change, Ended, Host, Limits, RequestError, Source, Unsaved, engine,
     engine_with_manual_ticks,
 };
 use argone_abi::VALUE_BYTES;
@@ -24,6 +24,12 @@ fn last(host: &Host, id: &ModuleId) -> String {
     run(host, id, "last").unwrap_err()
 }
 
+fn ask(host: &Host, id: &ModuleId, change: &Change) -> Asked {
+    let (asked, answer) = host.prepare_change(id, change).unwrap();
+    assert_eq!(wait(answer), Ok(Unsaved::default()));
+    asked
+}
+
 #[test]
 fn no_run_means_no_question_and_no_start() {
     let mut files = Files::new();
@@ -32,18 +38,96 @@ fn no_run_means_no_question_and_no_start() {
     let change = Change::Modules(vec![id.clone()]);
     let absent = |module| {
         assert!(host.prepare_change(module, &change).is_none());
-        assert_eq!(
-            wait(host.finish_change(module, &change, true)),
-            Err(RequestError::Unavailable)
-        );
         assert!(host.running().is_empty());
     };
     let unknown = "test.unknown".parse().unwrap();
     absent(&unknown);
     absent(&id);
     assert_eq!(last(&host, &id), "none");
+    let asked = ask(&host, &id, &change);
     host.stop(&id);
     absent(&id);
+    assert_eq!(
+        wait(host.finish_change(&asked, true)),
+        Err(RequestError::Unavailable)
+    );
+    assert!(host.running().is_empty());
+}
+
+#[test]
+fn a_restart_keeps_the_finish_out_of_the_new_run() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, _) = open(&files);
+    assert_eq!(run(&host, &id, "open"), Err("1".into()));
+    let load = host.running()[&id].0;
+    for change in [
+        Change::Tab { load, id: 1 },
+        Change::Modules(vec![id.clone()]),
+    ] {
+        let asked = ask(&host, &id, &change);
+        host.restart(&id);
+        assert_eq!(last(&host, &id), "none");
+        assert_eq!(
+            wait(host.finish_change(&asked, true)),
+            Err(RequestError::Unavailable)
+        );
+        assert_eq!(last(&host, &id), "none");
+    }
+}
+
+#[test]
+fn a_finish_cannot_follow_a_restart_even_without_the_hook() {
+    let mut files = Files::new();
+    let id = files.add("plain", PING);
+    let (host, _) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    let asked = ask(&host, &id, &Change::Modules(vec![]));
+    host.restart(&id);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    assert_eq!(
+        wait(host.finish_change(&asked, false)),
+        Err(RequestError::Unavailable)
+    );
+}
+
+#[test]
+fn the_queue_rejects_a_request_for_a_replaced_run() {
+    let mut files = Files::new();
+    let id = files.add("plain", PING);
+    let (host, _) = open(&files);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    let old = host.running()[&id].0;
+    host.restart(&id);
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+    let answer = host.request::<()>(
+        &id,
+        Source::Running(old),
+        0,
+        Box::new(|_, _, _| unreachable!()),
+    );
+    assert_eq!(wait(answer), Err(RequestError::Unavailable));
+    assert_eq!(wait(command(&host, &id)), Ok(42));
+}
+
+#[test]
+fn a_busy_finish_can_be_repeated_with_the_same_question() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, _) = files.open(engine().unwrap(), one_per_peer(), |_| Ok(()));
+    assert_eq!(last(&host, &id), "none");
+    let asked = ask(&host, &id, &Change::Modules(vec![id.clone()]));
+    let (started, running) = mpsc::channel();
+    let held = host.request(&id, Source::Core, 0, hold(started));
+    let release = running.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        wait(host.finish_change(&asked, true)),
+        Err(RequestError::Busy)
+    );
+    release.send(()).unwrap();
+    assert_eq!(wait(held), Ok(()));
+    assert_eq!(wait(host.finish_change(&asked, true)), Ok(()));
+    assert_eq!(last(&host, &id), "finish modules test.tabs true");
 }
 
 #[test]
@@ -66,13 +150,15 @@ fn an_unanswered_question_to_a_computing_module_is_an_error() {
     });
     let work = command(&host, &id);
     running.recv_timeout(WAIT).unwrap();
-    let answer = host.prepare_change(&id, &Change::Modules(vec![id.clone()]));
+    let (_, answer) = host
+        .prepare_change(&id, &Change::Modules(vec![id.clone()]))
+        .unwrap();
     assert_eq!(
         report_while_ticking(&reports, LOOP_WAIT, tick),
         Ok((id, Ended::Overran))
     );
     assert_eq!(wait(work), Err(RequestError::Interrupted));
-    assert_eq!(wait(answer.unwrap()), Err(RequestError::Unavailable));
+    assert_eq!(wait(answer), Err(RequestError::Unavailable));
 }
 
 #[test]
@@ -82,13 +168,13 @@ fn a_question_waits_for_a_loading_module_and_begins_its_own_chain() {
     let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap(), Limits::default());
     host.restart(&id);
     loading.recv_timeout(WAIT).unwrap();
-    let question = host
+    let (_, question) = host
         .prepare_change(&id, &Change::Modules(vec![id.clone()]))
         .unwrap();
     resume.send(()).unwrap();
     assert_eq!(wait(question), Ok(Unsaved::default()));
     assert_eq!(last(&host, &id), "prepare modules test.tabs");
-    let caller = Caller::from_request(&host, &id, Source::Running);
+    let caller = Caller::from_request(&host, &id, Source::Running(host.running()[&id].0));
     let modules = caller.chain.modules();
     assert_eq!(modules.len(), 1);
     assert_eq!(modules[0].id(), &id);
@@ -109,8 +195,8 @@ fn a_loading_module_without_the_hook_releases_the_queued_callers() {
     host.restart(&id);
     loading.recv_timeout(WAIT).unwrap();
     let change = Change::Modules(vec![]);
-    let mut question = host.prepare_change(&id, &change).unwrap();
-    let mut finish = host.finish_change(&id, &change, false);
+    let (asked, mut question) = host.prepare_change(&id, &change).unwrap();
+    let mut finish = host.finish_change(&asked, false);
     assert!(question.as_mut().now_or_never().is_none());
     assert!(finish.as_mut().now_or_never().is_none());
     resume.send(()).unwrap();
@@ -122,11 +208,8 @@ fn a_loading_module_without_the_hook_releases_the_queued_callers() {
 fn ready_despite_a_full_limit(host: &Host, id: &ModuleId) {
     assert_eq!(wait(command(host, id)), Err(RequestError::Busy));
     let change = Change::Modules(vec![]);
-    assert_eq!(
-        wait(host.prepare_change(id, &change).unwrap()),
-        Ok(Unsaved::default())
-    );
-    assert_eq!(wait(host.finish_change(id, &change, false)), Ok(()));
+    let asked = ask(host, id, &change);
+    assert_eq!(wait(host.finish_change(&asked, false)), Ok(()));
 }
 
 #[test]
@@ -168,9 +251,10 @@ fn a_busy_module_without_the_hook_is_ready_at_once() {
     assert_eq!(wait(command(&host, &id)), Ok(42));
     let change = Change::Modules(vec![]);
     let (prepare, finish) = while_blocked(&host, &id, || {
+        let (asked, answer) = host.prepare_change(&id, &change).unwrap();
         (
-            host.prepare_change(&id, &change).unwrap().now_or_never(),
-            host.finish_change(&id, &change, false).now_or_never(),
+            answer.now_or_never(),
+            host.finish_change(&asked, false).now_or_never(),
         )
     });
     assert_eq!(prepare, Some(Ok(Unsaved::default())));
@@ -186,37 +270,37 @@ fn only_the_current_open_tab_needs_preparation_but_close_still_finishes() {
     assert_eq!(command("open"), Err("1".into()));
     let load = host.running()[&id].0;
     let change = Change::Tab { load, id: 1 };
-    let prepare = |change| wait(host.prepare_change(&id, change).unwrap()).unwrap();
-    let finish = |change, canceled| wait(host.finish_change(&id, change, canceled)).unwrap();
+    let prepare = |change| ask(&host, &id, change);
+    let finish = |asked, canceled| wait(host.finish_change(asked, canceled));
     command("close").unwrap();
-    for _ in 0..2 {
-        assert_eq!(prepare(&change), Unsaved::default());
-    }
+    let first = prepare(&change);
+    prepare(&change);
     assert_eq!(last(&host, &id), "none");
     assert_eq!(command("open"), Err("2".into()));
     host.close_tab(&id, load, 2);
     let second = Change::Tab { load, id: 2 };
-    assert_eq!(prepare(&second), Unsaved::default());
+    let second = prepare(&second);
     assert_eq!(last(&host, &id), "none");
-    finish(&second, false);
+    finish(&second, false).unwrap();
     assert_eq!(last(&host, &id), "finish tab 2 false");
     host.restart(&id);
     assert_eq!(command("open"), Err("1".into()));
-    assert_eq!(prepare(&change), Unsaved::default());
-    finish(&change, true);
+    assert!(host.prepare_change(&id, &change).is_none());
+    assert_eq!(finish(&first, true), Err(RequestError::Unavailable));
     assert_eq!(last(&host, &id), "none");
     let current = Change::Tab {
         load: host.running()[&id].0,
         id: 1,
     };
-    assert_eq!(prepare(&current), Unsaved::default());
+    let current = prepare(&current);
     assert_eq!(last(&host, &id), "prepare tab 1");
-    finish(&current, true);
+    finish(&current, true).unwrap();
     assert_eq!(last(&host, &id), "finish tab 1 true");
-    finish(
-        &Change::Modules(vec![id.clone(), "test.other".parse().unwrap()]),
-        false,
-    );
+    let modules = prepare(&Change::Modules(vec![
+        id.clone(),
+        "test.other".parse().unwrap(),
+    ]));
+    finish(&modules, false).unwrap();
     assert_eq!(
         last(&host, &id),
         "finish modules test.tabs,test.other false"
@@ -251,7 +335,7 @@ fn a_tab_closed_while_its_question_waits_skips_prepare() {
     assert_eq!(run(&host, &id, "open"), Err("1".into()));
     let load = host.running()[&id].0;
     let question = while_blocked(&host, &id, || {
-        let question = host
+        let (_, question) = host
             .prepare_change(&id, &Change::Tab { load, id: 1 })
             .unwrap();
         host.close_tab(&id, load, 1);
@@ -272,7 +356,7 @@ fn prepare_finds_a_later_patch_of_the_lifecycle_interface() {
     let id = files.add_component("tabs-patch", &bytes, TABS);
     let (host, _) = open(&files);
     run(&host, &id, "hundred").unwrap();
-    let question = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
+    let (_, question) = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
     assert_eq!(wait(question).unwrap().names.len(), 100);
 }
 
@@ -284,13 +368,11 @@ fn cleans_names_and_counts_only_the_ones_left_out() {
     let change = Change::Modules(vec![]);
     let name = format!(" {}…{} ", "x".repeat(29), "x".repeat(28));
     assert_eq!(last(&host, &id), "none");
-    assert_eq!(
-        wait(host.prepare_change(&id, &change).unwrap()),
-        Ok(Unsaved::default())
-    );
+    ask(&host, &id, &change);
     for (command, more) in [("hundred", 0), ("extra", 1)] {
         run(&host, &id, command).unwrap();
-        let reply = wait(host.prepare_change(&id, &change).unwrap()).unwrap();
+        let (_, answer) = host.prepare_change(&id, &change).unwrap();
+        let reply = wait(answer).unwrap();
         assert_eq!(reply.names, vec![name.clone(); 100]);
         assert_eq!(reply.more, more);
     }
@@ -306,7 +388,8 @@ fn the_charge_includes_the_entire_list_before_either_cut() {
         limits.requests.bytes_per_peer = capacity;
         let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
         run(&host, &id, "extra").unwrap();
-        let answer = wait(host.prepare_change(&id, &Change::Modules(vec![])).unwrap());
+        let (_, question) = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
+        let answer = wait(question);
         if capacity < bytes {
             assert_eq!(answer, Err(RequestError::AnswerDropped));
         } else {
@@ -325,29 +408,27 @@ fn each_request_charges_the_variant_payload_and_cancel_flag() {
     let (host, _) = files.open(engine().unwrap(), limits, |_| Ok(()));
     assert_eq!(run(&host, &id, "open"), Err("1".into()));
     let change = Change::Modules(vec![id.clone()]);
+    let asked = ask(&host, &id, &change);
     assert_eq!(
-        wait(host.prepare_change(&id, &change).unwrap()),
-        Ok(Unsaved::default())
-    );
-    assert_eq!(
-        wait(host.finish_change(&id, &change, true)),
+        wait(host.finish_change(&asked, true)),
         Err(RequestError::TooLarge)
     );
     let tab = Change::Tab {
         load: host.running()[&id].0,
         id: 1,
     };
-    assert_eq!(wait(host.finish_change(&id, &tab, true)), Ok(()));
+    let asked = ask(&host, &id, &tab);
+    assert_eq!(wait(host.finish_change(&asked, true)), Ok(()));
     let longer = Change::Modules(vec!["test.longer".parse().unwrap()]);
     assert_eq!(
-        wait(host.prepare_change(&id, &longer).unwrap()),
+        wait(host.prepare_change(&id, &longer).unwrap().1),
         Err(RequestError::TooLarge)
     );
 }
 
 fn interrupted(host: &Host, reports: &Reports, id: &ModuleId) {
     assert_eq!(
-        wait(host.prepare_change(id, &Change::Modules(vec![])).unwrap()),
+        wait(host.prepare_change(id, &Change::Modules(vec![])).unwrap().1),
         Err(RequestError::Interrupted)
     );
     assert!(matches!(
@@ -394,7 +475,7 @@ fn an_unreadable_list_of_names_interrupts_the_question() {
         let (host, reports) = open(&files);
         assert_eq!(wait(command(&host, &id)), Ok(42));
         if valid {
-            let question = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
+            let (_, question) = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
             assert_eq!(wait(question).unwrap().names, ["x"]);
         } else {
             interrupted(&host, &reports, &id);
@@ -419,7 +500,7 @@ fn a_waiting_prepare_can_be_woken_by_another_command() {
     let id = files.add_plugin("tabs", TABS);
     let (host, _) = open(&files);
     run(&host, &id, "hold").unwrap();
-    let mut question = host
+    let (_, mut question) = host
         .prepare_change(&id, &Change::Modules(vec![id.clone()]))
         .unwrap();
     assert_eq!(last(&host, &id), "prepare modules test.tabs");
@@ -435,9 +516,9 @@ fn a_canceled_change_finishes_after_dropping_the_question() {
     let (host, _) = open(&files);
     run(&host, &id, "hold").unwrap();
     let change = Change::Modules(vec![id.clone()]);
-    let question = host.prepare_change(&id, &change).unwrap();
+    let (asked, question) = host.prepare_change(&id, &change).unwrap();
     assert_eq!(last(&host, &id), "prepare modules test.tabs");
     drop(question);
-    assert_eq!(wait(host.finish_change(&id, &change, true)), Ok(()));
+    assert_eq!(wait(host.finish_change(&asked, true)), Ok(()));
     assert_eq!(last(&host, &id), "finish modules test.tabs true");
 }

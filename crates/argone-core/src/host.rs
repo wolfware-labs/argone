@@ -32,7 +32,7 @@ pub use activity::Activity;
 pub use code_cache::CodeCache;
 pub use end::Ended;
 pub use engine::{TimedEngine, engine, engine_with_manual_ticks};
-pub use lifecycle::{Change, Unsaved};
+pub use lifecycle::{Asked, Change, Unsaved};
 pub use limits::{Allowance, Limits};
 pub use log::Output;
 pub use module::{Answer, Call};

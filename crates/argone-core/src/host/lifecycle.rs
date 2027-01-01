@@ -20,6 +20,14 @@ pub enum Change {
     Modules(Vec<ModuleId>),
 }
 
+/// The run that was asked and the change it was asked about.
+/// Keep this value for the finish. It can outlive the answer.
+pub struct Asked {
+    module: ModuleId,
+    load: LoadId,
+    change: Change,
+}
+
 /// What the module could not save. An empty list means ready.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct Unsaved {
@@ -45,13 +53,12 @@ fn list_bytes<'a>(names: impl Iterator<Item = &'a str>) -> usize {
 }
 
 impl Change {
-    fn guest(&self) -> (GuestChange, Option<LoadId>) {
+    fn guest(&self) -> GuestChange {
         match self {
-            Self::Tab { id, load } => (GuestChange::Tab(*id), Some(*load)),
-            Self::Modules(ids) => (
-                GuestChange::Modules(ids.iter().map(|id| id.as_str().to_owned()).collect()),
-                None,
-            ),
+            Self::Tab { id, .. } => GuestChange::Tab(*id),
+            Self::Modules(ids) => {
+                GuestChange::Modules(ids.iter().map(|id| id.as_str().to_owned()).collect())
+            }
         }
     }
 }
@@ -65,15 +72,10 @@ impl GuestChange {
     }
 
     fn function<P: ComponentNamedList + Lower, R: ComponentNamedList + Lift>(
-        &self,
         mut ctx: Access<'_, State>,
         instance: Instance,
-        load: Option<LoadId>,
         name: &str,
     ) -> wasmtime::Result<Option<TypedFunc<P, R>>> {
-        if matches!(self, Self::Tab(_)) && load != Some(ctx.data_mut().load()) {
-            return Ok(None);
-        }
         let Some(interface) =
             instance.get_export_index(&mut ctx, None, "argone:core/lifecycle@0.1.0")
         else {
@@ -87,16 +89,31 @@ impl GuestChange {
 }
 
 impl Host {
-    /// Ask a module to save what it can. Only a module without a run gives
-    /// `None`. Treat every error from a queued question as unresponsive.
-    pub fn prepare_change(&self, module: &ModuleId, change: &Change) -> Option<Answer<Unsaved>> {
-        if !self.may_have_hook(module)? {
-            return Some(Box::pin(async { Ok(Unsaved::default()) }));
+    /// Ask a module to save what it can. A missing run or a tab from an
+    /// earlier run gives `None`. Keep the question for [`Self::finish_change`]
+    /// and treat every error in the answer as unresponsive.
+    pub fn prepare_change(
+        &self,
+        module: &ModuleId,
+        change: &Change,
+    ) -> Option<(Asked, Answer<Unsaved>)> {
+        let target = match change {
+            Change::Tab { load, .. } => Some(*load),
+            Change::Modules(_) => None,
+        };
+        let (load, may_have_hook) = self.lifecycle_run(module, target)?;
+        let asked = Asked {
+            module: module.clone(),
+            load,
+            change: change.clone(),
+        };
+        if !may_have_hook {
+            return Some((asked, Box::pin(async { Ok(Unsaved::default()) })));
         }
-        let (change, load) = change.guest();
-        Some(self.request(
+        let change = change.guest();
+        let answer = self.request(
             module,
-            Source::Running,
+            Source::Running(load),
             change.bytes(),
             Box::new(move |cx, instance, caller| {
                 Box::pin(async move {
@@ -106,7 +123,7 @@ impl Host {
                         {
                             return Ok(None);
                         }
-                        change.function(ctx, instance, load, "prepare")
+                        GuestChange::function(ctx, instance, "prepare")
                     })?;
                     let Some(prepare) = prepare else {
                         cx.with(|mut ctx| ctx.data_mut().take_caller(caller))?;
@@ -126,24 +143,27 @@ impl Host {
                     Ok((unsaved, bytes))
                 })
             }),
-        ))
+        );
+        Some((asked, answer))
     }
 
-    /// Tell a module that stayed open whether the change was canceled.
-    pub fn finish_change(&self, module: &ModuleId, change: &Change, canceled: bool) -> Answer<()> {
-        match self.may_have_hook(module) {
+    /// Tell the run that was asked whether the change was canceled.
+    /// Retry with the same question after [`RequestError::Busy`]. If the
+    /// run ended, the answer is [`RequestError::Unavailable`].
+    pub fn finish_change(&self, asked: &Asked, canceled: bool) -> Answer<()> {
+        match self.lifecycle_run(&asked.module, Some(asked.load)) {
             None => return Box::pin(async { Err(RequestError::Unavailable) }),
-            Some(false) => return Box::pin(async { Ok(()) }),
-            Some(true) => {}
+            Some((_, false)) => return Box::pin(async { Ok(()) }),
+            Some((_, true)) => {}
         }
-        let (change, load) = change.guest();
+        let change = asked.change.guest();
         self.request(
-            module,
-            Source::Running,
+            &asked.module,
+            Source::Running(asked.load),
             change.bytes().saturating_add(VALUE_BYTES),
             Box::new(move |cx, instance, caller| {
                 Box::pin(async move {
-                    let finish = cx.with(|ctx| change.function(ctx, instance, load, "finish"))?;
+                    let finish = cx.with(|ctx| GuestChange::function(ctx, instance, "finish"))?;
                     if let Some(finish) = finish {
                         let () = finish
                             .call_concurrent(cx, (caller, change, canceled))

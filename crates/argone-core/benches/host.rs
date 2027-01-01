@@ -625,14 +625,16 @@ fn lifecycle(engine: &TimedEngine) -> io::Result<()> {
         load: host.tabs()[0].load,
         id: 1,
     };
-    let prepare = || block_on(black_box(host).prepare_change(&id, &tab).unwrap()).unwrap();
+    let prepare = || block_on(black_box(host).prepare_change(&id, &tab).unwrap().1).unwrap();
     let reply = prepare();
     assert_eq!(reply.names.len(), 100);
     assert_eq!(reply.names[0].chars().count(), 60);
     assert_eq!(reply.more, 2);
     bench::measure("host.lifecycle.prepare", 1000, prepare)?;
     let modules = Change::Modules(vec![id.clone()]);
-    let finish = || block_on(black_box(host).finish_change(&id, &modules, true)).unwrap();
+    let (asked, answer) = host.prepare_change(&id, &modules).unwrap();
+    block_on(answer).unwrap();
+    let finish = || block_on(black_box(host).finish_change(&asked, true)).unwrap();
     finish();
     bench::measure("host.lifecycle.finish", 1000, finish)?;
     stop(running);
@@ -643,18 +645,23 @@ fn lifecycle(engine: &TimedEngine) -> io::Result<()> {
     let down = || black_box(&host).prepare_change(&other, &modules);
     assert!(down().is_none());
     bench::measure("host.lifecycle.down", 10_000, down)?;
-    let finish_plain = || black_box(&host).finish_change(&other, &modules, true);
+    assert_eq!(block_on(command(&host, &other)), Ok(42));
+    let absent = || {
+        let (asked, answer) = black_box(&host).prepare_change(&other, &modules).unwrap();
+        (asked, block_on(answer).unwrap())
+    };
+    let (asked, reply) = absent();
+    assert_eq!(reply, Unsaved::default());
+    bench::measure("host.lifecycle.absent", 1000, absent)?;
+    let finish_plain = || black_box(&host).finish_change(&asked, true);
     let finish = || block_on(finish_plain());
+    assert_eq!(finish_plain().now_or_never(), Some(Ok(())));
+    bench::measure("host.lifecycle.finish.absent", 10_000, finish)?;
+    stop((host.clone(), other.clone(), reports));
     assert_eq!(finish(), Err(RequestError::Unavailable));
     assert!(down().is_none());
     bench::measure("host.lifecycle.finish.down", 10_000, finish)?;
-    assert_eq!(block_on(command(&host, &other)), Ok(42));
-    let absent = || block_on(black_box(&host).prepare_change(&other, &modules).unwrap()).unwrap();
-    assert_eq!(absent(), Unsaved::default());
-    bench::measure("host.lifecycle.absent", 1000, absent)?;
-    assert_eq!(finish_plain().now_or_never(), Some(Ok(())));
-    bench::measure("host.lifecycle.finish.absent", 10_000, finish)?;
-    stop((host, other, reports));
+    assert!(down().is_none());
     Ok(())
 }
 

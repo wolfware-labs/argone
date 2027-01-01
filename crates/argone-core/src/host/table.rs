@@ -43,8 +43,8 @@ pub enum Source<'a> {
     User,
     /// Background work from the core may start a module for the first time.
     Core,
-    /// The core asks a loading or running module without starting one.
-    Running,
+    /// The core asks only this run, even if it is still loading.
+    Running(LoadId),
     /// A module's host function supplies its identity and load from the store.
     Module {
         caller: &'a ModuleId,
@@ -116,12 +116,6 @@ pub(super) struct Service {
 }
 
 impl Table {
-    fn is_running(&self, id: &ModuleId) -> bool {
-        self.entries
-            .get(id)
-            .is_some_and(|entry| entry.run.is_some())
-    }
-
     fn run_mut(&mut self, id: &ModuleId, load: LoadId) -> Option<&mut Run> {
         self.entries
             .get_mut(id)?
@@ -482,10 +476,17 @@ impl Host {
         drop(stopped);
     }
 
-    pub(super) fn may_have_hook(&self, module: &ModuleId) -> Option<bool> {
+    pub(super) fn lifecycle_run(
+        &self,
+        module: &ModuleId,
+        load: Option<LoadId>,
+    ) -> Option<(LoadId, bool)> {
         let table = self.0.table.lock().unwrap();
         let run = table.entries.get(module)?.run.as_ref()?;
-        Some(!run.without_hook)
+        if load.is_some_and(|load| load != run.load) {
+            return None;
+        }
+        Some((run.load, !run.without_hook))
     }
 
     /// Queue work even while the receiver loads. Only user actions can restart
@@ -519,7 +520,7 @@ impl Host {
                 let call = make_call(&delivery.request)?;
                 let sender = match source {
                     Source::Module { caller, load, .. } => Caller::Module(caller.clone(), load),
-                    Source::User | Source::Core | Source::Running => Caller::Core,
+                    Source::User | Source::Core | Source::Running(_) => Caller::Core,
                 };
                 let answer =
                     delivery
@@ -527,7 +528,7 @@ impl Host {
                         .deliver(delivery.request, delivery.chain, call, sender);
                 return Ok(match source {
                     Source::Module { caller, load, .. } => self.track(caller, load, answer),
-                    Source::User | Source::Core | Source::Running => answer,
+                    Source::User | Source::Core | Source::Running(_) => answer,
                 });
             }
             Err(StartError::Request(error)) => error,
@@ -609,10 +610,11 @@ impl Host {
     ) -> Result<Reserved, StartError> {
         let (payer, cause, chain) = match source {
             Source::User => (&self.0.core, Cause::User, None),
-            Source::Running if !table.is_running(receiver) => {
-                return Err(RequestError::Unavailable.into());
+            Source::Running(load) => {
+                table.current(receiver, load)?;
+                (&self.0.core, Cause::Background, None)
             }
-            Source::Core | Source::Running => (&self.0.core, Cause::Background, None),
+            Source::Core => (&self.0.core, Cause::Background, None),
             Source::Module {
                 caller,
                 load,
