@@ -1,5 +1,31 @@
 //! Rules for text the core draws for a module.
 
+/// Maximum characters in a label, tab title or unsaved item name.
+pub const LABEL_CHARS: usize = 60;
+
+/// Keep one line of plain text, replacing each undrawable character with
+/// a space. Longer names lose their middle so the file extension survives.
+pub fn shorten(text: &str) -> String {
+    const MIDDLE: usize = LABEL_CHARS / 2;
+    let mut chars = text.chars();
+    let mut line = [' '; LABEL_CHARS];
+    let mut len = 0;
+    for (slot, c) in line.iter_mut().zip(chars.by_ref()) {
+        *slot = c;
+        len += 1;
+    }
+    if !chars.as_str().is_empty() {
+        line[MIDDLE] = '…';
+        for (slot, c) in line[MIDDLE + 1..].iter_mut().rev().zip(text.chars().rev()) {
+            *slot = c;
+        }
+    }
+    line[..len]
+        .iter()
+        .map(|&c| if is_drawable(c) { c } else { ' ' })
+        .collect()
+}
+
 /// Whether the core can draw `c` in a line of text from a module.
 /// False for control, line-break and text-direction characters.
 /// A character that draws nothing, such as U+200B, can still be true.

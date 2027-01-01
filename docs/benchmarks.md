@@ -323,6 +323,7 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `manifest.callers` | Check four callers interface names. One has a supported patch, one has a different minor version, one lacks a patch and one belongs to another package. |
 | `manifest.exports` | Match 256 full interface names to 255 services and the interface for one declared command. |
 | `manifest.exports.refused` | Format six errors. Two cover invalid and repeated names. The other four cover missing and undeclared exports for services and commands. |
+| `label.shorten` | Format a short file name, a 61-character title with a control character at each end and a 1 MiB title for display. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |

@@ -15,7 +15,7 @@ use crate::capability::Capability;
 use crate::contract::{ContractError, ContractName};
 use crate::module::is_part;
 use crate::settings::{Effect, Policy, Setting};
-use crate::text::is_drawable;
+use crate::text::{LABEL_CHARS, is_drawable};
 
 const MAX_TEXT_CHARS: usize = 200;
 
@@ -237,7 +237,7 @@ fn is_labeled_part(id: &str, label: &str) -> bool {
 }
 
 fn is_label(text: &str) -> bool {
-    is_line(text, 60)
+    is_line(text, LABEL_CHARS)
         && text.chars().any(|c| {
             // Unicode classifies these four blank Hangul fillers as letters.
             c.is_alphanumeric() && !matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
