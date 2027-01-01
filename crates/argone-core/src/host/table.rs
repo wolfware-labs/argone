@@ -12,6 +12,7 @@ use super::{
 };
 use argone_abi::Callers;
 use argone_policy::access::Access;
+use argone_policy::capability::Capability;
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::{Contract, Manifest};
@@ -20,7 +21,7 @@ use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 use argone_policy::signer::TrustedKeys;
 use futures_util::task::AtomicWaker;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 #[cfg(test)]
@@ -431,8 +432,43 @@ impl Host {
             .collect()
     }
 
-    /// Publish an event without waiting for the subscribers. Take the publisher
-    /// and load from the store. This makes no permission check.
+    fn prepare_event(
+        &self,
+        event: &str,
+        publisher: &ModuleId,
+        load: LoadId,
+        chain: &Chain,
+        bytes: usize,
+    ) -> Result<(Chain, BTreeSet<Capability>), RequestError> {
+        let table = self.0.table.lock().unwrap();
+        let entry = table.current(publisher, load)?;
+        if bytes > self.0.limits.events.bytes_per_peer {
+            return Err(RequestError::TooLarge);
+        }
+        let contract = entry
+            .file
+            .manifest()
+            .events
+            .iter()
+            .find(|item| item.name.as_str() == event)
+            .ok_or(RequestError::NotAllowed)?;
+        let needed = contract
+            .requires
+            .union(&contract.reveals)
+            .cloned()
+            .collect();
+        Ok((chain.pass_to(entry.file.identity()), needed))
+    }
+
+    /// Publish an event without waiting for the subscribers. Take the publisher,
+    /// load and caller chain from the store. Run off the UI thread because
+    /// this can read the grants file.
+    ///
+    /// The host adds the publisher to the chain if it is missing.
+    /// Return [`RequestError::NotAllowed`] if the publisher did not declare
+    /// the event or its chain fails the check for `requires` and `reveals`.
+    /// Skip each subscriber whose own chain fails the same check without
+    /// marking the event as missed.
     ///
     /// The host reads the flag for missed events when the delivery runs.
     /// The flag can therefore include an event published after this one.
@@ -450,12 +486,24 @@ impl Host {
         bytes: usize,
         call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
     ) -> Result<(), RequestError> {
+        let (chain, needed) = self.prepare_event(event, publisher, load, chain, bytes)?;
+        let allows = |chain: &Chain| self.access().check(chain, &needed).is_ok();
+        if !allows(&chain) {
+            return Err(RequestError::NotAllowed);
+        }
+        let allowed: BTreeSet<_> = self
+            .subscriptions(event)
+            .iter()
+            .filter(|chain| allows(chain))
+            .map(|chain| chain.modules()[0].id().clone())
+            .collect();
         let mut table = self.0.table.lock().unwrap();
         table.current(publisher, load)?;
-        if bytes > self.0.limits.events.bytes_per_peer {
-            return Err(RequestError::TooLarge);
-        }
-        let subscribers: Vec<_> = table.subscribers(event).cloned().collect();
+        let subscribers: Vec<_> = table
+            .subscribers(event)
+            .filter(|id| allowed.contains(id))
+            .cloned()
+            .collect();
         let mut deliveries = Vec::new();
         let mut failed = Vec::new();
         for id in subscribers {
@@ -465,7 +513,7 @@ impl Host {
                 mark.store(true, Ordering::Relaxed);
                 continue;
             };
-            match self.reserve(&mut table, &id, Cause::Background, Some(chain), permit) {
+            match self.reserve(&mut table, &id, Cause::Background, Some(&chain), permit) {
                 Ok(delivery) => deliveries.push((delivery, mark)),
                 Err(StartError::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
                 Err(StartError::Request(_)) => {}

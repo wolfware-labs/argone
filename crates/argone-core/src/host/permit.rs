@@ -14,6 +14,8 @@ pub enum RequestError {
     Busy,
     /// The request cannot fit even by itself. Retry only with less data.
     TooLarge,
+    /// A module behind the request lacks a declaration or a grant.
+    NotAllowed,
     /// The receiver never started the request. Safe to try again.
     Unavailable,
     /// The receiver stopped after starting work. Retrying could repeat it.
@@ -27,6 +29,7 @@ impl fmt::Display for RequestError {
         f.write_str(match self {
             Self::Busy => "the request could not start because there was no room",
             Self::TooLarge => "the request was too large to start",
+            Self::NotAllowed => "a module behind the request lacks a declaration or a grant",
             Self::Unavailable => "the receiver was unavailable and never started the request",
             Self::Interrupted => {
                 "the receiver stopped after starting the request and may have made changes"

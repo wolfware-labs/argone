@@ -153,6 +153,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.publish.caller` | Queue an event and wait for the full caller table to refuse it |
 | `host.publish.large` | Refuse an oversized event before delivery |
 | `host.publish.stale` | Refuse an event from a stopped run |
+| `host.publish.refused` | Refuse an undeclared event, then a declared event whose publisher lacks a grant |
+| `host.publish.ungranted.8` | Skip eight subscribers without grants and leave only the publisher running |
+| `host.publish.granted.8` | Read a small grants file nine times and wait for eight subscribers to receive the event |
+| `host.publish.granted.8.1mib` | Repeat the same delivery with a grants file one byte under 1 MiB |
 | `host.activity.8` | Read activity for eight modules with 64 unanswered requests each |
 | `host.activity.canceled` | Read the same activity after all callers give up while the work continues |
 | `host.activity.native` | Read activity for one module with 64 unanswered calls to one linked provider |

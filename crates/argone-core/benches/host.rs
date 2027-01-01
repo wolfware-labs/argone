@@ -100,6 +100,7 @@ fn main() -> io::Result<()> {
     native_activity(&engine)?;
     between(&engine)?;
     publish(&engine)?;
+    guarded_events(&engine)?;
     activity(&engine)?;
     text()?;
     memory()?;
@@ -941,12 +942,70 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     assert_eq!(listed, subscribers);
     bench::measure("host.subscriptions.8", 1000, subscriptions)?;
 
+    let deliver = deliver_to_eight(&host, &publisher, &changed);
+    assert_eq!(BTreeSet::from(deliver()), subscribers);
+    bench::measure("host.publish.8", 1000, deliver)
+}
+
+fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
+    use routes::{NETWORK, with_network};
+
+    let changed = contract("changed");
+    let unlisted = contract("unlisted");
+    let mut files = Files::new();
+    let event =
+        format!("events=[{{name='{changed}',requires=['{NETWORK}'],reveals=['{NETWORK}']}}]");
+    let publisher = with_network(&mut files, "publisher", &event);
+    let subscription = format!("subscriptions=['{changed}']");
+    let subscribers: BTreeSet<_> = (0..8)
+        .map(|i| with_network(&mut files, &format!("listener{i}"), &subscription))
+        .collect();
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (load, chain) = source(&host, &publisher);
+    let skip = |event: &str| {
+        black_box(&host).publish(event, &publisher, load, &chain, 64, |_| {
+            panic!("delivered an event without a grant")
+        })
+    };
+    let refused = || [skip(&unlisted), skip(&changed)];
+    assert_eq!(refused(), [Err(RequestError::NotAllowed); 2]);
+    bench::measure("host.publish.refused", 1000, refused)?;
+
+    let grants = files.grants(&host);
+    let manifests = host.manifests();
+    let grant = |id: &ModuleId| {
+        let (identity, manifest) = manifests
+            .iter()
+            .find(|(owner, _)| owner.id() == id)
+            .unwrap();
+        grants.grant(identity, &manifest.capabilities).unwrap();
+    };
+    grant(&publisher);
+    bench::measure("host.publish.ungranted.8", 1000, || skip(&changed).unwrap())?;
+    let active = host.activity();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].module, publisher);
+
+    subscribers.iter().for_each(grant);
+    let deliver = deliver_to_eight(&host, &publisher, &changed);
+    assert_eq!(BTreeSet::from(deliver()), subscribers);
+    bench::measure("host.publish.granted.8", 1000, &deliver)?;
+    files.pad_grants();
+    assert_eq!(BTreeSet::from(deliver()), subscribers);
+    bench::measure("host.publish.granted.8.1mib", 20, deliver)
+}
+
+fn deliver_to_eight(
+    host: &Host,
+    publisher: &ModuleId,
+    changed: &str,
+) -> impl Fn() -> [ModuleId; 8] {
+    let (load, chain) = source(host, publisher);
     let (send, received) = mpsc::channel();
-    let deliver = || {
+    move || {
         let send = send.clone();
-        black_box(&host)
-            .publish(&changed, &publisher, load, &chain, 64, move |missed| {
+        black_box(host)
+            .publish(changed, publisher, load, &chain, 64, move |missed| {
                 assert!(!missed);
                 let send = send.clone();
                 without_caller(Box::new(move |cx, _| {
@@ -959,9 +1018,7 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
             })
             .unwrap();
         [(); 8].map(|_| received.recv_timeout(WAIT).unwrap())
-    };
-    assert_eq!(BTreeSet::from(deliver()), subscribers);
-    bench::measure("host.publish.8", 1000, deliver)
+    }
 }
 
 fn stop((host, id, reports): Running) {

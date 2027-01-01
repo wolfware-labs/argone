@@ -28,6 +28,10 @@ fn request_errors_say_what_happened() {
         ),
         (RequestError::TooLarge, "the request was too large to start"),
         (
+            RequestError::NotAllowed,
+            "a module behind the request lacks a declaration or a grant",
+        ),
+        (
             RequestError::Unavailable,
             "the receiver was unavailable and never started the request",
         ),

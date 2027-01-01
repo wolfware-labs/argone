@@ -254,7 +254,10 @@ fn matches_grant(entry: &Table, id: &ModuleId, owner: &str) -> bool {
 }
 
 fn granted(store: Option<&Store>, module: &Identity) -> BTreeSet<Capability> {
-    let (Some(store), Some(owner)) = (store, owner_text(module.owner())) else {
+    let Some(store) = store else {
+        return BTreeSet::new();
+    };
+    let Some(owner) = owner_text(module.owner()) else {
         return BTreeSet::new();
     };
     let Some(entries) = store
