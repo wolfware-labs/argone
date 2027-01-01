@@ -2,7 +2,9 @@
 
 use super::loop_wait::LOOP_WAIT;
 use super::support::{
-    COMMANDS, Caller, Files, LOOP, TABS, WAIT, command, open, report_while_ticking, wait,
+    COMMANDS, Caller, FINISH, Files, LOOP, PREPARE, Reports, TABS, WAIT, command,
+    lifecycle_interface, open, report_while_ticking, routes::renamed, service, wait,
+    without_caller,
 };
 use super::table::hold_first_load;
 use crate::host::{
@@ -151,6 +153,51 @@ fn only_the_current_open_tab_needs_preparation_but_close_still_finishes() {
 }
 
 #[test]
+fn a_tab_closed_while_its_question_waits_skips_prepare() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, _) = open(&files);
+    assert_eq!(run(&host, &id, "open"), Err("1".into()));
+    let load = host.running()[&id].0;
+    let (started, running) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let answer = host.request(
+        &id,
+        Source::User,
+        0,
+        without_caller(Box::new(move |_, _| {
+            started.send(()).unwrap();
+            held.recv_timeout(WAIT).unwrap();
+            Box::pin(async { Ok(((), 0)) })
+        })),
+    );
+    running.recv_timeout(WAIT).unwrap();
+    let question = host
+        .prepare_change(&id, &Change::Tab { load, id: 1 })
+        .unwrap();
+    host.close_tab(&id, load, 1);
+    release.send(()).unwrap();
+    assert_eq!(wait(answer), Ok(()));
+    assert_eq!(wait(question), Ok(Unsaved::default()));
+    assert_eq!(last(&host, &id), "none");
+}
+
+#[test]
+fn prepare_finds_a_later_patch_of_the_lifecycle_interface() {
+    let mut files = Files::new();
+    let bytes = renamed(
+        "tabs",
+        "argone:core/lifecycle@0.1.0",
+        "argone:core/lifecycle@0.1.3",
+    );
+    let id = files.add_component("tabs-patch", &bytes, TABS);
+    let (host, _) = open(&files);
+    run(&host, &id, "hundred").unwrap();
+    let question = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
+    assert_eq!(wait(question).unwrap().names.len(), 100);
+}
+
+#[test]
 fn cleans_names_and_counts_only_the_ones_left_out() {
     let mut files = Files::new();
     let id = files.add_plugin("tabs", TABS);
@@ -219,20 +266,69 @@ fn each_request_charges_the_variant_payload_and_cancel_flag() {
     );
 }
 
-#[test]
-fn a_panic_during_prepare_interrupts_the_question() {
-    let mut files = Files::new();
-    let id = files.add_plugin("tabs", TABS);
-    let (host, reports) = open(&files);
-    run(&host, &id, "crash").unwrap();
+fn interrupted(host: &Host, reports: &Reports, id: &ModuleId) {
     assert_eq!(
-        wait(host.prepare_change(&id, &Change::Modules(vec![])).unwrap()),
+        wait(host.prepare_change(id, &Change::Modules(vec![])).unwrap()),
         Err(RequestError::Interrupted)
     );
     assert!(matches!(
         reports.recv_timeout(WAIT).unwrap().1,
         Ended::Failed(_)
     ));
+}
+
+#[test]
+fn a_panic_during_prepare_interrupts_the_question() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, reports) = open(&files);
+    run(&host, &id, "crash").unwrap();
+    interrupted(&host, &reports, &id);
+}
+
+#[test]
+fn an_unreadable_list_of_names_interrupts_the_question() {
+    let finish = service(FINISH, "i32 i32 i64 i32 i32");
+    for (pointer, name, valid) in [(8, "x", true), (8, r"\ff", false), (65536, "x", false)] {
+        let prepare = format!(
+            r#"(core module $reply
+                (memory (export "memory") 1)
+                (data (i32.const 4) "\01")
+                (data (i32.const 8) "\10")
+                (data (i32.const 12) "\01")
+                (data (i32.const 16) "{name}")
+                (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 32)
+                (func (export "prepare") (param i32 i32 i64 i32) (result i32)
+                    (i32.store (i32.const 0) (i32.const {pointer}))
+                    i32.const 0))
+            (core instance $reply (instantiate $reply))
+            (func $prepare {PREPARE}
+                (canon lift (core func $reply "prepare")
+                    (memory (core memory $reply "memory"))
+                    (realloc (core func $reply "realloc"))))"#
+        );
+        let mut files = Files::new();
+        let id = files.add("reply", &lifecycle_interface("0.1.0", &prepare, &finish));
+        let (host, reports) = open(&files);
+        assert_eq!(wait(command(&host, &id)), Ok(42));
+        if valid {
+            let question = host.prepare_change(&id, &Change::Modules(vec![])).unwrap();
+            assert_eq!(wait(question).unwrap().names, ["x"]);
+        } else {
+            interrupted(&host, &reports, &id);
+        }
+    }
+}
+
+#[test]
+fn a_reply_over_the_copy_limit_interrupts_the_question() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let mut limits = Limits::default();
+    limits.requests.bytes_per_peer = 1000;
+    let (host, reports) = files.open(engine().unwrap(), limits, |_| Ok(()));
+    run(&host, &id, "many").unwrap();
+    interrupted(&host, &reports, &id);
 }
 
 #[test]
@@ -248,4 +344,18 @@ fn a_waiting_prepare_can_be_woken_by_another_command() {
     assert!(question.as_mut().now_or_never().is_none());
     run(&host, &id, "wake").unwrap();
     assert_eq!(wait(question).unwrap().names, ["saved later"]);
+}
+
+#[test]
+fn a_canceled_change_finishes_after_dropping_the_question() {
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", TABS);
+    let (host, _) = open(&files);
+    run(&host, &id, "hold").unwrap();
+    let change = Change::Modules(vec![id.clone()]);
+    let question = host.prepare_change(&id, &change).unwrap();
+    assert_eq!(last(&host, &id), "prepare modules test.tabs");
+    drop(question);
+    assert_eq!(wait(host.finish_change(&id, &change, true)), Ok(()));
+    assert_eq!(last(&host, &id), "finish modules test.tabs true");
 }

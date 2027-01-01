@@ -1,9 +1,10 @@
 //! Check the contracts a module imports and exports at each start.
 
 use super::support::{
-    ALL_TYPES, ALL_VALUES, BARE_PING, COMMANDS, CONTRACT_TYPES, Files, NESTED_PING, PING,
-    PING_NAME, PING_WITH_TYPES, Reports, WAIT, command, command_interface, contract_ping,
-    has_saved_code, imported_resources, open, ping_with_exports, provider, service, wait,
+    ALL_TYPES, ALL_VALUES, BARE_PING, COMMANDS, CONTRACT_TYPES, FINISH, Files, NESTED_PING, PING,
+    PING_NAME, PING_WITH_TYPES, PREPARE, Reports, WAIT, command, command_interface, contract_ping,
+    has_saved_code, imported_resources, lifecycle_interface, open, ping_with_exports, provider,
+    service, wait,
 };
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
@@ -45,54 +46,93 @@ fn a_module_cannot_import_a_65th_resource() {
 
 #[test]
 fn lifecycle_needs_both_async_functions_with_their_exact_types() {
-    let change = r#"(type $cases-change (variant (case "tab" u64) (case "modules" (list string))))
-        (import "change" (type $change (eq $cases-change)))"#;
-    let args = format!(r#"{CALLER} (param "change" $change)"#);
-    let prepare = service(
-        &format!("async {args} (result (list string))"),
-        "i32 i32 i64 i32",
-    )
-    .replace("$service", "$prepare");
-    let finish = service(
-        &format!(r#"async {args} (param "canceled" bool)"#),
+    let prepare = service(PREPARE, "i32 i32 i64 i32");
+    let finish = service(FINISH, "i32 i32 i64 i32 i32");
+    let sync_prepare = service(PREPARE.strip_prefix("async ").unwrap(), "i32 i32 i64 i32");
+    let sync_finish = service(
+        FINISH.strip_prefix("async ").unwrap(),
         "i32 i32 i64 i32 i32",
     )
-    .replace("$service", "$finish");
-    let interface = format!(
-        r#"{CONTRACT_TYPES}{change}{prepare}{finish}
-        (instance $interface
-            (export "prepare" (func $prepare))
-            (export "finish" (func $finish)))
-        (export "argone:core/lifecycle@0.1.0" (instance $interface))"#
+    .replace("i64 i32 i32) (result i32)", "i64 i32 i32)");
+    let extra_prepare = service(
+        &PREPARE.replace("(result", r#"(param "extra" u32) (result"#),
+        "i32 i32 i64 i32 i32",
     );
-    for (item, old, new) in [
-        ("prepare", r#"(export "prepare" (func $prepare))"#, ""),
-        ("prepare", "(func $prepare))", "(func $ping))"),
-        ("prepare", CALLER, r#"(param "who" u32)"#),
-        ("prepare", r#""tab""#, r#""other""#),
-        ("prepare", "(list string)", "(list u32)"),
-        ("prepare", "(result (list string))", "(result (list u32))"),
-        ("finish", r#"(export "finish" (func $finish))"#, ""),
-        ("finish", "(func $finish))", "(func $ping))"),
-        ("finish", r#""canceled" bool"#, r#""canceled" u32"#),
-        (
-            "finish",
-            r#""canceled" bool)"#,
-            r#""canceled" bool) (result u32)"#,
-        ),
-    ] {
-        let text = interface.replacen(old, new, 1);
-        assert_ne!(text, interface);
+    let extra_finish = service(
+        &format!(r#"{FINISH} (param "extra" u32)"#),
+        "i32 i32 i64 i32 i32 i32",
+    );
+    let other_caller = format!(
+        r#"(import "other" (type $other (sub resource))){}"#,
+        prepare.replace("(own $caller)", "(own $other)")
+    );
+    for version in ["0.1.0", "0.1.3"] {
+        let interface = lifecycle_interface(version, &prepare, &finish);
         let mut files = Files::new();
-        let id = files.add("wrong", &ping_with_exports(&text));
+        let id = files.add("valid", &interface);
         let (host, reports) = open(&files);
-        assert_eq!(
-            refused(&host, &reports, &id),
-            format!(
-                "the module exports argone:core/lifecycle@0.1.0, where {item} is missing or has another type"
+        starts(&host, &reports, &id);
+        let check = |item, text: String, description: &str| {
+            assert_ne!(text, interface);
+            let mut files = Files::new();
+            let id = files.add("wrong", &text);
+            let (host, reports) = open(&files);
+            assert_eq!(
+                refused(&host, &reports, &id),
+                format!(
+                    "the module exports argone:core/lifecycle@{version}, \
+                     where {item} is missing or has another type"
+                ),
+                "{description}"
+            );
+        };
+        for (item, old, new) in [
+            ("prepare", r#"(export "prepare" (func $prepare))"#, ""),
+            ("prepare", "(func $prepare))", "(func $ping))"),
+            ("prepare", CALLER, r#"(param "who" u32)"#),
+            ("prepare", r#""tab""#, r#""other""#),
+            ("prepare", "u64", "s64"),
+            ("prepare", r#""modules""#, r#""other""#),
+            (
+                "prepare",
+                r#"(case "modules" (list string))"#,
+                r#"(case "modules" (list string)) (case "extra")"#,
             ),
-            "{old} to {new}"
-        );
+            ("prepare", "(list string)", "(list u32)"),
+            ("prepare", "(result (list string))", "(result (list u32))"),
+            ("finish", r#"(export "finish" (func $finish))"#, ""),
+            ("finish", "(func $finish))", "(func $ping))"),
+            ("finish", r#""canceled" bool"#, r#""canceled" u32"#),
+            (
+                "finish",
+                r#""canceled" bool)"#,
+                r#""canceled" bool) (result u32)"#,
+            ),
+        ] {
+            check(
+                item,
+                interface.replacen(old, new, 1),
+                &format!("{old} to {new}"),
+            );
+        }
+        for (item, prepare, finish, description) in [
+            ("prepare", &other_caller, &finish, "another caller resource"),
+            ("prepare", &sync_prepare, &finish, "synchronous prepare"),
+            ("finish", &prepare, &sync_finish, "synchronous finish"),
+            (
+                "prepare",
+                &extra_prepare,
+                &finish,
+                "extra prepare parameter",
+            ),
+            ("finish", &prepare, &extra_finish, "extra finish parameter"),
+        ] {
+            check(
+                item,
+                lifecycle_interface(version, prepare, finish),
+                description,
+            );
+        }
     }
 }
 
