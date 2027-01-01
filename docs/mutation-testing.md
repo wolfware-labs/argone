@@ -10,6 +10,8 @@ lines in packages with platform-specific Rust code. The
 `cfg(windows)`, `target_os` or `std::os::` in tracked source files.
 Once a package qualifies, the check includes changes to shared code in
 that package too.
+Platform syntax in a module declared with `#[cfg(test)] mod name;`
+does not select a package, even when it appears in a submodule.
 
 ## Run the check locally
 

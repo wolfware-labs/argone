@@ -10,7 +10,7 @@ mod streams;
 #[expect(unsafe_code, reason = "wit-bindgen generates the exports")]
 mod bindings {
     wit_bindgen::generate!({
-        path: ["../../../wit/core", "wit"],
+        path: ["../../../sdk/argone-plugin/wit/core", "wit"],
         world: "argone:test/provider",
         with: {
             "argone:core/callers@0.1.0": argone_plugin::bindings::argone::core::callers,

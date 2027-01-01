@@ -174,7 +174,7 @@ must be a whole argument or the whole success value.
 ## Capabilities
 
 A declaration requests permission. The host [checks grants](access.md)
-for contract calls. Commands and events do not use this check yet.
+for contract calls and events. Commands do not use this check yet.
 The reader accepts only these names.
 
 - `read-files`, `write-files`, `watch-files`, `search` and `read-sources`

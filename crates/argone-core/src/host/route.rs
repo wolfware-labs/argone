@@ -354,6 +354,7 @@ impl From<RequestError> for Refusal {
         match error {
             RequestError::Busy => Self::Busy,
             RequestError::TooLarge => Self::TooLarge,
+            RequestError::NotAllowed => Self::NotAllowed,
             RequestError::Unavailable => Self::Unavailable,
             RequestError::Interrupted => Self::Interrupted,
             RequestError::AnswerDropped => Self::AnswerLost,

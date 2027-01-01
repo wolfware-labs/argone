@@ -27,12 +27,30 @@ def platform_packages():
     names = git_names("ls-files", "-z", "--", ":(glob)**/src/**/*.rs", ":!spikes")
     return sorted({
         name.split("/src/", 1)[0] for name in names
-        if PLATFORM.search(Path(name).read_text(encoding="utf-8"))
+        if PLATFORM.search(Path(name).read_text(encoding="utf-8")) and not test_only(name)
     })
 
 
 def lines(path):
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_only(name):
+    """Whether `#[cfg(test)] mod name;` declares this file or a module above it."""
+    module = Path(name)
+    module = module.parent if module.name == "mod.rs" else module.with_suffix("")
+    while module.name != "src":
+        folder = module.parent
+        parents = ("lib.rs", "main.rs") if folder.name == "src" else ("mod.rs", f"../{folder.name}.rs")
+        pattern = rf"(?m)(^[ \t]*#\[cfg\(test\)\]\s*)?\bmod\s+{re.escape(module.name)}\s*;"
+        declared = [
+            guard for parent in parents
+            for guard in re.findall(pattern, "\n".join(lines(folder / parent)))
+        ]
+        if declared and all(declared):
+            return True
+        module = folder
+    return False
 
 
 def compiled(target):

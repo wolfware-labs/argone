@@ -157,8 +157,11 @@ impl Files {
     }
 
     fn write(&mut self, name: &str, bytes: &[u8], declarations: &str) -> ModuleId {
+        let events = ["change", "changed", "hold"]
+            .map(|event| format!("{{name='{}',requires=[],reveals=[]}}", contract(event)))
+            .join(",");
         let text = format!(
-            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\n{declarations}"
+            "id='test.{name}'\nname='Test'\nversion='1.0.0'\ninterface='0.1.0'\nevents=[{events}]\n{declarations}"
         );
         self.add_packed(bytes, &text)
     }
@@ -177,6 +180,22 @@ impl Files {
 
     pub fn access(&self) -> Access {
         Access::new(self.grants_path())
+    }
+
+    pub fn grants(&self, host: &Host) -> Access {
+        let mut grants = self.access();
+        for (identity, manifest) in host.manifests() {
+            grants.add(&identity, manifest.capabilities);
+        }
+        grants
+    }
+
+    pub fn pad_grants(&self) {
+        let path = self.grants_path();
+        let mut text = fs::read(&path).unwrap();
+        text.extend_from_slice(b"\n#");
+        text.resize(argone_policy::store::MAX_BYTES as usize - 1, b'x');
+        fs::write(path, text).unwrap();
     }
 
     pub fn modules(&self, enabled: BTreeSet<ModuleId>) -> Modules {

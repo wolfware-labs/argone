@@ -1,8 +1,9 @@
 //! Check manifest subscriptions, delivery and the separate event budget.
 
 use super::loop_wait::LOOP_WAIT;
+use super::support::routes::{NETWORK, with_network};
 use super::support::{
-    Caller, Files, PING, WAIT, command, contract, ping_call, wait, without_caller,
+    Caller, Files, PING, WAIT, command, contract, open, ping_call, wait, without_caller,
 };
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -130,6 +131,235 @@ fn only_listed_events_are_delivered() {
     skipped(&send(&host, &caller, "change", 1));
     assert!(!host.running().contains_key(&b));
     assert!(!receive(&send(&host, &caller, "changed", 1)).missed);
+}
+
+#[test]
+fn an_event_missing_from_the_publishers_manifest_is_refused() {
+    let mut files = Files::new();
+    let a = files.add("a", PING);
+    let b = files.add_with_subscriptions("b", PING, &["unlisted"]);
+    let (host, _) = open(&files);
+    let caller = Caller::get(&host, &a);
+    assert_refused(&host, &caller, "unlisted");
+    assert!(!host.running().contains_key(&b));
+}
+
+fn assert_refused(host: &Host, publisher: &Caller, event: &str) {
+    let result = host.publish(
+        &contract(event),
+        &publisher.id,
+        publisher.load,
+        &publisher.chain,
+        1,
+        |_| without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) }))),
+    );
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("a module behind the request lacks a declaration or a grant")
+    );
+}
+
+fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
+    let mut files = Files::new();
+    let changed = contract("changed");
+    let needs = |check| if check { &[NETWORK][..] } else { &[] };
+    let publisher = format!(
+        "events=[{{name='{changed}',requires={:?},reveals={:?}}}]",
+        needs(requires),
+        needs(reveals)
+    );
+    let subscriber = format!("subscriptions=['{changed}']");
+    let ids = [
+        with_network(&mut files, "a", &publisher),
+        with_network(&mut files, "b", &subscriber),
+        with_network(&mut files, "c", &subscriber),
+    ];
+    let (host, _) = open(&files);
+    (files, host, ids)
+}
+
+fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
+    let access = files.grants(host);
+    for (identity, manifest) in host.manifests() {
+        if ids.contains(&identity.id()) {
+            access.grant(&identity, &manifest.capabilities).unwrap();
+        } else {
+            access.remove_grants(identity.id()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn every_module_behind_an_event_needs_its_grants() {
+    for (requires, reveals) in [(true, false), (false, true)] {
+        let (files, host, [a, b, c]) = guarded(requires, reveals);
+        let first = Caller::get(&host, &c);
+        let caller = Caller::from_request(&host, &a, first.source());
+        for allowed in [[&b, &c], [&a, &b]] {
+            grant(&files, &host, &allowed);
+            assert_refused(&host, &caller, "changed");
+            assert!(!host.running().contains_key(&b));
+        }
+        grant(&files, &host, &[&a, &b, &c]);
+        let events = send(&host, &caller, "changed", 1);
+        let received = [(); 2].map(|_| events.recv_timeout(WAIT).unwrap().receiver);
+        skipped(&events);
+        assert_eq!(BTreeSet::from(received), BTreeSet::from([b, c]));
+    }
+}
+
+#[test]
+fn a_subscriber_without_a_grant_is_skipped_and_learns_nothing() {
+    for (requires, reveals) in [(true, false), (false, true)] {
+        let (files, host, [a, b, c]) = guarded(requires, reveals);
+        let caller = Caller::get(&host, &a);
+        grant(&files, &host, &[&a, &c]);
+        assert_eq!(receive(&send(&host, &caller, "changed", 1)).receiver, c);
+        assert!(!host.running().contains_key(&b));
+        grant(&files, &host, &[&a, &b]);
+        let next = receive(&send(&host, &caller, "changed", 1));
+        assert_eq!(next.receiver, b);
+        assert!(!next.missed);
+    }
+}
+
+#[test]
+fn an_unreadable_grants_file_refuses_the_event() {
+    let (files, host, [a, b, c]) = guarded(true, true);
+    let caller = Caller::get(&host, &a);
+    grant(&files, &host, &[&a, &b, &c]);
+    std::fs::write(files.grants_path(), "[").unwrap();
+    assert_refused(&host, &caller, "changed");
+    assert!(!host.running().contains_key(&b));
+    assert!(!host.running().contains_key(&c));
+}
+
+#[test]
+fn a_publisher_missing_from_its_chain_still_needs_its_grants() {
+    let (files, host, [a, b, c]) = guarded(true, true);
+    let publisher = Caller::get(&host, &a);
+    let other = Caller::get(&host, &c);
+    let expected = other.chain.pass_to(&publisher.chain.modules()[0]);
+    let caller = Caller {
+        chain: other.chain,
+        ..publisher
+    };
+    grant(&files, &host, &[&b, &c]);
+    assert_refused(&host, &caller, "changed");
+    assert!(!host.running().contains_key(&b));
+    grant(&files, &host, &[&a, &b, &c]);
+    let events = send(&host, &caller, "changed", 1);
+    for _ in [&b, &c] {
+        let event = events.recv_timeout(WAIT).unwrap();
+        assert_eq!(&event.chain.modules()[..2], expected.modules());
+    }
+    skipped(&events);
+}
+
+#[cfg(unix)]
+mod changes_during_grant_reads {
+    use super::super::support::within;
+    use super::{
+        Caller, Files, Host, RequestError, Selection, WAIT, contract, grant, guarded, receive,
+        send, without_caller,
+    };
+    use std::collections::BTreeSet;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::process::Command;
+    use std::sync::mpsc::{self, Receiver};
+    use std::thread;
+
+    /// Opening the writing end of the FIFO waits for the host to open the reading end.
+    fn hold_next_read(files: &Files) -> Receiver<File> {
+        let path = files.grants_path();
+        let pipe = path.with_extension("pipe");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&pipe)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::rename(pipe, &path).unwrap();
+        let (opened, held) = mpsc::channel();
+        thread::spawn(move || opened.send(OpenOptions::new().write(true).open(path).unwrap()));
+        held
+    }
+
+    /// Replace the FIFO before releasing the reader so the next check opens a regular file.
+    fn restore(files: &Files, text: &[u8]) {
+        let path = files.grants_path();
+        let next = path.with_extension("next");
+        fs::write(&next, text).unwrap();
+        fs::rename(next, path).unwrap();
+    }
+
+    #[test]
+    fn a_publisher_that_ends_during_the_reads_cannot_publish() {
+        let results = [Host::stop, Host::restart].map(|end| {
+            let (files, host, [a, b, c]) = guarded(true, true);
+            let caller = Caller::get(&host, &a);
+            grant(&files, &host, &[&a, &b, &c]);
+            let text = fs::read(files.grants_path()).unwrap();
+            within(move || {
+                thread::scope(|scope| {
+                    let held = hold_next_read(&files);
+                    let publish = scope.spawn(|| {
+                        host.publish(
+                            &contract("changed"),
+                            &a,
+                            caller.load,
+                            &caller.chain,
+                            1,
+                            |_| without_caller(Box::new(|_, _| Box::pin(async { Ok(((), 0)) }))),
+                        )
+                    });
+                    let mut writer = held.recv_timeout(WAIT).unwrap();
+                    restore(&files, &text);
+                    end(&host, &a);
+                    writer.write_all(&text).unwrap();
+                    drop(writer);
+                    let result = publish.join().unwrap();
+                    let running = host.running();
+                    (result, running.contains_key(&b), running.contains_key(&c))
+                })
+            })
+        });
+        assert_eq!(results, [(Err(RequestError::Unavailable), false, false); 2]);
+    }
+
+    #[test]
+    fn a_subscriber_turned_on_during_the_reads_gets_nothing() {
+        let (files, host, [a, b, c]) = guarded(true, true);
+        grant(&files, &host, &[&a, &c]);
+        let text = fs::read(files.grants_path()).unwrap();
+        let mut selection = Selection {
+            enabled: BTreeSet::from([a.clone(), c.clone()]),
+            ..Selection::default()
+        };
+        host.select(&selection);
+        let caller = Caller::get(&host, &a);
+        within(move || {
+            thread::scope(|scope| {
+                let first = hold_next_read(&files);
+                let publish = scope.spawn(|| send(&host, &caller, "changed", 1));
+                let mut publisher = first.recv_timeout(WAIT).unwrap();
+                let second = hold_next_read(&files);
+                publisher.write_all(&text).unwrap();
+                drop(publisher);
+
+                let mut subscriber = second.recv_timeout(WAIT).unwrap();
+                restore(&files, &text);
+                selection.enabled.insert(b.clone());
+                host.select(&selection);
+                subscriber.write_all(&text).unwrap();
+                drop(subscriber);
+                assert_eq!(receive(&publish.join().unwrap()).receiver, c);
+                assert!(!host.running().contains_key(&b));
+            })
+        });
+    }
 }
 
 #[test]

@@ -120,7 +120,7 @@ native/editor            the editor: text buffer, editing view, multiple cursors
                          editor and diff views
 features/<name>          WASM modules: project, search, lang-rust, run, terminal, git, debug, files, themes
 sdk/argone-plugin        Rust SDK for WASM modules, plugins included
-wit/                     the interfaces every WASM module uses, plugins included: a core package, and one
+sdk/argone-plugin/wit/   the interfaces every WASM module uses, plugins included: a core package, and one
                          package for each contract between modules
 ```
 
@@ -146,7 +146,7 @@ and a module that needs them says so.
 | Draws | With artic | Fills the core's shared views; the core draws |
 
 Rules, each checked in CI once the part it covers is built:
-- A module depends on the interfaces (`argone-abi` or `wit/`), never on another module.
+- A module depends on the interfaces (`argone-abi` or `sdk/argone-plugin/wit/`), never on another module.
 - Modules talk only through declared services, commands and events. A consumer works when no provider
   exists. Without Git, the editor shows no change markers and nothing else differs.
 - The types of a contract between modules live in a `wit/` package of their own, owned by the module that

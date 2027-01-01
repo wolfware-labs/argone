@@ -38,9 +38,9 @@ Outside the core package, each contract function must be async and take
 an owned `caller` first. The host checks that the resource comes from
 `argone:core/callers` at a supported patch version. Each function
 returns a `result` whose error is the
-[core refusal](../wit/core/core.wit) or a variant with a case that holds
-one. The nine refusal cases must appear in the same order as in the
-core package. The host checks the
+[core refusal](../sdk/argone-plugin/wit/core/core.wit) or a variant with
+a case that holds one. The nine refusal cases must appear in the same
+order as in the core package. The host checks the
 [type and name limits](sdk.md#choose-types-for-the-contract) inside
 each argument and result. If a signature fails a check, the module's
 exit report names the interface, function and rule.
@@ -306,11 +306,11 @@ A host function takes the calling module's ID and load number from
 When A then calls C, A pays and C gets A, B, C. Using the last module
 in the chain would charge B. The host refuses requests and events from
 a run that has already been replaced. The chain records who took part.
-The contract router checks grants. Direct calls to `Host::request`
-make no permission check.
+The contract router and `Host::publish` check grants. Direct calls to
+`Host::request` make no permission check.
 
-The host links [`argone:core/callers@0.1.0`](../wit/core/core.wit) for
-every module. Each delivery owns a handle to its chain. Pass it to
+The host links [`argone:core/callers@0.1.0`](../sdk/argone-plugin/wit/core/core.wit)
+for every module. Each delivery owns a handle to its chain. Pass it to
 the guest or consume it with `State::take_caller`. The guest can keep
 the handle or call `copy` to get a second handle to the same chain.
 Dropping one leaves the other valid. Use `begin` to start a chain
@@ -450,9 +450,20 @@ the answer.
 [short contract name](manifest.md#contract-names), such as
 `argone:text/saved@0.1`. The name must match the manifest exactly.
 Each subscription starts with that module alone, even before it runs.
-`Host::publish` adds the subscriber to the
-publisher's incoming chain for delivery. The host function passes the
-publisher ID and load from the store, just like a request.
+Listing subscribers does not check grants.
+
+Run `Host::publish` off the UI thread because it can read the grants
+file. Pass the publisher ID, load and caller chain from the store.
+The host checks the run and event size first, then [checks grants](access.md).
+
+1. The publisher must declare the event. The host adds the publisher
+   to its caller chain if it is missing. Every module in the chain
+   must have every capability listed under `requires` or `reveals`.
+   If either check fails, `Host::publish` returns `NotAllowed` without
+   starting any subscriber.
+2. The host checks the same capabilities for each subscriber's own
+   chain. It skips any subscriber that fails the check. For delivery,
+   it adds the subscriber to the publisher's incoming chain.
 
 | Default allowance per inbox | Events | Bytes |
 |---|---:|---:|
@@ -460,8 +471,8 @@ publisher ID and load from the store, just like a request.
 | Any one publisher | 64 | 4 MiB |
 
 An event over 4 MiB gets `TooLarge` before anyone receives it.
-Otherwise the host reserves room in each subscriber's inbox before
-starting it. The host skips that delivery if the inbox is full,
+For each subscriber that passes the check, the host reserves room in
+its inbox before starting it. The host skips delivery if the inbox is full,
 the event budget has no room or the receiver has no free places.
 The others can still receive it. Publication succeeds, so sending it
 again could deliver duplicates.
@@ -474,6 +485,10 @@ the flag. The next delivery that runs carries it. If the host skips
 the last event and nothing else is queued, the subscriber learns about
 it only when another event arrives. A module that has ended gets no
 flag for the time it was down.
+
+A failed grant check sets no flag, even when the host could not read
+the grants file. A subscriber can miss an event this way without
+learning that it happened.
 
 `call` runs once per delivery on the subscriber's thread. A panic in
 `call` ends that subscriber. A `call` that always panics ends every

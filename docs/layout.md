@@ -34,8 +34,13 @@ the Rust guests for `wasm32-wasip3` in release mode. Run them with
 | `tools/bench` | No package | Benchmarks, tests and the `results` example include [shared benchmark source](benchmarks.md) by path. Shipped code never includes it. |
 
 Modules depend on interfaces. The native editor uses `argone-abi`. WebAssembly
-modules use the SDK for the [WIT interfaces](../wit/). No module depends on
-another module. The [host router](../crates/argone-core/src/host/route.rs)
+modules use the SDK for the [WIT interfaces](../sdk/argone-plugin/wit/).
+The WIT files live in the SDK so Cargo includes them in its package.
+The Linux CI step [Build the packaged SDK](../.github/workflows/ci.yml)
+checks this by building the unpacked SDK outside the repository.
+
+No module depends on another module.
+The [host router](../crates/argone-core/src/host/route.rs)
 passes plain values and byte streams from WebAssembly modules to
 other WebAssembly modules or [native providers](wasm-host.md#native-providers).
 The policy crate selects the provider and checks grants.

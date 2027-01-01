@@ -211,6 +211,24 @@ fn fails_on_any_mutation() {
         self.assertEqual((self.results / "changes.diff").read_bytes(), b"")
         self.assertEqual(self.verdicts(), {})
 
+    def split_tests(self, declaration):
+        tests = self.src / "tests"
+        tests.mkdir()
+        (tests / "mod.rs").write_text("mod gate;\n")
+        (tests / "gate.rs").write_text(GATED)
+        self.change(f"{READY}{declaration}\n")
+
+    def test_ignores_platform_syntax_in_a_test_module(self):
+        self.split_tests("#[cfg(test)]\nmod tests;")
+        self.tool("--final")
+        self.assertEqual((self.results / "changes.diff").read_bytes(), b"")
+        self.assertEqual(self.verdicts(), {})
+
+    def test_checks_a_product_module_named_tests(self):
+        self.split_tests("mod tests;")
+        result = self.tool("--final", code=1)
+        self.assertIn("sample/src/tests/gate.rs:", result.stdout)
+
     def test_selects_a_package_with_a_multiline_platform_condition(self):
         self.change("#[cfg(any(\n    windows,\n))]\n" + READY)
         result = self.tool("--final", code=1)
