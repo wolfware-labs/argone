@@ -283,7 +283,7 @@ impl Host {
                         file.manifest()
                             .services
                             .iter()
-                            .map(|service| service.name.to_string())
+                            .map(|service| service.name.clone())
                             .collect(),
                     );
                     entries.insert(
@@ -350,7 +350,7 @@ impl Host {
 
     pub(super) fn provider(&self, service: &ContractName) -> Option<Service> {
         let table = self.0.table.lock().unwrap();
-        let id = table.registry.provider(service.as_str())?;
+        let id = table.registry.provider(service)?;
         if let Some(native) = self.0.native.get(id) {
             return Some(Service {
                 identity: native.identity.clone(),
@@ -380,19 +380,14 @@ impl Host {
     }
 
     /// Services with several enabled providers and no choice, in name order.
-    pub fn conflicts(&self) -> Vec<String> {
+    pub fn conflicts(&self) -> Vec<ContractName> {
         let table = self.0.table.lock().unwrap();
-        table
-            .registry
-            .conflicts()
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
+        table.registry.conflicts().into_iter().cloned().collect()
     }
 
     /// Available candidates in ID order. Never pick a provider for a call
     /// from this list. It makes no permission check.
-    pub fn providers(&self, service: &str) -> Vec<ModuleId> {
+    pub fn providers(&self, service: &ContractName) -> Vec<ModuleId> {
         self.0
             .table
             .lock()

@@ -6,7 +6,7 @@ use super::support::notes::MANIFEST;
 use super::support::routes::{
     NETWORK, NO_NEEDS, NOTES, VALUES, provider, sender, versioned_sender,
 };
-use super::support::{Files, WAIT, wait};
+use super::support::{Files, WAIT, contract, wait};
 use crate::host::pipe::CAPACITY;
 use crate::host::shape::STREAM_BYTES;
 use crate::host::{Ended, Host, Limits, Native, RequestError, engine};
@@ -103,12 +103,6 @@ impl Guest {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut modules = files.modules(files.paths.keys().cloned().collect());
         modules.selection.enabled.insert(native.clone());
-        if name == NOTES {
-            modules
-                .selection
-                .providers
-                .insert(name.into(), native.clone());
-        }
         let service = Contract {
             name: name.parse().unwrap(),
             requires: needs
@@ -122,6 +116,12 @@ impl Guest {
                 .into_iter()
                 .collect(),
         };
+        if name == NOTES {
+            modules
+                .selection
+                .providers
+                .insert(service.name.clone(), native.clone());
+        }
         modules.native.insert(
             native.clone(),
             Native::new(
@@ -636,20 +636,21 @@ fn choosing_between_linked_and_loaded_providers() {
         NO_NEEDS,
         Box::new(|_, _, _, _| ready(done(Value::U32(42)))),
     );
-    assert!(guest.host.conflicts().contains(&VALUES.to_owned()));
+    let values: ContractName = VALUES.parse().unwrap();
+    assert!(guest.host.conflicts().contains(&values));
     guest.refused("Unavailable");
     let mut selection = Selection {
         enabled: [guest.sender.clone(), wasm.clone(), guest.native.clone()].into(),
         ..Selection::default()
     };
     for id in [&wasm, &guest.native] {
-        selection.providers.insert(VALUES.into(), id.clone());
+        selection.providers.insert(values.clone(), id.clone());
         guest.host.select(&selection);
         guest.run("small").unwrap();
         assert_eq!(guest.count(), usize::from(id == &guest.native));
     }
     assert_eq!(guest.host.manifests().len(), 2);
-    assert!(guest.host.subscriptions("event").is_empty());
+    assert!(guest.host.subscriptions(&contract("event")).is_empty());
     guest.host.restart(&guest.native);
     assert!(!guest.host.running().contains_key(&guest.native));
     selection.enabled.remove(&guest.native);
@@ -684,7 +685,7 @@ fn a_native_provider_must_still_be_available_when_reserving_a_call() {
     selection.enabled.insert(guest.native.clone());
     selection
         .providers
-        .insert(VALUES.into(), guest.sender.clone());
+        .insert(service.clone(), guest.sender.clone());
     guest.host.select(&selection);
     assert!(guest.host.provider(&service).is_none());
     reserve().unwrap();
@@ -1273,7 +1274,10 @@ fn a_file_cannot_take_the_id_of_a_linked_module() {
         errors[0].1.to_string(),
         "the module ID belongs to a built-in module"
     );
-    assert_eq!(host.providers(VALUES), std::slice::from_ref(&native));
+    assert_eq!(
+        host.providers(&VALUES.parse::<ContractName>().unwrap()),
+        std::slice::from_ref(&native)
+    );
     assert_eq!(
         wait(command(&host, &native)),
         Err(RequestError::Unavailable)

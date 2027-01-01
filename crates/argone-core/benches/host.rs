@@ -5,6 +5,7 @@ use argone_core::host::{
     Ended, Host, Limits, RequestError, Source, TimedEngine, engine, engine_with_manual_ticks,
 };
 use argone_policy::chain::Chain;
+use argone_policy::contract::ContractName;
 use argone_policy::folder::{self, Contents};
 use argone_policy::module::ModuleId;
 use argone_policy::module_file::FileError;
@@ -680,7 +681,7 @@ impl argone_abi::Provider for Echo {
         mut arguments: Vec<argone_abi::Value>,
     ) -> futures_util::future::BoxFuture<'static, argone_abi::Answer> {
         use argone_abi::{Answer, Value};
-        let name = argone_policy::contract::ContractName::from_interface(interface).unwrap();
+        let name = ContractName::from_interface(interface).unwrap();
         assert_eq!(name.as_str(), routes::VALUES);
         if matches!(function, "number" | "many") {
             return Box::pin(std::future::ready(Answer::Done(Ok(arguments.pop()))));
@@ -739,6 +740,7 @@ fn native_calls(engine: &TimedEngine) -> io::Result<()> {
     let sender = routes::sender(&mut files);
     let linked: ModuleId = "linked".parse().unwrap();
     let modules = || native_modules(&files, &sender, &linked, Echo);
+    let values: ContractName = routes::VALUES.parse().unwrap();
     let collision = || {
         let mut modules = modules();
         modules
@@ -753,10 +755,7 @@ fn native_calls(engine: &TimedEngine) -> io::Result<()> {
             |_, _| {},
         );
         assert!(matches!(&errors[..], [(id, FileError::BuiltInId)] if id == &linked));
-        assert_eq!(
-            host.providers(routes::VALUES),
-            std::slice::from_ref(&linked)
-        );
+        assert_eq!(host.providers(&values), std::slice::from_ref(&linked));
         errors[0].1.to_string()
     };
     assert_eq!(collision(), "the module ID belongs to a built-in module");
@@ -964,7 +963,7 @@ fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
         .collect();
     let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let (load, chain) = source(&host, &publisher);
-    let skip = |event: &str| {
+    let skip = |event: &ContractName| {
         black_box(&host).publish(event, &publisher, load, &chain, 64, |_| {
             panic!("delivered an event without a grant")
         })
@@ -1000,7 +999,7 @@ fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
 fn deliver_to_eight(
     host: &Host,
     publisher: &ModuleId,
-    changed: &str,
+    changed: &ContractName,
 ) -> impl Fn() -> [ModuleId; 8] {
     let (load, chain) = source(host, publisher);
     let (send, received) = mpsc::channel();

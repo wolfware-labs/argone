@@ -5,6 +5,7 @@ use crate::host::{
 };
 use argone_policy::access::Access;
 use argone_policy::chain::Chain;
+use argone_policy::contract::ContractName;
 use argone_policy::manifest;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::Selection;
@@ -43,8 +44,8 @@ pub fn within_limit<T: Send + 'static>(
 
 pub type Reports = Receiver<(ModuleId, Ended)>;
 
-pub fn contract(name: &str) -> String {
-    format!("argone:test/{name}@0.1")
+pub fn contract(name: &str) -> ContractName {
+    format!("argone:test/{name}@0.1").parse().unwrap()
 }
 
 pub struct Files {
@@ -87,7 +88,10 @@ impl Files {
     }
 
     pub fn add_bytes(&mut self, name: &str, bytes: &[u8], events: &[&str]) -> ModuleId {
-        let events: Vec<_> = events.iter().map(|name| contract(name)).collect();
+        let events: Vec<_> = events
+            .iter()
+            .map(|name| contract(name).to_string())
+            .collect();
         self.write(name, bytes, &format!("subscriptions={events:?}\n"))
     }
 

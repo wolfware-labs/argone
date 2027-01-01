@@ -10,6 +10,7 @@ use super::support::{
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
+use argone_policy::contract::ContractName;
 use argone_policy::module::{Identity, ModuleId, Owner};
 use argone_policy::signature::{PublicKey, attach, signed_message};
 use ed25519_dalek::{Signer, SigningKey};
@@ -830,7 +831,7 @@ fn a_refused_call_ends_nobody() {
     let mut selection = pair.selection();
     selection
         .providers
-        .insert(VALUES.into(), pair.sender.clone());
+        .insert(VALUES.parse().unwrap(), pair.sender.clone());
     pair.host.select(&selection);
     assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
     assert_eq!(pair.run("first"), Err("first Refusal::Unavailable".into()));
@@ -852,7 +853,7 @@ fn a_chosen_provider_that_is_not_installed_is_never_replaced() {
     files.paths.remove(&missing).unwrap();
     let (pair, _) = Pair::open(files, sender, other, Limits::default());
     let mut selection = pair.selection();
-    selection.providers.insert(VALUES.into(), missing);
+    selection.providers.insert(VALUES.parse().unwrap(), missing);
     pair.host.select(&selection);
     for _ in 0..2 {
         assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
@@ -895,7 +896,7 @@ fn a_choice_settles_a_conflict_while_running() {
     let mut selection = pair.selection();
     selection
         .providers
-        .insert(NOTES.into(), pair.sender.clone());
+        .insert(NOTES.parse().unwrap(), pair.sender.clone());
     selection.enabled.remove(&other);
     pair.host.select(&selection);
     pair.run("small").unwrap();
@@ -903,9 +904,10 @@ fn a_choice_settles_a_conflict_while_running() {
     let (_, resume) = observed.recv_timeout(WAIT).unwrap();
     selection.enabled.insert(other.clone());
     pair.host.select(&selection);
-    assert_eq!(pair.host.conflicts(), [VALUES]);
+    let values: ContractName = VALUES.parse().unwrap();
+    assert_eq!(pair.host.conflicts(), std::slice::from_ref(&values));
     assert_eq!(pair.run("small"), Err("Refusal::Unavailable".into()));
-    selection.providers.insert(VALUES.into(), other.clone());
+    selection.providers.insert(values, other.clone());
     pair.host.select(&selection);
     assert!(pair.host.conflicts().is_empty());
     pair.run("small").unwrap();

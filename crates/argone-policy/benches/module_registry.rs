@@ -4,14 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hint::black_box;
 use std::io;
 
+use argone_policy::contract::ContractName;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 
 #[path = "../../../tools/bench/mod.rs"]
 mod bench;
 
-fn service(name: &str) -> String {
-    format!("argone:test/{name}@0.1")
+fn service(name: &str) -> ContractName {
+    format!("argone:test/{name}@0.1").parse().unwrap()
 }
 
 fn begin(registry: &mut Registry, id: &ModuleId) -> LoadId {

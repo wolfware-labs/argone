@@ -5,11 +5,16 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 
 use Cause::{Background, User};
+use argone_policy::contract::ContractName;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 
 fn id(text: &str) -> ModuleId {
     text.parse().unwrap()
+}
+
+fn service(name: &str) -> ContractName {
+    format!("argone:test/{name}@0.1").parse().unwrap()
 }
 
 fn selection(names: &[&str]) -> Selection {
@@ -22,7 +27,7 @@ fn selection(names: &[&str]) -> Selection {
 fn registry(names: &[&str]) -> Registry {
     let catalog = names
         .iter()
-        .map(|name| (id(name), BTreeSet::from(["text".into()])))
+        .map(|name| (id(name), BTreeSet::from([service("text")])))
         .collect();
     Registry::new(catalog, &selection(names))
 }
@@ -81,7 +86,7 @@ fn enabled_modules_include_stopped_and_failed_ones_in_id_order() {
 fn ignores_a_finish_without_a_begin() {
     let mut registry = registry(&["editor", "git", "shell"]);
     let mut choice = selection(&["editor", "git", "shell"]);
-    choice.providers.insert("text".into(), id("git"));
+    choice.providers.insert(service("text"), id("git"));
     registry.select(&choice);
     let editor = id("editor");
     let load = begin(&mut registry, &editor, User);
@@ -97,7 +102,7 @@ fn ignores_a_finish_without_a_begin() {
     assert!(!registry.loaded(&editor, load));
     assert!(!registry.ended(&editor, load));
     assert!(!registry.is_active(&editor));
-    assert!(registry.has_provider("text"));
+    assert!(registry.has_provider(&service("text")));
 }
 
 #[test]
@@ -138,16 +143,16 @@ fn a_stopped_module_provides_nothing_until_it_starts() {
         if active {
             assert!(registry.loaded(&editor, load));
         }
-        assert!(registry.has_provider("text"));
+        assert!(registry.has_provider(&service("text")));
         assert!(registry.stop(&editor));
         assert!(!registry.stop(&editor));
         assert!(!registry.loaded(&editor, load));
         assert!(!registry.ended(&editor, load));
         assert!(!registry.is_active(&editor));
-        assert!(!registry.has_provider("text"));
+        assert!(!registry.has_provider(&service("text")));
         assert_eq!(registry.begin_load(&editor, Background), Start::Down);
         begin(&mut registry, &editor, User);
-        assert!(registry.has_provider("text"));
+        assert!(registry.has_provider(&service("text")));
     }
 }
 
@@ -161,7 +166,7 @@ fn only_you_restart_a_failed_module() {
     let crashed = begin(&mut registry, &editor, User);
     assert!(registry.loaded(&editor, crashed));
     assert!(registry.ended(&editor, crashed));
-    assert!(!registry.has_provider("text"));
+    assert!(!registry.has_provider(&service("text")));
     assert_eq!(registry.begin_load(&editor, Background), Start::Down);
     begin(&mut registry, &editor, User);
     assert!(registry.stop(&editor));
@@ -213,7 +218,7 @@ fn turning_a_failed_module_on_again_is_a_first_start() {
         assert!(registry.select(&Selection::default()).is_empty());
         assert_eq!(registry.begin_load(&editor, User), Start::NotEnabled);
         assert!(registry.select(&enabled).is_empty());
-        assert!(registry.has_provider("text"));
+        assert!(registry.has_provider(&service("text")));
         begin(&mut registry, &editor, cause);
         assert!(!registry.ended(&editor, failed));
     }
@@ -230,10 +235,13 @@ fn providers_are_listed_in_id_order() {
     begin(&mut registry, &id("down"), Background);
     assert!(registry.stop(&id("down")));
     assert_eq!(
-        registry.providers("text").cloned().collect::<Vec<_>>(),
+        registry
+            .providers(&service("text"))
+            .cloned()
+            .collect::<Vec<_>>(),
         ["active", "idle", "loading"].map(id)
     );
-    assert!(registry.providers("Text").next().is_none());
+    assert!(registry.providers(&service("texts")).next().is_none());
     assert_eq!(
         registry.available().cloned().collect::<Vec<_>>(),
         ["active", "idle", "loading"].map(id)
@@ -244,75 +252,81 @@ fn providers_are_listed_in_id_order() {
 fn a_service_needs_a_choice_only_when_two_providers_are_enabled() {
     let mut registry = registry(&["a", "b"]);
     registry.select(&selection(&["a"]));
-    assert_eq!(registry.provider("text"), Some(&id("a")));
+    assert_eq!(registry.provider(&service("text")), Some(&id("a")));
     assert!(registry.conflicts().is_empty());
 
     let mut both = selection(&["a", "b"]);
-    both.providers.insert("text".into(), id("b"));
+    both.providers.insert(service("text"), id("b"));
     registry.select(&both);
-    assert_eq!(registry.provider("text"), Some(&id("b")));
+    assert_eq!(registry.provider(&service("text")), Some(&id("b")));
     assert!(registry.conflicts().is_empty());
 
     both.providers.clear();
     registry.select(&both);
-    assert_eq!(registry.provider("text"), None);
-    assert!(!registry.has_provider("text"));
+    assert_eq!(registry.provider(&service("text")), None);
+    assert!(!registry.has_provider(&service("text")));
     assert_eq!(
-        registry.providers("text").collect::<Vec<_>>(),
+        registry.providers(&service("text")).collect::<Vec<_>>(),
         [&id("a"), &id("b")]
     );
-    assert_eq!(registry.conflicts(), ["text"]);
+    assert_eq!(registry.conflicts(), [&service("text")]);
 
     let load = begin(&mut registry, &id("a"), Background);
     assert!(registry.ended(&id("a"), load));
-    assert_eq!(registry.providers("text").collect::<Vec<_>>(), [&id("b")]);
-    assert_eq!(registry.provider("text"), None);
-    assert_eq!(registry.conflicts(), ["text"]);
+    assert_eq!(
+        registry.providers(&service("text")).collect::<Vec<_>>(),
+        [&id("b")]
+    );
+    assert_eq!(registry.provider(&service("text")), None);
+    assert_eq!(registry.conflicts(), [&service("text")]);
 
     registry.select(&selection(&["b"]));
     assert!(registry.conflicts().is_empty());
-    assert_eq!(registry.provider("text"), Some(&id("b")));
+    assert_eq!(registry.provider(&service("text")), Some(&id("b")));
 }
 
 #[test]
 fn a_choice_never_falls_back_to_another_provider() {
     let catalog = BTreeMap::from([
         (id("editor"), BTreeSet::new()),
-        (id("git"), BTreeSet::from(["changes".into()])),
-        (id("other"), BTreeSet::from(["changes".into()])),
+        (id("git"), BTreeSet::from([service("changes")])),
+        (id("other"), BTreeSet::from([service("changes")])),
     ]);
     let mut selection = selection(&["editor", "git"]);
     let mut registry = Registry::new(catalog, &selection);
     for choice in ["unknown", "editor", "other"] {
-        selection.providers.insert("changes".into(), id(choice));
+        selection.providers.insert(service("changes"), id(choice));
         registry.select(&selection);
-        assert_eq!(registry.provider("changes"), None, "{choice}");
+        assert_eq!(registry.provider(&service("changes")), None, "{choice}");
     }
     selection.enabled.insert(id("other"));
     registry.select(&selection);
-    assert_eq!(registry.provider("changes"), Some(&id("other")));
+    assert_eq!(registry.provider(&service("changes")), Some(&id("other")));
     let load = begin(&mut registry, &id("other"), Background);
     assert!(registry.ended(&id("other"), load));
-    assert_eq!(registry.provider("changes"), None);
+    assert_eq!(registry.provider(&service("changes")), None);
     assert!(registry.conflicts().is_empty());
 }
 
 #[test]
 fn conflicts_list_each_undecided_service_once_in_name_order() {
     let catalog = BTreeMap::from([
-        (id("a"), BTreeSet::from(["text".into(), "edits".into()])),
-        (id("b"), BTreeSet::from(["text".into(), "blame".into()])),
+        (id("a"), BTreeSet::from([service("text"), service("edits")])),
+        (id("b"), BTreeSet::from([service("text"), service("blame")])),
         (
             id("c"),
-            BTreeSet::from(["text".into(), "edits".into(), "blame".into()]),
+            BTreeSet::from([service("text"), service("edits"), service("blame")]),
         ),
     ]);
     let mut selection = selection(&["a", "b", "c"]);
     let mut registry = Registry::new(catalog, &selection);
-    assert_eq!(registry.conflicts(), ["blame", "edits", "text"]);
-    selection.providers.insert("edits".into(), id("a"));
+    assert_eq!(
+        registry.conflicts(),
+        [&service("blame"), &service("edits"), &service("text")]
+    );
+    selection.providers.insert(service("edits"), id("a"));
     registry.select(&selection);
-    assert_eq!(registry.conflicts(), ["blame", "text"]);
+    assert_eq!(registry.conflicts(), [&service("blame"), &service("text")]);
 }
 
 #[test]
@@ -320,12 +334,12 @@ fn keeps_the_consumer_working() {
     let editor = (id("editor"), BTreeSet::new());
     let git = (
         id("git"),
-        BTreeSet::from(["changes".into(), "blame".into()]),
+        BTreeSet::from([service("changes"), service("blame")]),
     );
     let enabled = selection(&["editor", "git"]);
     let render = |registry: &Registry| {
         assert!(registry.is_active(&id("editor")));
-        let marker = registry.has_provider("changes").then_some('+');
+        let marker = registry.has_provider(&service("changes")).then_some('+');
         ("document", marker)
     };
 
@@ -344,40 +358,40 @@ fn keeps_the_consumer_working() {
     let load = begin(&mut registry, &id("git"), User);
     assert!(!registry.is_active(&id("git")));
     assert_eq!(render(&registry), ("document", Some('+')));
-    assert!(registry.has_provider("blame"));
+    assert!(registry.has_provider(&service("blame")));
     assert!(registry.ended(&id("git"), load));
     assert!(!registry.is_active(&id("git")));
     assert_eq!(render(&registry), ("document", None));
-    assert!(!registry.has_provider("blame"));
+    assert!(!registry.has_provider(&service("blame")));
     let load = begin(&mut registry, &id("git"), User);
-    assert!(registry.has_provider("changes"));
-    assert!(registry.has_provider("blame"));
+    assert!(registry.has_provider(&service("changes")));
+    assert!(registry.has_provider(&service("blame")));
     assert!(registry.loaded(&id("git"), load));
-    assert!(registry.has_provider("changes"));
-    assert!(registry.has_provider("blame"));
+    assert!(registry.has_provider(&service("changes")));
+    assert!(registry.has_provider(&service("blame")));
     assert_eq!(render(&registry), ("document", Some('+')));
-    assert!(!registry.has_provider("Changes"));
-    assert!(!registry.has_provider("diagnostics"));
+    assert!(!registry.has_provider(&service("change")));
+    assert!(!registry.has_provider(&service("diagnostics")));
 
     let providers = BTreeMap::from([
-        (id("a"), BTreeSet::from(["changes".into()])),
-        (id("b"), BTreeSet::from(["changes".into()])),
+        (id("a"), BTreeSet::from([service("changes")])),
+        (id("b"), BTreeSet::from([service("changes")])),
     ]);
     let mut choice = selection(&["a", "b"]);
-    choice.providers.insert("changes".into(), id("a"));
+    choice.providers.insert(service("changes"), id("a"));
     let mut multiple = Registry::new(providers, &choice);
-    assert_eq!(multiple.provider("changes"), Some(&id("a")));
+    assert_eq!(multiple.provider(&service("changes")), Some(&id("a")));
     let load = begin(&mut multiple, &id("a"), User);
     assert!(multiple.ended(&id("a"), load));
-    assert!(!multiple.has_provider("changes"));
+    assert!(!multiple.has_provider(&service("changes")));
     let load = begin(&mut multiple, &id("b"), User);
     assert!(multiple.ended(&id("b"), load));
-    assert!(!multiple.has_provider("changes"));
+    assert!(!multiple.has_provider(&service("changes")));
 }
 
 #[test]
 fn answers_while_a_module_loads() {
-    let catalog = BTreeMap::from([(id("git"), BTreeSet::from(["changes".into()]))]);
+    let catalog = BTreeMap::from([(id("git"), BTreeSet::from([service("changes")]))]);
     let registry = Mutex::new(Registry::new(catalog, &selection(&["git"])));
     thread::scope(|scope| {
         let (started, wait_for_start) = mpsc::channel();
@@ -394,12 +408,12 @@ fn answers_while_a_module_loads() {
         {
             let mut current = registry.try_lock().unwrap();
             assert!(!current.is_active(&id("git")));
-            assert!(current.has_provider("changes"));
+            assert!(current.has_provider(&service("changes")));
             assert_eq!(current.begin_load(&id("git"), Background), Start::Loading);
         }
         resume.send(()).unwrap();
     });
     let registry = registry.into_inner().unwrap();
     assert!(registry.is_active(&id("git")));
-    assert!(registry.has_provider("changes"));
+    assert!(registry.has_provider(&service("changes")));
 }

@@ -5,6 +5,7 @@ use crate::host::request::Caller;
 use crate::host::{Call, RequestError};
 use argone_policy::capability::Capability;
 use argone_policy::chain::Chain;
+use argone_policy::contract::ContractName;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::{Cause, LoadId};
 use std::collections::BTreeSet;
@@ -12,23 +13,18 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl Table {
-    fn subscribers(&self, event: &str) -> impl Iterator<Item = &ModuleId> {
+    fn subscribers(&self, event: &ContractName) -> impl Iterator<Item = &ModuleId> {
         self.registry.available().filter(move |id| {
-            self.entries.get(*id).is_some_and(|entry| {
-                entry
-                    .file
-                    .manifest()
-                    .subscriptions
-                    .iter()
-                    .any(|name| name.as_str() == event)
-            })
+            self.entries
+                .get(*id)
+                .is_some_and(|entry| entry.file.manifest().subscriptions.contains(event))
         })
     }
 }
 
 impl Host {
     /// Each available subscriber starts its own chain. This makes no permission check.
-    pub fn subscriptions(&self, event: &str) -> Vec<Chain> {
+    pub fn subscriptions(&self, event: &ContractName) -> Vec<Chain> {
         let table = self.0.table.lock().unwrap();
         table
             .subscribers(event)
@@ -38,7 +34,7 @@ impl Host {
 
     fn prepare_event(
         &self,
-        event: &str,
+        event: &ContractName,
         publisher: &ModuleId,
         load: LoadId,
         chain: &Chain,
@@ -54,7 +50,7 @@ impl Host {
             .manifest()
             .events
             .iter()
-            .find(|item| item.name.as_str() == event)
+            .find(|item| item.name == *event)
             .ok_or(RequestError::NotAllowed)?;
         let needed = contract
             .requires
@@ -83,7 +79,7 @@ impl Host {
     /// subscriber it reaches.
     pub fn publish(
         &self,
-        event: &str,
+        event: &ContractName,
         publisher: &ModuleId,
         load: LoadId,
         chain: &Chain,
