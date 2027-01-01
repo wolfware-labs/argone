@@ -71,11 +71,8 @@ impl GuestChange {
         load: Option<LoadId>,
         name: &str,
     ) -> wasmtime::Result<Option<TypedFunc<P, R>>> {
-        if let Self::Tab(id) = self {
-            let state = ctx.data_mut();
-            if load != Some(state.load()) || (name == "prepare" && !state.has_tab(*id)) {
-                return Ok(None);
-            }
+        if matches!(self, Self::Tab(_)) && load != Some(ctx.data_mut().load()) {
+            return Ok(None);
         }
         let Some(interface) =
             instance.get_export_index(&mut ctx, None, "argone:core/lifecycle@0.1.0")
@@ -103,7 +100,14 @@ impl Host {
             change.bytes(),
             Box::new(move |cx, instance, caller| {
                 Box::pin(async move {
-                    let prepare = cx.with(|ctx| change.function(ctx, instance, load, "prepare"))?;
+                    let prepare = cx.with(|mut ctx| {
+                        if let GuestChange::Tab(id) = &change
+                            && !ctx.data_mut().has_tab(*id)
+                        {
+                            return Ok(None);
+                        }
+                        change.function(ctx, instance, load, "prepare")
+                    })?;
                     let Some(prepare) = prepare else {
                         cx.with(|mut ctx| ctx.data_mut().take_caller(caller))?;
                         return Ok((Unsaved::default(), 0));

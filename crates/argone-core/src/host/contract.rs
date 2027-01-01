@@ -52,19 +52,15 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
                 _ => wasmtime::bail!("the module exports {name} without the function run"),
             }
         } else if is_lifecycle(name) {
-            let valid = |item, check: fn(&ComponentFunc, &[ResourceType]) -> bool| {
-                matches!(interface.get_export(engine, item).map(|export| export.ty),
-                    Some(ComponentItem::ComponentFunc(function)) if check(&function, &callers))
-            };
-            if !valid("prepare", is_prepare) {
-                wasmtime::bail!(
-                    "the module exports {name}, where prepare is missing or has another type"
-                );
-            }
-            if !valid("finish", is_finish) {
-                wasmtime::bail!(
-                    "the module exports {name}, where finish is missing or has another type"
-                );
+            type Check = fn(&ComponentFunc, &[ResourceType]) -> bool;
+            let checks: [(&str, Check); 2] = [("prepare", is_prepare), ("finish", is_finish)];
+            for (item, check) in checks {
+                let ty = interface.get_export(engine, item).map(|export| export.ty);
+                if !matches!(ty, Some(ComponentItem::ComponentFunc(f)) if check(&f, &callers)) {
+                    wasmtime::bail!(
+                        "the module exports {name}, where {item} is missing or has another type"
+                    );
+                }
             }
         }
     }
@@ -91,8 +87,13 @@ fn is_change(ty: &Type) -> bool {
         return false;
     };
     let mut cases = variant.cases();
-    matches!(cases.next(), Some(case) if case.name == "tab" && matches!(case.ty, Some(Type::U64)))
-        && matches!(cases.next(), Some(case) if case.name == "modules" && case.ty.as_ref().is_some_and(is_names))
+    let (Some(tab), Some(modules)) = (cases.next(), cases.next()) else {
+        return false;
+    };
+    tab.name == "tab"
+        && matches!(tab.ty, Some(Type::U64))
+        && modules.name == "modules"
+        && modules.ty.as_ref().is_some_and(is_names)
         && cases.next().is_none()
 }
 
