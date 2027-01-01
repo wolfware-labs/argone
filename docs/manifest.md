@@ -156,7 +156,8 @@ A module can export two interfaces with functions from `argone:core`.
   [WIT types](../sdk/argone-plugin/wit/core/core.wit).
 
 For other `argone:` interfaces with functions, export the full WIT name
-and declare its short name in `services` or `subscriptions`.
+and declare its short name in exactly one list, `services` or
+`subscriptions`.
 Publishing an event in `events` does not declare an export. Every service
 needs a matching export. For a subscription, the export is optional.
 Two exported contracts cannot share a short name. For example, the
@@ -183,9 +184,9 @@ must be a whole argument or the whole success value.
 
 Event functions take no byte stream and return no success value.
 These rules apply to the publisher's import and the subscriber's
-export. If a name appears in both `services` and `subscriptions`,
-one export serves both. The module fails to load if that export
-breaks either rule.
+export. The manifest reader rejects a name that appears in both
+`services` and `subscriptions`. If your module provides a service and
+receives events, use separate interfaces for them.
 
 ## Capabilities
 

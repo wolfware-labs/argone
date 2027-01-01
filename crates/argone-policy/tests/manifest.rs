@@ -780,6 +780,28 @@ fn exports_need_full_interface_names() {
 }
 
 #[test]
+fn a_contract_is_a_service_or_a_subscription() {
+    let changed = "{name='argone:test/changed@0.1',requires=[],reveals=[]}";
+    let other = "{name='argone:test/other@0.1',requires=[],reveals=[]}";
+    let shared = "'argone:test/changed@0.1'";
+    let one = format!("{HEAD}services=[{changed}]\nsubscriptions=[{shared}]");
+    let last = format!(
+        "{HEAD}services=[{other},{changed}]\nsubscriptions=['argone:test/saved@0.1',{shared}]"
+    );
+    assert_eq!(
+        [one, last].map(|text| parse(text.as_bytes())),
+        [
+            Err(ManifestError::Invalid("subscriptions")),
+            Err(ManifestError::Invalid("subscriptions")),
+        ]
+    );
+    let versions = format!("{HEAD}services=[{changed}]\nsubscriptions=['argone:test/changed@0.2']");
+    assert!(parse(versions.as_bytes()).is_ok());
+    let own = format!("{HEAD}events=[{changed}]\nsubscriptions=[{shared}]");
+    assert!(parse(own.as_bytes()).is_ok());
+}
+
+#[test]
 fn a_subscription_can_have_an_export_but_needs_none() {
     let text = format!("{HEAD}subscriptions=['argone:test/changed@0.1']");
     let manifest = parse(text.as_bytes()).unwrap();
@@ -869,7 +891,7 @@ fn limits_size_and_items() {
     items.push_str(&format!(
         "services=[{{name='argone:a/b@1',requires=[{capabilities}],reveals=[{capabilities}]}}]\n"
     ));
-    items.push_str("subscriptions=['argone:a/b@1']\nmenu=['x.a']\ntoolbar=['x.a']\n");
+    items.push_str("subscriptions=['argone:a/c@1']\nmenu=['x.a']\ntoolbar=['x.a']\n");
     items.push_str(
         "commands=[{id='a',label='A',requires=[],reveals=[]}]\ntool-windows=[{id='a',label='A'}]\n",
     );

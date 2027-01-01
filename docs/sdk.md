@@ -260,6 +260,7 @@ cargo test --locked -p argone-core --lib -- host::tests::publishing
    for example `changed::edited(who, edit).await`.
 3. In each [subscriber](../crates/argone-core/guests/examples/subscriber.rs),
    export the interface and list the same short name in `subscriptions`.
+   The subscriber cannot also list that name in `services`.
 
 The publisher gets `ok` as soon as the host accepts the event, even
 if nobody receives it. The host discards each subscriber's answer.

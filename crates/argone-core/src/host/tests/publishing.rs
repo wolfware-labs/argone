@@ -45,26 +45,6 @@ fn an_event_returns_nothing_and_takes_no_stream() {
 }
 
 #[test]
-fn a_service_that_is_also_a_subscription_follows_the_event_rules() {
-    let manifest = format!("{SERVICE}subscriptions = ['argone:test/changed@0.1']");
-    for signature in [EVENT, ANSWER] {
-        let mut files = Files::new();
-        let function = event_export(signature, "i32");
-        let component = ping_with_exports(&format!("{CONTRACT_TYPES}{function}"));
-        let id = files.add_packed(&wat::parse_str(component).unwrap(), &manifest);
-        let (host, reports) = open(&files);
-        if signature == EVENT {
-            starts(&host, &reports, &id);
-        } else {
-            assert_eq!(
-                refused(&host, &reports, &id),
-                format!("{CHANGED} edited is an event but returns a value")
-            );
-        }
-    }
-}
-
-#[test]
 fn a_service_with_the_name_of_an_event_can_return_a_value() {
     let manifest = format!(
         "{SERVICE}events = [{{ name = 'argone:test/changed@0.1', requires = [], reveals = [] }}]"

@@ -229,6 +229,13 @@ pub fn parse(text: &[u8]) -> Result<Manifest, ManifestError> {
             }
         }
     }
+    if manifest
+        .services
+        .iter()
+        .any(|service| manifest.subscriptions.contains(&service.name))
+    {
+        return Err(ManifestError::Invalid("subscriptions"));
+    }
     Ok(manifest)
 }
 

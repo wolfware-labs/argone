@@ -350,6 +350,7 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
 | `manifest.read.largest` | Read 64 KiB of TOML with 256 entries across all ten lists, including 121 commands with 60-character labels and 121 menu entries. |
 | `manifest.parse.refused` | Reject an unknown 60,000-byte key and truncate the escaped parser message. |
+| `manifest.parse.overlap` | Reject a manifest with 128 services and 128 subscriptions where only the last name in each list matches. |
 | `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
 | `module_file.unsigned.3mib` | Read and check an unsigned 3 MiB file and keep its identity and digest. |
 | `module_file.read.3mib` | Read and check a signed file, including its signature, manifest, ID, interface and digest. |
