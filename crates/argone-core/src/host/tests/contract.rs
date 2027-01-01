@@ -9,13 +9,13 @@ use super::support::{
 use crate::host::{Ended, Host, Limits, RequestError, engine};
 use argone_policy::module::ModuleId;
 
-fn starts(host: &Host, reports: &Reports, id: &ModuleId) {
+pub(super) fn starts(host: &Host, reports: &Reports, id: &ModuleId) {
     assert_eq!(wait(command(host, id)), Ok(42));
     host.stop(id);
     assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
 }
 
-fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
+pub(super) fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
     assert_eq!(wait(command(host, id)), Err(RequestError::Unavailable));
     let (module, end) = reports.recv_timeout(WAIT).unwrap();
     assert_eq!(&module, id);

@@ -235,7 +235,10 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
-    use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
+    use support::{
+        ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, EVENT, STREAM_EVENT, event_export, event_import,
+        service,
+    };
 
     let measure_start = |row: &str, files: &Files, id: &ModuleId| {
         let launch = || start_small(files, engine, id);
@@ -257,6 +260,13 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
     measure_start("host.start.import", &files, &id)?;
 
     let mut files = Files::new();
+    let publish = event_import(EVENT);
+    let receive = event_export(EVENT, "i32");
+    let event = ping_with_exports(&format!("{CONTRACT_TYPES}{publish}{receive}"));
+    let id = files.add_with_subscriptions("event", &event, &["changed"]);
+    measure_start("host.start.event", &files, &id)?;
+
+    let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);
     let lifecycle = support::command_interface(r#"(export "prepare" (func $run))"#)
         .replace("argone:core/commands", "argone:core/lifecycle");
@@ -266,6 +276,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
             (param "who" (own $caller)) (param "bytes" (list u8))
             (result (result (error $refusal)))))))"#
     ));
+    let stream = ping_with_exports(&format!("{CONTRACT_TYPES}{}", event_import(STREAM_EVENT)));
     let ids = [
         files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
         files.add("bare", &ping_with_exports(BARE_PING)),
@@ -274,6 +285,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         files.add("invalid", &invalid),
         files.add("resources", &support::imported_resources(64)),
         files.add("lifecycle", &lifecycle),
+        files.add("stream", &stream),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -291,6 +303,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
         "the module imports more than 64 resources",
         "the module exports argone:core/lifecycle@0.1.0, where prepare is missing or has another type",
+        "argone:test/changed@0.1.0 edited is an event but takes a byte stream",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));

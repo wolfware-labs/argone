@@ -103,6 +103,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
 | `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
+| `host.start.event` | Start a module that publishes and subscribes to the same event, then read its first ping answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.lifecycle` | Start a plugin from saved code, check its lifecycle exports and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
@@ -117,7 +118,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.conflicts.8` | List the one service that all eight enabled modules provide without a chosen provider |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse seven modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>`, import 65 distinct resources or give `prepare` the wrong type |
+| `host.load.contract` | Refuse eight modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>`, import 65 distinct resources, give `prepare` the wrong type or publish an event that takes a byte stream |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
