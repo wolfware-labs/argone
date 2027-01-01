@@ -39,4 +39,4 @@ pub use native::Native;
 pub use permit::RequestError;
 pub(crate) use permit::{Permit, Permits};
 pub use state::State;
-pub use table::{Host, Modules, Source};
+pub use table::{Host, Modules, Source, Tab};

@@ -53,6 +53,27 @@ interface commands {
     run: async func(caller: caller, command: string) -> result<_, string>;
 }
 
+/// Titled tabs in the main area of the window. They need no file or editor.
+/// All of a module's tabs close when it stops.
+interface tabs {
+    /// Open a tab and get its number. A number is never used again until
+    /// this module restarts. Returns none at the limit for one module.
+    /// The core draws a title as one line of plain text. It replaces control,
+    /// line-break and text-direction characters with spaces. It keeps up to
+    /// 60 Unicode scalar values. For a longer title it shows the first 30,
+    /// an ellipsis and the last 29.
+    open: func(title: string) -> option<u64>;
+
+    /// Change a title. Does nothing if the tab is closed.
+    set-title: func(tab: u64, title: string);
+
+    /// Show or hide the mark for unsaved changes. Does nothing if the tab is closed.
+    set-changed: func(tab: u64, changed: bool);
+
+    /// Close a tab without asking about unsaved work. Does nothing if it is closed.
+    close: func(tab: u64);
+}
+
 /// A module that provides commands.
 world commands-module {
     import callers;

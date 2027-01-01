@@ -30,6 +30,24 @@ commands = [
 ]
 "#;
 
+pub const TABS: &str = r#"
+id = "test.tabs"
+name = "Tabs"
+version = "1.0.0"
+interface = "0.1.0"
+commands = [
+    { id = "open", label = "Open", requires = [], reveals = [] },
+    { id = "rename", label = "Rename", requires = [], reveals = [] },
+    { id = "mark", label = "Mark", requires = [], reveals = [] },
+    { id = "unmark", label = "Unmark", requires = [], reveals = [] },
+    { id = "close", label = "Close", requires = [], reveals = [] },
+    { id = "unknown", label = "Unknown", requires = [], reveals = [] },
+    { id = "panic", label = "Panic", requires = [], reveals = [] },
+    { id = "update", label = "Update", requires = [], reveals = [] },
+    { id = "fill", label = "Fill", requires = [], reveals = [] },
+]
+"#;
+
 pub fn guest(name: &str) -> Vec<u8> {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let folder = BUILT.get_or_init(|| {

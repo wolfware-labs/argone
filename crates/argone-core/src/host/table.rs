@@ -3,6 +3,10 @@
 mod events;
 #[cfg(test)]
 mod probe;
+mod tabs;
+
+pub use tabs::Tab;
+pub(super) use tabs::link_tabs;
 
 use super::activity::{self, Activity, Running};
 use super::log::{Log, Output};
@@ -147,6 +151,7 @@ struct Run {
     load: LoadId,
     module: Module,
     waits: Waits,
+    tabs: tabs::Tabs,
 }
 
 /// The run drops its module before interrupting the answers it still holds.
@@ -641,6 +646,7 @@ impl Host {
                             load,
                             module,
                             waits: Waits::default(),
+                            tabs: tabs::Tabs::new(self.0.limits.tabs),
                         });
                         Ok(())
                     }

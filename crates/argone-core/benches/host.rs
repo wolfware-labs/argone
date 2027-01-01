@@ -95,6 +95,7 @@ fn main() -> io::Result<()> {
     shared(&engine)?;
     callers(&engine)?;
     commands(&engine)?;
+    tabs(&engine)?;
     sdk_contracts(&engine)?;
     route_calls()?;
     native_calls(&engine)?;
@@ -568,6 +569,37 @@ fn commands(engine: &TimedEngine) -> io::Result<()> {
     bench::measure("host.command.undeclared", 10_000, refused)?;
     stop(running);
     Ok(())
+}
+
+fn tabs(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ids = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+        files.add_plugin(
+            "tabs",
+            &guest::TABS.replace("test.tabs", &format!("test.tabs{i}")),
+        )
+    });
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let id = &ids[0];
+    let run = |command| block_on(black_box(&host).run_command(id, command)).unwrap();
+    assert_eq!(run("open"), Err("1".into()));
+    let load = host.tabs()[0].load;
+    host.close_tab(id, load, 1);
+    let update = || {
+        run("update").unwrap();
+        let number = run("open").unwrap_err().parse().unwrap();
+        host.close_tab(id, load, number);
+    };
+    update();
+    assert!(host.tabs().is_empty());
+    bench::measure("host.tab.update", 1000, update)?;
+
+    for id in &ids {
+        block_on(host.run_command(id, "fill")).unwrap().unwrap();
+    }
+    let list = || black_box(&host).tabs();
+    assert_eq!(list().len(), ids.len() * 256);
+    bench::measure("host.tabs.8", 100, list)
 }
 
 fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {

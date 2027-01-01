@@ -56,6 +56,7 @@ fn default_limits_are_the_documented_ones() {
             handles: 4096,
             async_entries: 16_384,
             callers: 1024,
+            tabs: 256,
             unfinished: 512,
             total_bytes: 512 << 20,
             total_event_bytes: 128 << 20,

@@ -17,4 +17,5 @@ mod native;
 mod routing;
 pub(super) mod support;
 mod table;
+mod tabs;
 mod wasi;

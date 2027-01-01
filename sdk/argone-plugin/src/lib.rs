@@ -16,6 +16,7 @@ pub mod bindings {
             world sdk {
                 use argone:core/contracts@0.1.0.{byte-stream};
                 include argone:core/commands-module@0.1.0;
+                import argone:core/tabs@0.1.0;
                 import streams: func(bytes: byte-stream);
             }
         ",
@@ -29,6 +30,7 @@ pub mod bindings {
 
 pub use bindings::argone::core::callers::{Caller, begin};
 pub use bindings::argone::core::contracts::{ByteStream, Refusal};
+pub use bindings::argone::core::tabs;
 pub use bindings::exports::argone::core::commands::Guest as Commands;
 pub use size::{Size, check_size};
 pub use state::State;
