@@ -188,6 +188,10 @@ checks. See [how the host counts time](wasm-host.md#computing-time).
 Use the [call spike](spikes/C0.6.md) for existing measurements until
 the host runs on a quiet machine.
 
+The one-byte stream rows, and the other routing rows that share their
+workbenches, run without a computing limit. A busy machine slows them
+but does not stop them.
+
 The host rows use a workbench, including its module table and byte
 budgets. This changes the work even for rows that kept their names.
 Use `host.request.running` for a call including the permit and

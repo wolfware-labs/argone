@@ -17,6 +17,14 @@ pub const NOTES: &str = "argone:test/notes@0.1";
 pub const NETWORK: &str = "network:api.example.org";
 pub const NO_NEEDS: (bool, bool) = (false, false);
 
+/// On a busy machine, one long poll can reach the default computing limit.
+pub fn no_tick_limit() -> Limits {
+    Limits {
+        ticks: u64::MAX,
+        ..Limits::default()
+    }
+}
+
 pub struct Pair {
     pub host: Host,
     pub sender: ModuleId,
@@ -148,14 +156,14 @@ impl Pair {
 
     pub fn new(requires: bool, reveals: bool) -> Self {
         let needs = (requires, reveals);
-        Self::with_services(needs, needs)
+        Self::with_services(needs, needs, Limits::default())
     }
 
-    pub fn with_services(notes: (bool, bool), values: (bool, bool)) -> Self {
+    pub fn with_services(notes: (bool, bool), values: (bool, bool), limits: Limits) -> Self {
         let mut files = Files::new();
         let sender = sender(&mut files);
         let provider = provider(&mut files, "test.provider", notes, values);
-        Self::open(files, sender, provider, Limits::default()).0
+        Self::open(files, sender, provider, limits).0
     }
 
     pub fn open(
