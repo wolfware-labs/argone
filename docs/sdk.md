@@ -269,7 +269,11 @@ if nobody receives it. The host discards each subscriber's answer.
   a module in its caller chain.
 - `too-large` means the arguments together, excluding the caller,
   exceeded the event limit.
-- `unavailable` means the publisher's run ended or the workbench closed.
+- For `unavailable`, check the import's short name in `events` first.
+  If you omitted the name or listed another 0.x minor version, the host
+  treats the import as a service. It calls the provider if it finds one
+  and returns `unavailable` if it finds none. A publication can also
+  fail this way if the publisher's run ends or the workbench closes.
 
 > The default event limit is **4 MiB**. [`check_size`](#check-the-size-before-sending)
 > checks against 32 MiB, so an event can pass that check and still get

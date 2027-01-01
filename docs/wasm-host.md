@@ -524,6 +524,10 @@ the event budget has no room or the receiver has no free places.
 The others can still receive it. Publication succeeds, so sending it
 again could deliver duplicates.
 
+The closure `call` passed to `Host::publish` runs once per delivery on
+the subscriber's thread. A panic in `call` ends that subscriber. A
+`call` that always panics ends every subscriber it reaches.
+
 ### Deliver to a WebAssembly subscriber
 
 1. The host copies the arguments only if it reserved at least one
@@ -541,25 +545,20 @@ have no guaranteed order.
 
 ### Missed events
 
-The `Host::publish` callback gets a flag that tells it whether the
-subscriber missed events before this delivery ran. A queued event can
-report a later publication that the host skipped. WebAssembly subscribers
-cannot read the flag or the publisher's ID yet. Read the current state
-on delivery.
+The flag passed to `call` tells it whether the subscriber missed events
+before this delivery ran. A queued event can report a later publication
+that the host skipped. WebAssembly subscribers cannot read the flag or
+the publisher's ID yet. Read the current state on delivery.
 
 If the caller table is full when an event arrives, the host sets the
 flag. The next delivery that runs carries it. If the host skips the
-last event and nothing else is queued, the callback gets the flag only
+last event and nothing else is queued, `call` gets the flag only
 when another event arrives. A module that has ended gets no flag for
 the time it was down.
 
 A failed grant check sets no flag, even when the host could not read
 the grants file. A subscriber can miss an event this way without
 learning that it happened.
-
-`call` runs once per delivery on the subscriber's thread. A panic in
-`call` ends that subscriber. A `call` that always panics ends every
-subscriber it reaches.
 
 One publisher can exhaust the shared half of the event budget. For
 example, send a 4 MiB event to 20 subscribers in a workbench with
