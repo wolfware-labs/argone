@@ -145,9 +145,15 @@ contains only functions, types and resources. The host refuses a bare
 function or a nested interface. An interface with only types and resources
 needs no service declaration and cannot provide a service.
 
-The only interface with functions a module can export from `argone:core`
-is [`commands`](#commands-and-tool-windows). List the command IDs in
-`commands` instead of declaring a service.
+A module can export two interfaces with functions from `argone:core`.
+
+- For [`commands`](#commands-and-tool-windows), list the command IDs in
+  `commands` instead of declaring a service.
+- The optional [`lifecycle` hook](sdk.md#tabs-and-unsaved-work) needs no
+  manifest entry. Export it once at a compatible version, such as
+  `argone:core/lifecycle@0.1.0`. At startup the host checks both async
+  functions, `prepare` and `finish`, against the
+  [WIT types](../sdk/argone-plugin/wit/core/core.wit).
 
 For other `argone:` interfaces with functions, export the full WIT name
 and declare its short name in `services` or `subscriptions`.
