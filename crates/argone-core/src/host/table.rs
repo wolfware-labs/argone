@@ -1,5 +1,9 @@
 //! Keep one checked file and at most one current run per module.
 
+mod events;
+#[cfg(test)]
+mod probe;
+
 use super::activity::{self, Activity, Running};
 use super::log::{Log, Output};
 use super::module::Mailbox;
@@ -12,7 +16,6 @@ use super::{
 };
 use argone_abi::Callers;
 use argone_policy::access::Access;
-use argone_policy::capability::Capability;
 use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use argone_policy::manifest::{Contract, Manifest};
@@ -21,12 +24,10 @@ use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 use argone_policy::signer::TrustedKeys;
 use futures_util::task::AtomicWaker;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::pin::Pin;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use wasmtime::component::{Component, Linker};
@@ -84,11 +85,7 @@ type Report = dyn Fn(&ModuleId, Ended) + Send + Sync;
 
 struct Workbench {
     #[cfg(test)]
-    streams: Mutex<(usize, usize)>,
-    #[cfg(test)]
-    buffers: Mutex<Vec<Weak<AtomicUsize>>>,
-    #[cfg(test)]
-    results: Arc<()>,
+    probe: probe::Probe,
     access: Arc<Access>,
     callers: Callers,
     native: BTreeMap<ModuleId, Arc<Linked>>,
@@ -113,19 +110,6 @@ pub(super) struct Service {
 }
 
 impl Table {
-    fn subscribers(&self, event: &str) -> impl Iterator<Item = &ModuleId> {
-        self.registry.available().filter(move |id| {
-            self.entries.get(*id).is_some_and(|entry| {
-                entry
-                    .file
-                    .manifest()
-                    .subscriptions
-                    .iter()
-                    .any(|name| name.as_str() == event)
-            })
-        })
-    }
-
     fn run_mut(&mut self, id: &ModuleId, load: LoadId) -> Option<&mut Run> {
         self.entries
             .get_mut(id)?
@@ -323,11 +307,7 @@ impl Host {
         };
         let host = Self(Arc::new(Workbench {
             #[cfg(test)]
-            streams: Mutex::default(),
-            #[cfg(test)]
-            buffers: Mutex::default(),
-            #[cfg(test)]
-            results: Arc::default(),
+            probe: Default::default(),
             access: Arc::new(access),
             callers: Callers::default(),
             native: linked,
@@ -421,123 +401,6 @@ impl Host {
             .providers(service)
             .cloned()
             .collect()
-    }
-
-    /// Each available subscriber starts its own chain. This makes no permission check.
-    pub fn subscriptions(&self, event: &str) -> Vec<Chain> {
-        let table = self.0.table.lock().unwrap();
-        table
-            .subscribers(event)
-            .map(|id| Chain::begin(table.entries[id].file.identity()))
-            .collect()
-    }
-
-    fn prepare_event(
-        &self,
-        event: &str,
-        publisher: &ModuleId,
-        load: LoadId,
-        chain: &Chain,
-        bytes: usize,
-    ) -> Result<(Chain, BTreeSet<Capability>), RequestError> {
-        let table = self.0.table.lock().unwrap();
-        let entry = table.current(publisher, load)?;
-        if bytes > self.0.limits.events.bytes_per_peer {
-            return Err(RequestError::TooLarge);
-        }
-        let contract = entry
-            .file
-            .manifest()
-            .events
-            .iter()
-            .find(|item| item.name.as_str() == event)
-            .ok_or(RequestError::NotAllowed)?;
-        let needed = contract
-            .requires
-            .union(&contract.reveals)
-            .cloned()
-            .collect();
-        Ok((chain.pass_to(entry.file.identity()), needed))
-    }
-
-    /// Publish an event without waiting for the subscribers. Take the publisher,
-    /// load and caller chain from the store. Run off the UI thread because
-    /// this can read the grants file.
-    ///
-    /// The host adds the publisher to the chain if it is missing.
-    /// Return [`RequestError::NotAllowed`] if the publisher did not declare
-    /// the event or its chain fails the check for `requires` and `reveals`.
-    /// Skip each subscriber whose own chain fails the same check without
-    /// marking the event as missed.
-    ///
-    /// The host reads the flag for missed events when the delivery runs.
-    /// The flag can therefore include an event published after this one.
-    /// This is safe because the subscriber reads the current state.
-    ///
-    /// `call` runs once per delivery on the subscriber's thread. A panic in
-    /// `call` ends that subscriber. A `call` that always panics ends every
-    /// subscriber it reaches.
-    pub fn publish(
-        &self,
-        event: &str,
-        publisher: &ModuleId,
-        load: LoadId,
-        chain: &Chain,
-        bytes: usize,
-        call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
-    ) -> Result<(), RequestError> {
-        let (chain, needed) = self.prepare_event(event, publisher, load, chain, bytes)?;
-        let allows = |chain: &Chain| self.access().check(chain, &needed).is_ok();
-        if !allows(&chain) {
-            return Err(RequestError::NotAllowed);
-        }
-        let allowed: BTreeSet<_> = self
-            .subscriptions(event)
-            .iter()
-            .filter(|chain| allows(chain))
-            .map(|chain| chain.modules()[0].id().clone())
-            .collect();
-        let mut table = self.0.table.lock().unwrap();
-        table.current(publisher, load)?;
-        let subscribers: Vec<_> = table
-            .subscribers(event)
-            .filter(|id| allowed.contains(id))
-            .cloned()
-            .collect();
-        let mut deliveries = Vec::new();
-        let mut failed = Vec::new();
-        for id in subscribers {
-            let entry = &table.entries[&id];
-            let mark = entry.missed.clone();
-            let Ok(permit) = entry.inbox.take(publisher.clone(), bytes) else {
-                mark.store(true, Ordering::Relaxed);
-                continue;
-            };
-            match self.reserve(&mut table, &id, Cause::Background, Some(&chain), permit) {
-                Ok(delivery) => deliveries.push((delivery, mark)),
-                Err(StartError::Request(RequestError::Busy)) => mark.store(true, Ordering::Relaxed),
-                Err(StartError::Request(_)) => {}
-                Err(StartError::Launch(error)) => failed.push((id, error)),
-            }
-        }
-        drop(table);
-        for (id, error) in failed {
-            self.launch_failed(&id, error);
-        }
-        let call = Arc::new(call);
-        for (delivery, mark) in deliveries {
-            let call = call.clone();
-            let missed = mark.clone();
-            drop(delivery.mailbox.deliver(
-                delivery.request,
-                delivery.chain,
-                Box::new(move |cx, instance, caller| {
-                    call(missed.swap(false, Ordering::Relaxed))(cx, instance, caller)
-                }),
-                Caller::Event(mark),
-            ));
-        }
-        Ok(())
     }
 
     /// Read a known module's output, even if the module has stopped.
@@ -847,80 +710,5 @@ impl Host {
                 report(&id, end);
             },
         )
-    }
-
-    #[cfg(test)]
-    pub(super) fn track_pipe(&self) -> (Arc<AtomicUsize>, Arc<()>) {
-        let held = Arc::new(AtomicUsize::new(0));
-        let mut buffers = self.0.buffers.lock().unwrap();
-        buffers.retain(|buffer| buffer.strong_count() > 0);
-        buffers.push(Arc::downgrade(&held));
-        (held, self.0.results.clone())
-    }
-
-    #[cfg(test)]
-    pub(super) fn open_pipes(&self) -> (Vec<usize>, usize) {
-        let buffers = self
-            .0
-            .buffers
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(Weak::upgrade)
-            .map(|held| held.load(Ordering::Relaxed))
-            .collect();
-        (buffers, Arc::strong_count(&self.0.results) - 1)
-    }
-
-    #[cfg(test)]
-    pub(super) fn stream_stats(&self) -> (usize, usize) {
-        *self.0.streams.lock().unwrap()
-    }
-
-    #[cfg(test)]
-    pub(super) fn buffered(&self, bytes: usize) {
-        let mut stats = self.0.streams.lock().unwrap();
-        stats.0 = stats.0.max(bytes);
-    }
-
-    #[cfg(test)]
-    pub(super) fn checked_stream(&self) {
-        self.0.streams.lock().unwrap().1 += 1;
-    }
-
-    #[cfg(test)]
-    pub(super) fn usage(&self, id: &ModuleId) -> (usize, usize, usize) {
-        self.0.table.lock().unwrap().entries[id].account.usage()
-    }
-
-    #[cfg(test)]
-    pub(super) fn inbox_usage(&self, id: &ModuleId) -> (usize, usize, usize) {
-        self.0.table.lock().unwrap().entries[id].inbox.usage()
-    }
-
-    #[cfg(test)]
-    pub(super) fn available(&self, id: &ModuleId) -> usize {
-        let table = self.0.table.lock().unwrap();
-        table.entries[id]
-            .run
-            .as_ref()
-            .unwrap()
-            .module
-            .mailbox
-            .requests
-            .available()
-    }
-
-    #[cfg(test)]
-    pub(super) fn running(&self) -> BTreeMap<ModuleId, (LoadId, bool)> {
-        let table = self.0.table.lock().unwrap();
-        table
-            .entries
-            .iter()
-            .filter_map(|(id, entry)| {
-                let run = entry.run.as_ref()?;
-                Some((id.clone(), (run.load, table.registry.is_active(id))))
-            })
-            .collect()
     }
 }
