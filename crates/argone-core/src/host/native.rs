@@ -89,12 +89,8 @@ impl Linked {
         }
     }
 
-    pub fn services(&self) -> BTreeSet<String> {
-        self.module
-            .services
-            .keys()
-            .map(ToString::to_string)
-            .collect()
+    pub fn services(&self) -> BTreeSet<ContractName> {
+        self.module.services.keys().cloned().collect()
     }
 
     pub fn contract(&self, name: &ContractName) -> Option<&Contract> {

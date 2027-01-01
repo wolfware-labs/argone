@@ -113,6 +113,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.open.refused` | Open a workbench with one file above its size limit |
 | `host.manifests.8` | Copy the verified identities and manifests of eight enabled modules |
 | `host.providers.8` | Look up eight available providers by short contract name before any of them runs |
+| `host.conflicts.8` | List the one service that all eight enabled modules provide without a chosen provider |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
 | `host.load.contract` | Refuse six modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>` or import 65 distinct resources |

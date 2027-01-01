@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::contract::ContractName;
 use crate::module::ModuleId;
 
 /// The modules enabled in a workbench and its choices of service providers.
@@ -10,20 +11,20 @@ pub struct Selection {
     /// Modules that can start.
     pub enabled: BTreeSet<ModuleId>,
     /// The module chosen for each service, by short contract name.
-    pub providers: BTreeMap<String, ModuleId>,
+    pub providers: BTreeMap<ContractName, ModuleId>,
 }
 
 /// Tracks modules, their load state and the services they provide.
 #[derive(Debug)]
 pub struct Registry {
     modules: BTreeMap<ModuleId, Module>,
-    choices: BTreeMap<String, ModuleId>,
+    choices: BTreeMap<ContractName, ModuleId>,
     last_load: u64,
 }
 
 #[derive(Debug)]
 struct Module {
-    services: BTreeSet<String>,
+    services: BTreeSet<ContractName>,
     state: State,
 }
 
@@ -79,11 +80,11 @@ pub enum Start {
 }
 
 impl Registry {
-    /// Selects enabled modules from a catalog of module IDs and declared service IDs.
+    /// Selects enabled modules from a catalog of module IDs and declared service names.
     ///
     /// The core resolves identities before building the catalog. IDs match exactly.
     /// All selected modules start inactive.
-    pub fn new(catalog: BTreeMap<ModuleId, BTreeSet<String>>, selection: &Selection) -> Self {
+    pub fn new(catalog: BTreeMap<ModuleId, BTreeSet<ContractName>>, selection: &Selection) -> Self {
         let modules = catalog
             .into_iter()
             .map(|(id, services)| {
@@ -213,14 +214,14 @@ impl Registry {
 
     /// Lists available candidates in ID order, including modules that have yet
     /// to start. Use [`Self::provider`] for calls. Never pick from this list.
-    pub fn providers(&self, service: &str) -> impl Iterator<Item = &ModuleId> {
+    pub fn providers(&self, service: &ContractName) -> impl Iterator<Item = &ModuleId> {
         self.available_modules()
             .filter_map(move |(id, module)| module.services.contains(service).then_some(id))
     }
 
     /// The chosen provider, or the only enabled provider when none was chosen.
     /// A module that ends cannot take calls, but still counts in a conflict.
-    pub fn provider(&self, service: &str) -> Option<&ModuleId> {
+    pub fn provider(&self, service: &ContractName) -> Option<&ModuleId> {
         if let Some(chosen) = self.choices.get(service) {
             let module = self.modules.get(chosen)?;
             return (module.state.available() && module.services.contains(service))
@@ -234,13 +235,13 @@ impl Registry {
     }
 
     /// Services with multiple enabled providers and no choice, in name order.
-    pub fn conflicts(&self) -> Vec<&str> {
+    pub fn conflicts(&self) -> Vec<&ContractName> {
         let mut seen = BTreeSet::new();
         let mut conflicts = BTreeSet::new();
         for (_, module) in self.enabled_modules() {
             for service in &module.services {
-                if !self.choices.contains_key(service) && !seen.insert(service.as_str()) {
-                    conflicts.insert(service.as_str());
+                if !self.choices.contains_key(service) && !seen.insert(service) {
+                    conflicts.insert(service);
                 }
             }
         }
@@ -249,7 +250,7 @@ impl Registry {
 
     /// Returns whether a call has a single available destination.
     /// Availability grants no permission to call the service.
-    pub fn has_provider(&self, service: &str) -> bool {
+    pub fn has_provider(&self, service: &ContractName) -> bool {
         self.provider(service).is_some()
     }
 }

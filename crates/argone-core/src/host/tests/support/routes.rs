@@ -187,7 +187,7 @@ impl Pair {
         let mut selection = pair.selection();
         selection
             .providers
-            .insert(NOTES.into(), pair.provider.clone());
+            .insert(NOTES.parse().unwrap(), pair.provider.clone());
         pair.host.select(&selection);
         (pair, observed, reports)
     }
@@ -203,7 +203,7 @@ impl Pair {
         let mut selection = self.selection();
         selection
             .providers
-            .insert(NOTES.into(), self.sender.clone());
+            .insert(NOTES.parse().unwrap(), self.sender.clone());
         self.host.select(&selection);
     }
 
