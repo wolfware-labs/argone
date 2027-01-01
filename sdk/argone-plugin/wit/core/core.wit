@@ -53,6 +53,58 @@ interface commands {
     run: async func(caller: caller, command: string) -> result<_, string>;
 }
 
+/// Titled tabs in the main area of the window. They need no file or editor.
+/// All of a module's tabs close when it stops.
+interface tabs {
+    /// Open a tab and get its number. A number is never used again until
+    /// this module restarts. Returns none at the limit for one module.
+    /// The core draws a title as one line of plain text. It replaces control,
+    /// line-break and text-direction characters with spaces. It keeps up to
+    /// 60 Unicode scalar values. For a longer title it shows the first 30,
+    /// an ellipsis and the last 29.
+    open: func(title: string) -> option<u64>;
+
+    /// Change a title. Does nothing if the tab is closed.
+    set-title: func(tab: u64, title: string);
+
+    /// Show or hide the mark for unsaved changes. Does nothing if the tab is closed.
+    set-changed: func(tab: u64, changed: bool);
+
+    /// Close a tab without asking about unsaved work. Does nothing if it is closed.
+    close: func(tab: u64);
+}
+
+/// Export this to keep unsaved work from being lost.
+/// The core treats a module without it as ready.
+interface lifecycle {
+    use callers.{caller};
+
+    /// What is about to close or stop.
+    variant change {
+        /// One of this module's tabs. It can already be closed.
+        tab(u64),
+        /// These modules, by ID. This module can be one of them.
+        modules(list<string>),
+    }
+
+    /// Save what you can, then name the work that would still be lost.
+    /// An empty list means ready. You can wait for the disk or the network.
+    /// The core shows the first 100 names and counts the rest. It draws each
+    /// name by the same rules as a tab title.
+    prepare: async func(caller: caller, change: change) -> list<string>;
+
+    /// The user canceled the change, or it happened and this module still runs.
+    /// Resume your work, or forget the tab that closed.
+    finish: async func(caller: caller, change: change, canceled: bool);
+}
+
+/// A module that answers for its unsaved work.
+world lifecycle-module {
+    import callers;
+    import tabs;
+    export lifecycle;
+}
+
 /// A module that provides commands.
 world commands-module {
     import callers;

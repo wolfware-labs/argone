@@ -24,6 +24,29 @@ pub fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
 }
 
+pub const PREPARE: &str =
+    r#"async (param "who" (own $caller)) (param "change" $change) (result (list string))"#;
+pub const FINISH: &str =
+    r#"async (param "who" (own $caller)) (param "change" $change) (param "canceled" bool)"#;
+
+pub fn lifecycle_interface(base: &str, version: &str, prepare: &str, finish: &str) -> String {
+    let prepare = prepare.replace("$service", "$prepare");
+    let finish = finish.replace("$service", "$finish");
+    with_exports(
+        base,
+        &format!(
+            r#"{CONTRACT_TYPES}
+        (type $cases-change (variant (case "tab" u64) (case "modules" (list string))))
+        (import "change" (type $change (eq $cases-change)))
+        {prepare}{finish}
+        (instance $interface
+            (export "prepare" (func $prepare))
+            (export "finish" (func $finish)))
+        (export "argone:core/lifecycle@{version}" (instance $interface))"#
+        ),
+    )
+}
+
 pub fn module(
     text: &str,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
@@ -50,7 +73,7 @@ pub fn start_module(
         Origin::isolated(),
         load,
         link,
-        || {},
+        |_| {},
         move |end| {
             let _ = send.send(end);
         },

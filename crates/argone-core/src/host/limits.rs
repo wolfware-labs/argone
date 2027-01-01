@@ -18,6 +18,8 @@ pub struct Limits {
     pub async_entries: usize,
     /// Maximum caller chains held by one module.
     pub callers: usize,
+    /// Maximum open tabs per module.
+    pub tabs: usize,
     /// Maximum unfinished requests to this receiver, including queued requests.
     pub unfinished: usize,
     /// Requests and answers for each caller, including the core.
@@ -54,6 +56,7 @@ impl Default for Limits {
             handles: 4096,
             async_entries: 16_384,
             callers: 1024,
+            tabs: 256,
             unfinished: 512,
             total_bytes: 512 << 20,
             total_event_bytes: 128 << 20,

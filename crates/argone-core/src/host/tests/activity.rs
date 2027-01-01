@@ -367,7 +367,7 @@ fn a_loading_module_is_marked() {
     let mut files = Files::new();
     let id = files.add("a", PING);
     let (clock, tick) = engine_with_manual_ticks().unwrap();
-    let (host, _, loading, resume) = table::hold_first_load(&files, clock);
+    let (host, _, loading, resume) = table::hold_first_load(&files, clock, Limits::default());
     let answer = command(&host, &id);
     loading.recv_timeout(WAIT).unwrap();
     tick();

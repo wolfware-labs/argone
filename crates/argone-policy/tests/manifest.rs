@@ -623,6 +623,37 @@ fn only_the_callers_interface_at_a_supported_patch_matches() {
 }
 
 #[test]
+fn lifecycle_is_optional_and_accepts_one_compatible_version() {
+    let empty = parse(HEAD.as_bytes()).unwrap();
+    let full = parse(FULL.as_bytes()).unwrap();
+    let first = "argone:core/lifecycle@0.1.0";
+    let later = "argone:core/lifecycle@0.1.3";
+    for name in [first, later] {
+        assert_eq!(empty.check_exports([name]), Ok(()));
+        assert_eq!(
+            full.check_exports([
+                name,
+                "argone:core/commands@0.1.0",
+                "argone:text/changes@0.1.0"
+            ]),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        empty.check_exports([first, later]),
+        Err(ExportError::Repeated {
+            first: first.into(),
+            second: later.into()
+        })
+    );
+    let other = "argone:core/lifecycle@0.2.0";
+    assert_eq!(
+        empty.check_exports([other]),
+        Err(ExportError::Name(other.into()))
+    );
+}
+
+#[test]
 fn declared_commands_need_one_compatible_export() {
     let manifest = parse(FULL.as_bytes()).unwrap();
     let service = "argone:text/changes@0.1.0";

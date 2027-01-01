@@ -1,7 +1,7 @@
 //! Record why a module ended and contain failures during cleanup.
 
 use super::wasi::Exited;
-use argone_policy::text::is_drawable;
+use argone_policy::text::drawable;
 use futures_util::task::AtomicWaker;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -137,8 +137,7 @@ fn plain(error: &wasmtime::Error) -> String {
 
 pub(super) fn one_line(message: &str) -> String {
     let mut text = String::new();
-    for c in message.chars() {
-        let c = if is_drawable(c) { c } else { ' ' };
+    for c in message.chars().map(drawable) {
         if text.len() + c.len_utf8() > 1024 {
             break;
         }

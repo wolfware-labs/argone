@@ -95,6 +95,8 @@ fn main() -> io::Result<()> {
     shared(&engine)?;
     callers(&engine)?;
     commands(&engine)?;
+    tabs(&engine)?;
+    lifecycle(&engine)?;
     sdk_contracts(&engine)?;
     route_calls()?;
     native_calls(&engine)?;
@@ -256,6 +258,8 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
 
     let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);
+    let lifecycle = support::command_interface(r#"(export "prepare" (func $run))"#)
+        .replace("argone:core/commands", "argone:core/lifecycle");
     let invalid = ping_with_exports(&format!(
         r#"{CONTRACT_TYPES}
         (import "{PING_NAME}" (instance (export "ping" (func async
@@ -269,6 +273,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         files.add_packed(&wat::parse_str(sync).unwrap(), guest::COMMANDS),
         files.add("invalid", &invalid),
         files.add("resources", &support::imported_resources(64)),
+        files.add("lifecycle", &lifecycle),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -285,6 +290,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "the module exports argone:core/commands@0.1.0, where run is not async",
         "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
         "the module imports more than 64 resources",
+        "the module exports argone:core/lifecycle@0.1.0, where prepare is missing or has another type",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
@@ -567,6 +573,95 @@ fn commands(engine: &TimedEngine) -> io::Result<()> {
     assert_eq!(refused(), RequestError::Unavailable);
     bench::measure("host.command.undeclared", 10_000, refused)?;
     stop(running);
+    Ok(())
+}
+
+fn tabs(engine: &TimedEngine) -> io::Result<()> {
+    let mut files = Files::new();
+    let ids = [0, 1, 2, 3, 4, 5, 6, 7].map(|i| {
+        files.add_plugin(
+            "tabs",
+            &guest::TABS.replace("test.tabs", &format!("test.tabs{i}")),
+        )
+    });
+    let (host, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let id = &ids[0];
+    let run = |command| block_on(black_box(&host).run_command(id, command)).unwrap();
+    assert_eq!(run("open"), Err("1".into()));
+    let load = host.tabs()[0].load;
+    host.close_tab(id, load, 1);
+    let update = || {
+        run("update").unwrap();
+        let number = run("open").unwrap_err().parse().unwrap();
+        host.close_tab(id, load, number);
+    };
+    update();
+    assert!(host.tabs().is_empty());
+    bench::measure("host.tab.update", 1000, update)?;
+
+    for id in &ids {
+        block_on(host.run_command(id, "fill")).unwrap().unwrap();
+    }
+    let list = || black_box(&host).tabs();
+    assert_eq!(list().len(), ids.len() * 256);
+    bench::measure("host.tabs.8", 100, list)
+}
+
+fn lifecycle(engine: &TimedEngine) -> io::Result<()> {
+    use host::{Change, Unsaved};
+
+    let mut files = Files::new();
+    let id = files.add_plugin("tabs", guest::TABS);
+    let launch = || {
+        let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+        block_on(host.run_command(&id, "many")).unwrap().unwrap();
+        (host, id.clone(), reports)
+    };
+    let running = launch();
+    bench::measure("host.start.lifecycle", 20, launch)?;
+    let host = &running.0;
+    assert_eq!(block_on(host.run_command(&id, "open")), Ok(Err("1".into())));
+    let tab = Change::Tab {
+        load: host.tabs()[0].load,
+        id: 1,
+    };
+    let prepare = || block_on(black_box(host).prepare_change(&id, &tab).unwrap().1).unwrap();
+    let reply = prepare();
+    assert_eq!(reply.names.len(), 100);
+    assert_eq!(reply.names[0].chars().count(), 60);
+    assert_eq!(reply.more, 2);
+    bench::measure("host.lifecycle.prepare", 1000, prepare)?;
+    let modules = Change::Modules(vec![id.clone()]);
+    let (asked, answer) = host.prepare_change(&id, &modules).unwrap();
+    block_on(answer).unwrap();
+    let finish = || block_on(black_box(host).finish_change(&asked, true)).unwrap();
+    finish();
+    bench::measure("host.lifecycle.finish", 1000, finish)?;
+    stop(running);
+
+    let mut files = Files::new();
+    let other = files.add("plain", PING);
+    let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let down = || black_box(&host).prepare_change(&other, &modules);
+    assert!(down().is_none());
+    bench::measure("host.lifecycle.down", 10_000, down)?;
+    assert_eq!(block_on(command(&host, &other)), Ok(42));
+    let absent = || {
+        let (asked, answer) = black_box(&host).prepare_change(&other, &modules).unwrap();
+        (asked, block_on(answer).unwrap())
+    };
+    let (asked, reply) = absent();
+    assert_eq!(reply, Unsaved::default());
+    bench::measure("host.lifecycle.absent", 1000, absent)?;
+    let finish_plain = || black_box(&host).finish_change(&asked, true);
+    let finish = || block_on(finish_plain());
+    assert_eq!(finish_plain().now_or_never(), Some(Ok(())));
+    bench::measure("host.lifecycle.finish.absent", 10_000, finish)?;
+    stop((host.clone(), other.clone(), reports));
+    assert_eq!(finish(), Err(RequestError::Unavailable));
+    assert!(down().is_none());
+    bench::measure("host.lifecycle.finish.down", 10_000, finish)?;
+    assert!(down().is_none());
     Ok(())
 }
 

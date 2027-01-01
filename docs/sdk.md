@@ -2,9 +2,9 @@
 
 Build the [sample plugin](../sdk/sample/) and turn it into one WebAssembly
 file. Its `greet` command writes a line to the module log. You can run the
-command in the host tests. Argone's window cannot run commands yet, and
-modules have no access to settings yet. Two WebAssembly modules can
-call each other using plain values and byte streams.
+command in the host tests. A plugin can open tabs, report unsaved work
+and call another module using plain values and byte streams. The window
+cannot run commands or draw tabs yet. Modules have no access to settings yet.
 
 ## Try the command
 
@@ -132,6 +132,76 @@ Entering the same state from inside the closure or initializer panics.
 - Return `Err` with one line of text for a problem the user can fix.
   A panic ends the module. The next user command starts a new instance
   with fresh state.
+
+## Tabs and unsaved work
+
+Use `tabs::open` for a tab that needs no file or editor. Keep the number
+it returns. You can rename the tab with `tabs::set_title` and show or
+hide the unsaved changes mark with `tabs::set_changed`.
+
+Try this in place of the sample's `src/lib.rs`. The same `greet` command
+opens a draft greeting. If the host asks what a close would lose, the
+plugin names the draft. If the user cancels, the plugin keeps its number.
+
+```rust
+use argone_plugin::{Caller, Change, Commands, Lifecycle, State, tabs};
+
+struct Sample;
+
+static DRAFT: State<Option<u64>> = State::new(|| None);
+
+impl Commands for Sample {
+    async fn run(_: Caller, _: String) -> Result<(), String> {
+        DRAFT.with(|draft| {
+            if draft.is_none() {
+                let id = tabs::open("Greeting").ok_or("Too many tabs")?;
+                tabs::set_changed(id, true);
+                *draft = Some(id);
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Lifecycle for Sample {
+    async fn prepare(_: Caller, change: Change) -> Vec<String> {
+        let Some(id) = DRAFT.with(|draft| *draft) else {
+            return vec![];
+        };
+        let at_risk = match change {
+            Change::Tab(tab) => tab == id,
+            Change::Modules(ids) => ids.iter().any(|id| id == "example.hello"),
+        };
+        if at_risk { vec!["Greeting".into()] } else { vec![] }
+    }
+
+    async fn finish(_: Caller, change: Change, canceled: bool) {
+        if !canceled && let Change::Tab(tab) = change {
+            DRAFT.with(|draft| {
+                if *draft == Some(tab) {
+                    *draft = None;
+                }
+            });
+        }
+    }
+}
+
+argone_plugin::commands!(Sample);
+argone_plugin::lifecycle!(Sample);
+```
+
+The hook is optional. The host treats a plugin without `lifecycle!` as
+ready, even if a tab has a changed mark. No window action calls the hook yet.
+
+1. In `prepare`, save what you can. Return the names of items still at
+   risk, or an empty list if you are ready. The tab may already be gone.
+2. In `finish`, resume work if the user canceled. Otherwise forget the
+   tab that closed. All tabs disappear when the module stops.
+
+> Calling `tabs::close` yourself skips the hook. Forget the number when
+> you close the tab. A late rename or mark change does nothing.
+
+See the [host's text and list limits](wasm-host.md#tabs-and-unsaved-work).
 
 ## Contracts between modules
 

@@ -212,12 +212,13 @@ fn a_disabled_module_never_loads() {
 pub(super) fn hold_first_load(
     files: &Files,
     clock: crate::host::TimedEngine,
+    limits: Limits,
 ) -> (Host, Reports, Receiver<()>, Sender<()>) {
     let (entered, loading) = mpsc::channel();
     let (resume, held) = mpsc::channel();
     let held = Mutex::new(held);
     let count = AtomicUsize::new(0);
-    let (host, reports) = files.open(clock, Limits::default(), move |_| {
+    let (host, reports) = files.open(clock, limits, move |_| {
         if count.fetch_add(1, Ordering::Relaxed) == 0 {
             entered.send(()).unwrap();
             held.lock().unwrap().recv_timeout(WAIT).unwrap();
@@ -301,7 +302,8 @@ fn reports_name_the_module() {
 fn a_module_stopped_while_loading_loads_again() {
     let mut files = Files::new();
     let id = files.add_provider("a", &provider(&[PING_NAME]));
-    let (host, reports, loading, resume) = hold_first_load(&files, engine().unwrap());
+    let (host, reports, loading, resume) =
+        hold_first_load(&files, engine().unwrap(), Limits::default());
     let first = command(&host, &id);
     loading.recv_timeout(WAIT).unwrap();
     let (old, _) = host.running()[&id];
@@ -470,7 +472,7 @@ pub(super) fn hold(started: Sender<oneshot::Sender<()>>) -> Call<()> {
     }))
 }
 
-fn one_per_peer() -> Limits {
+pub(super) fn one_per_peer() -> Limits {
     Limits {
         requests: Allowance {
             requests_per_peer: 1,
@@ -484,7 +486,7 @@ fn one_per_peer() -> Limits {
 fn the_first_call_starts_the_provider_and_waits() {
     let mut files = Files::new();
     let id = files.add_provider("provider", &provider(&[PING_NAME]));
-    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap());
+    let (host, _, loading, resume) = hold_first_load(&files, engine().unwrap(), Limits::default());
     assert_eq!(host.providers(&contract("ping")), std::slice::from_ref(&id));
     assert!(host.running().is_empty());
     let mut answer = host.request(&id, Source::Core, 0, ping_call());

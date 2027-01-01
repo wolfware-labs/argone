@@ -12,6 +12,7 @@ use argone_policy::module::{Identity, ModuleId, Owner};
 use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::signature::{PublicKey, attach, signed_message};
 use argone_policy::signer::{Signer, TrustedKeys};
+use argone_policy::text::shorten;
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest, Sha256};
 
@@ -128,8 +129,9 @@ fn exports() -> io::Result<()> {
         format!("{SMALL}[[commands]]\nid='greet'\nlabel='Hello'\nrequires=[]\nreveals=[]\n");
     let commands = manifest::parse(text.as_bytes()).unwrap();
     let interface = "argone:core/commands@0.1.0";
-    let mut names = Vec::with_capacity(MAX_ITEMS);
+    let mut names = Vec::with_capacity(MAX_ITEMS + 1);
     names.push(interface.to_owned());
+    names.push("argone:core/lifecycle@0.1.0".to_owned());
     for index in 0..MAX_ITEMS - 1 {
         let name = format!("argone:test/s{index}@0.1");
         text.push_str(&format!(
@@ -184,6 +186,18 @@ fn exports() -> io::Result<()> {
 fn main() -> io::Result<()> {
     contracts()?;
     exports()?;
+    let longer = format!("\n{}\0", "x".repeat(59));
+    let large = "a".repeat(1 << 20);
+    let titles = || black_box(["main.rs", &longer, &large]).map(shorten);
+    assert_eq!(
+        titles(),
+        [
+            "main.rs".to_owned(),
+            format!(" {}…{} ", "x".repeat(29), "x".repeat(28)),
+            format!("{}…{}", "a".repeat(30), "a".repeat(29)),
+        ]
+    );
+    bench::measure("label.shorten", 10_000, titles)?;
     let label = "a".repeat(63);
     let host = format!("{label}.{label}.{label}.{}", "b".repeat(61));
     assert_eq!(host.len(), 253);

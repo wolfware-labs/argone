@@ -88,9 +88,12 @@ impl Manifest {
     ) -> Result<(), ExportError> {
         let mut exports = BTreeMap::new();
         let mut commands = None;
+        let mut lifecycle = None;
         for name in contracts {
             let previous = if is_commands(name) {
                 commands.replace(name)
+            } else if is_lifecycle(name) {
+                lifecycle.replace(name)
             } else {
                 let short = ContractName::from_interface(name)
                     .map_err(|_| ExportError::Name(name.to_owned()))?;
@@ -129,6 +132,11 @@ fn is_compatible(version: &Version) -> bool {
 /// Accept the full name of the core's commands interface at a version this host supports.
 pub fn is_commands(name: &str) -> bool {
     core_interface(name, "argone:core/commands@")
+}
+
+/// Accept the full name of the lifecycle interface at a version this host supports.
+pub fn is_lifecycle(name: &str) -> bool {
+    core_interface(name, "argone:core/lifecycle@")
 }
 
 /// Accept the full name of the core's callers interface at a version this host supports.

@@ -63,7 +63,7 @@ pub fn with_network(files: &mut Files, name: &str, declarations: &str) -> Module
     files.add_packed(&wat::parse_str(PING).unwrap(), &manifest)
 }
 
-fn renamed(name: &str, from: &str, to: &str) -> Vec<u8> {
+pub fn renamed(name: &str, from: &str, to: &str) -> Vec<u8> {
     assert_eq!(from.len(), to.len());
     let mut bytes = guest(name);
     let mut changed = false;

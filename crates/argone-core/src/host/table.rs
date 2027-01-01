@@ -3,6 +3,10 @@
 mod events;
 #[cfg(test)]
 mod probe;
+mod tabs;
+
+pub use tabs::Tab;
+pub(super) use tabs::link_tabs;
 
 use super::activity::{self, Activity, Running};
 use super::log::{Log, Output};
@@ -39,6 +43,8 @@ pub enum Source<'a> {
     User,
     /// Background work from the core may start a module for the first time.
     Core,
+    /// The core asks only this run, even if it is still loading.
+    Running(LoadId),
     /// A module's host function supplies its identity and load from the store.
     Module {
         caller: &'a ModuleId,
@@ -146,7 +152,9 @@ impl Entry {
 struct Run {
     load: LoadId,
     module: Module,
+    without_hook: bool,
     waits: Waits,
+    tabs: tabs::Tabs,
 }
 
 /// The run drops its module before interrupting the answers it still holds.
@@ -468,6 +476,19 @@ impl Host {
         drop(stopped);
     }
 
+    pub(super) fn lifecycle_run(
+        &self,
+        module: &ModuleId,
+        load: Option<LoadId>,
+    ) -> Option<(LoadId, bool)> {
+        let table = self.0.table.lock().unwrap();
+        let run = table.entries.get(module)?.run.as_ref()?;
+        if load.is_some_and(|load| load != run.load) {
+            return None;
+        }
+        Some((run.load, !run.without_hook))
+    }
+
     /// Queue work even while the receiver loads. Only user actions can restart
     /// a module that has ended. This makes no permission check.
     pub fn request<T: Send + 'static>(
@@ -499,7 +520,7 @@ impl Host {
                 let call = make_call(&delivery.request)?;
                 let sender = match source {
                     Source::Module { caller, load, .. } => Caller::Module(caller.clone(), load),
-                    Source::User | Source::Core => Caller::Core,
+                    Source::User | Source::Core | Source::Running(_) => Caller::Core,
                 };
                 let answer =
                     delivery
@@ -507,7 +528,7 @@ impl Host {
                         .deliver(delivery.request, delivery.chain, call, sender);
                 return Ok(match source {
                     Source::Module { caller, load, .. } => self.track(caller, load, answer),
-                    Source::User | Source::Core => answer,
+                    Source::User | Source::Core | Source::Running(_) => answer,
                 });
             }
             Err(StartError::Request(error)) => error,
@@ -589,6 +610,10 @@ impl Host {
     ) -> Result<Reserved, StartError> {
         let (payer, cause, chain) = match source {
             Source::User => (&self.0.core, Cause::User, None),
+            Source::Running(load) => {
+                table.current(receiver, load)?;
+                (&self.0.core, Cause::Background, None)
+            }
             Source::Core => (&self.0.core, Cause::Background, None),
             Source::Module {
                 caller,
@@ -640,7 +665,9 @@ impl Host {
                         entry.run = Some(Run {
                             load,
                             module,
+                            without_hook: false,
                             waits: Waits::default(),
+                            tabs: tabs::Tabs::new(self.0.limits.tabs),
                         });
                         Ok(())
                     }
@@ -687,9 +714,14 @@ impl Host {
                 Ok(component)
             },
             move |linker| link(linker),
-            move || {
+            move |component| {
                 if let Some(host) = ready.upgrade() {
-                    host.table.lock().unwrap().registry.loaded(&loading, load);
+                    let without_hook = !contract::has_lifecycle(component);
+                    let mut table = host.table.lock().unwrap();
+                    if let Some(run) = table.run_mut(&loading, load) {
+                        run.without_hook = without_hook;
+                        table.registry.loaded(&loading, load);
+                    }
                 }
             },
             move |end| {

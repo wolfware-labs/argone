@@ -299,7 +299,12 @@ order it first received the request.
 |---|---|---|---|
 | `User` | Core | Receiver alone | Yes |
 | `Core` | Core | Receiver alone | No |
+| `Running(load)` | Core | Receiver alone | No |
 | `Module` | Calling module | Incoming chain with the receiver added if new | No |
+
+`Core` can start a module for the first time. `Running(load)` names one
+run. It queues work only while that run is loading or running. The work
+never reaches a later run.
 
 A host function takes the calling module's ID and load number from
 `State`. If A calls B and B calls A back, the chain still reads A, B.
@@ -352,6 +357,38 @@ The host makes no permission check. The window does not offer commands yet.
 - A panic or a mismatch in the parameter or result types interrupts
   the request and ends the module. The next user command can start it
   again. See the [sample plugin](sdk.md).
+
+### Tabs and unsaved work
+
+`Host::tabs` lists the open tabs. Keep the module ID, load number and
+tab number together. A module can reuse a number after a restart.
+`Host::close_tab` ignores a close for a previous run.
+
+The host can ask about one tab or a list of modules about to stop.
+The window does not make these calls yet.
+
+1. Call `Host::prepare_change` with `Change::Tab` or `Change::Modules`.
+   `None` means the module has no run or the tab belongs to an earlier
+   run. Otherwise keep the `Asked` value and await the answer.
+2. Treat **every error** as an unresponsive module. This includes an
+   unreadable reply and `Unavailable` if the run ended before it could
+   answer. An empty list means ready. A loaded module without the hook
+   is ready at once, even when it is busy or a limit is full. The host
+   queues the question for a module that is still loading or has the
+   hook. A full limit then gives `Busy`, which also counts as unresponsive.
+   A tab the module already closed in this run gives an empty list.
+3. If the close goes ahead, call `Host::close_tab`. Tell modules that
+   stay open how the change ended with `Host::finish_change`. Pass a
+   reference to the `Asked` value and set `canceled` to `true` if the
+   user canceled. If you get `Busy`, try again with the same value.
+   If the run you asked has ended, you get `Unavailable` even if a new
+   run has started. After a restart, ask the new run again.
+
+The host charges the full reply before keeping the first 100 names.
+`Unsaved::more` counts the rest. Titles and names use one line of plain
+text. Each control, line-break or text-direction character becomes a
+space. A line longer than 60 Unicode scalar values keeps the first 30,
+an ellipsis and the last 29. See the [plugin example](sdk.md#tabs-and-unsaved-work).
 
 ## What a request costs
 
@@ -527,8 +564,9 @@ in ID order. Modules can keep working during the readings.
 The shell (#23) can use these readings to offer Wait or Restart. The
 host never restarts a slow module automatically. Call `Host::restart`
 only when the user asks. **Restart loses unsaved work in the module.**
-Until the lifecycle hook (#108) exists, turning a module off also stops
-it without asking about unsaved work.
+Until the window uses the [lifecycle hook](#tabs-and-unsaved-work)
+([#108](https://github.com/wolfware-labs/argone/issues/108)), turning a
+module off also stops it without asking about unsaved work.
 
 ## Computing time
 
@@ -566,6 +604,7 @@ be measured against a real module.
 | Component handles, including the startup thread | 4,096 |
 | Table entries for streams, futures, tasks and threads in Wasmtime | 16,384 |
 | Caller chains | 1,024 |
+| Open tabs per module | 256 |
 | Standard output and standard error together | 64 KiB per module |
 | Data copied on a host call | 64 MiB |
 

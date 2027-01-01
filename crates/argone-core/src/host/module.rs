@@ -162,7 +162,7 @@ pub(crate) fn start(
     origin: Origin,
     load: impl FnOnce(&wasmtime::Engine) -> Result<Component> + Send + 'static,
     link: impl FnOnce(&mut Linker<State>) -> Result<()> + Send + 'static,
-    ready: impl FnOnce() + Send + 'static,
+    ready: impl FnOnce(&Component) + Send + 'static,
     ended: impl FnOnce(Ended) + Send + 'static,
 ) -> std::io::Result<Module> {
     let watch = Arc::new(Watch::new(engine, limits.ticks));
@@ -190,6 +190,7 @@ pub(crate) fn start(
             let linker = linker.insert(Linker::new(engine));
             link_wasi(linker)?;
             link_callers(linker)?;
+            super::table::link_tabs(linker)?;
             super::route::link(linker, &component)?;
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine, origin));
@@ -199,7 +200,7 @@ pub(crate) fn start(
             store.epoch_deadline_callback(move |_| Ok(deadline.deadline()));
             let run = async {
                 let instance = linker.instantiate_async(&mut *store, &component).await?;
-                ready();
+                ready(&component);
                 store
                     .run_concurrent(async |cx| serve(cx, instance, &mut calls).await)
                     .await?
@@ -298,7 +299,7 @@ mod tests {
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),
-            || {},
+            |_| {},
             move |end| {
                 let _ = send.send(end);
             },
@@ -347,7 +348,7 @@ mod tests {
                 Component::from_binary(engine, &wat::parse_str("(component)").unwrap())
             },
             |_| Ok(()),
-            || {},
+            |_| {},
             |_| {},
         )
         .unwrap();

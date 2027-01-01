@@ -104,6 +104,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
 | `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
+| `host.start.lifecycle` | Start a plugin from saved code, check its lifecycle exports and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
 | `host.start.stored` | Start with an empty cache, compile and save the component and read the answer |
 | `host.start.stored.8` | Start eight modules at once, save all eight in one empty cache and read all eight answers |
@@ -116,7 +117,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.conflicts.8` | List the one service that all eight enabled modules provide without a chosen provider |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse six modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>` or import 65 distinct resources |
+| `host.load.contract` | Refuse seven modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>`, import 65 distinct resources or give `prepare` the wrong type |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -132,6 +133,14 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.command.run` | Run a command that copies its caller handle and drops the copy |
 | `host.command.error` | Run a command that returns a long error, replace a line break and cut the text to 1,024 bytes |
 | `host.command.undeclared` | Refuse a command ID missing from the manifest |
+| `host.tab.update` | Open a tab with a 61-character title, rename it, mark it and close it in one command. Open a second tab and close it from the host. |
+| `host.tabs.8` | List the 256 open tabs of each of eight modules |
+| `host.lifecycle.prepare` | Ask about one tab, read 102 names of 61 characters each, shorten the first 100 and count the rest |
+| `host.lifecycle.finish` | Tell a module the user canceled a stop |
+| `host.lifecycle.absent` | Ask a running module without a lifecycle hook |
+| `host.lifecycle.finish.absent` | Tell a running module without a lifecycle hook how a change ended |
+| `host.lifecycle.down` | Skip a module that has no run |
+| `host.lifecycle.finish.down` | Try to finish a change after the run that was asked has ended |
 | `host.contract.size` | Check 10,000 records with text, count the run in module state and send one number |
 | `host.contract.write` | Send 1 MiB from the guest and collect the bytes and final result in the host |
 | `host.contract.read` | Read 1 MiB plus a final 100 bytes from the host with the SDK's `read_to_end` and check the final result |
@@ -321,8 +330,9 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `contract.from_interface` | Map the full versions `0.1.3` and `1.2.3` to those short names. |
 | `contract.refused` | Reject a full version, a prerelease, a different namespace and the reserved `argone:core` package, then format the four errors. |
 | `manifest.callers` | Check four callers interface names. One has a supported patch, one has a different minor version, one lacks a patch and one belongs to another package. |
-| `manifest.exports` | Match 256 full interface names to 255 services and the interface for one declared command. |
+| `manifest.exports` | Check 257 full interface names for 255 services, one declared command and the optional lifecycle hook. |
 | `manifest.exports.refused` | Format six errors. Two cover invalid and repeated names. The other four cover missing and undeclared exports for services and commands. |
+| `label.shorten` | Format a short file name, a 61-character title with a control character at each end and a 1 MiB title for display. |
 | `capability.parse` | Parse `read-files` and a network request with a 253-byte host name. |
 | `module.id.parse` | Parse `dev.example.hello` as a module ID. |
 | `module.identity.new` | Clone the ID and pair it with a precomputed content hash. |

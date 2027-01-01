@@ -7,6 +7,9 @@ The [Rust SDK](https://github.com/wolfware-labs/argone/blob/main/docs/sdk.md) ex
 
 - Import `callers` to begin a caller chain or copy a handle to one.
 - Export `commands` to run the commands your manifest declares.
+- Import `tabs` to open, rename, mark and close plain tabs.
+- Export `lifecycle` to [report unsaved work](https://github.com/wolfware-labs/argone/blob/main/docs/sdk.md#tabs-and-unsaved-work)
+  and learn whether the user canceled a change.
 - Use the types in `contracts` for a refusal or a byte stream with a
   final result. This interface defines no functions. See the
   [contract guide](https://github.com/wolfware-labs/argone/blob/main/docs/sdk.md#contracts-between-modules) for an

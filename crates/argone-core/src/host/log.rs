@@ -1,6 +1,6 @@
 //! Keep the newest bytes written by a module across its runs.
 
-use argone_policy::text::is_drawable;
+use argone_policy::text::drawable;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -57,7 +57,7 @@ impl Log {
         };
         let text = String::from_utf8_lossy(&bytes)
             .chars()
-            .map(|c| if c == '\n' || is_drawable(c) { c } else { ' ' })
+            .map(|c| if c == '\n' { c } else { drawable(c) })
             .collect();
         Output { text, dropped }
     }

@@ -21,5 +21,9 @@ crate-type = ["cdylib"]
 name = "provider"
 crate-type = ["cdylib"]
 
+[[example]]
+name = "tabs"
+crate-type = ["cdylib"]
+
 [lints]
 workspace = true
