@@ -1,0 +1,22 @@
+package argone:test@0.1.0;
+
+interface changed {
+    use argone:core/callers@0.1.0.{caller};
+    use argone:core/contracts@0.1.0.{refusal};
+
+    record edit { id: u64, title: string }
+
+    edited: async func(who: caller, value: edit) -> result<_, refusal>;
+    closed: async func(who: caller, id: u64) -> result<_, refusal>;
+    listed: async func(who: caller, items: list<edit>) -> result<_, refusal>;
+}
+
+world publisher {
+    import changed;
+}
+
+world subscriber {
+    use argone:core/callers@0.1.0.{caller};
+    import observed: async func(who: caller);
+    export changed;
+}

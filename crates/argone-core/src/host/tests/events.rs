@@ -178,7 +178,7 @@ fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
     (files, host, ids)
 }
 
-fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
+pub(super) fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
     let access = files.grants(host);
     for (identity, manifest) in host.manifests() {
         if ids.contains(&identity.id()) {

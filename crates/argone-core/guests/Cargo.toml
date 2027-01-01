@@ -22,6 +22,14 @@ name = "provider"
 crate-type = ["cdylib"]
 
 [[example]]
+name = "publisher"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "subscriber"
+crate-type = ["cdylib"]
+
+[[example]]
 name = "tabs"
 crate-type = ["cdylib"]
 

@@ -24,6 +24,20 @@ pub fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
 }
 
+pub fn assert_no_callers(host: &Host, id: &ModuleId) {
+    let count = without_caller(Box::new(|cx, _| {
+        Box::pin(async move {
+            let count = cx.with(|mut store| store.data_mut().callers.len());
+            Ok((count, 0))
+        })
+    }));
+    assert_eq!(
+        wait(host.request(id, Source::Core, 0, count)),
+        Ok(0),
+        "{id}"
+    );
+}
+
 pub const PREPARE: &str =
     r#"async (param "who" (own $caller)) (param "change" $change) (result (list string))"#;
 pub const FINISH: &str =

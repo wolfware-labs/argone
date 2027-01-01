@@ -159,6 +159,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.native.values` | Send 10,000 records with text to a linked provider and verify the returned records |
 | `host.native.stream` | Send and verify 1 MiB in each direction between a WebAssembly module and a linked provider |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
+| `host.publish.guest.8` | Publish one edit from a module and read it back from eight subscribers |
+| `host.publish.guest.values` | Publish a list of 10,000 edits and read the count and last edit from each of eight subscribers |
+| `host.publish.guest.skipped` | Publish with no subscribers, then publish to a subscriber with a different type and read its ping answer |
+| `host.publish.guest.refused` | Publish without a grant and read the refusal in the module |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
 | `host.publish.caller` | Queue an event and wait for the full caller table to refuse it |

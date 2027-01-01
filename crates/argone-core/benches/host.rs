@@ -103,6 +103,7 @@ fn main() -> io::Result<()> {
     native_activity(&engine)?;
     between(&engine)?;
     publish(&engine)?;
+    guest_events(&engine)?;
     guarded_events(&engine)?;
     activity(&engine)?;
     text()?;
@@ -1055,6 +1056,57 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     let deliver = deliver_to_eight(&host, &publisher, &changed);
     assert_eq!(BTreeSet::from(deliver()), subscribers);
     bench::measure("host.publish.8", 1000, deliver)
+}
+
+fn guest_events(engine: &TimedEngine) -> io::Result<()> {
+    use guest::{publisher, subscriber};
+    use support::{CONTRACT_TYPES, EVENT, event_export};
+
+    let run = |host: &Host, id, name| block_on(black_box(host).run_command(id, name)).unwrap();
+    let mut files = Files::new();
+    let sender = files.add_plugin("publisher", &publisher(false));
+    let (alone, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let listeners: Vec<_> = (0..8)
+        .map(|i| files.add_plugin("subscriber", &subscriber(&format!("listener{i}"), false)))
+        .collect();
+    let (host, _) = files.open(
+        engine.clone(),
+        Limits::default(),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let deliver = |name, expected: &str| {
+        run(&host, &sender, name).unwrap();
+        for id in &listeners {
+            assert_eq!(run(&host, id, "received").unwrap_err(), expected);
+        }
+    };
+    let edit = || deliver("edit", "edit 7 Notebook");
+    edit();
+    bench::measure("host.publish.guest.8", 100, edit)?;
+    let list = || deliver("list", "list 10000 9999 Note 9999");
+    list();
+    bench::measure("host.publish.guest.values", 5, list)?;
+
+    let mut other = Files::new();
+    let second = other.add_plugin("publisher", &publisher(false));
+    let edited = event_export(EVENT, "i32");
+    let component = ping_with_exports(&format!("{CONTRACT_TYPES}{edited}"));
+    let different = other.add_with_subscriptions("different", &component, &["changed"]);
+    let (mismatch, _) = other.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let skipped = || {
+        run(&alone, &sender, "edit").unwrap();
+        run(&mismatch, &second, "edit").unwrap();
+        block_on(command(&mismatch, &different)).unwrap()
+    };
+    assert_eq!(skipped(), 42);
+    bench::measure("host.publish.guest.skipped", 100, skipped)?;
+
+    let mut guarded = Files::new();
+    let denied = guarded.add_plugin("publisher", &publisher(true));
+    let (host, _) = guarded.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let refused = || run(&host, &denied, "edit").unwrap_err();
+    assert_eq!(refused(), "Refusal::NotAllowed");
+    bench::measure("host.publish.guest.refused", 100, refused)
 }
 
 fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
