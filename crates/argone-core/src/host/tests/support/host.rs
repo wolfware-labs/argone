@@ -475,10 +475,7 @@ pub fn event_export(signature: &str, flat: &str) -> String {
 }
 
 pub fn contract_ping(exports: &str) -> String {
-    let ping = service(
-        r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#,
-        "i32",
-    );
+    let ping = service(EVENT, "i32");
     ping_with_exports(&format!("{CONTRACT_TYPES}{ping}{exports}"))
 }
 

@@ -1,13 +1,8 @@
 //! Keep plain tabs local to one run of a module.
 
-use super::support::{Files, TABS, WAIT, open, wait};
-use crate::host::{Ended, Host, Limits, RequestError, Tab, engine};
-use argone_policy::module::ModuleId;
+use super::support::{Files, TABS, WAIT, open, run, wait};
+use crate::host::{Ended, Limits, RequestError, Tab, engine};
 use argone_policy::registry::Selection;
-
-fn run(host: &Host, module: &ModuleId, command: &str) -> Result<(), String> {
-    wait(host.run_command(module, command)).unwrap()
-}
 
 #[test]
 fn titles_and_marks_belong_to_one_tab_in_one_module() {

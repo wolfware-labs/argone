@@ -22,7 +22,7 @@ use wasmtime::component::{
 enum UnusedResource {}
 
 struct Import {
-    service: ContractName,
+    contract: ContractName,
     interface: String,
     name: String,
     success: Option<Type>,
@@ -111,12 +111,12 @@ pub(super) fn link(
             continue;
         };
         let mut contract = match ContractName::from_interface(interface) {
-            Ok(service) => Some((service, linker.instance(interface)?)),
+            Ok(short) => Some((short, linker.instance(interface)?)),
             Err(_) => None,
         };
         let publishes = contract
             .as_ref()
-            .is_some_and(|(service, _)| events.contains(service));
+            .is_some_and(|(short, _)| events.contains(short));
         for (name, item) in instance.exports(engine) {
             if let ComponentItem::Resource(resource) = item.ty
                 && !resources.contains(&resource)
@@ -127,7 +127,7 @@ pub(super) fn link(
                     target.resource(name, ResourceType::host::<UnusedResource>(), |_, _| Ok(()))?;
                 }
             }
-            let (Some((service, target)), ComponentItem::ComponentFunc(function)) =
+            let (Some((short, target)), ComponentItem::ComponentFunc(function)) =
                 (&mut contract, item.ty)
             else {
                 continue;
@@ -136,7 +136,7 @@ pub(super) fn link(
                 wasmtime::bail!("missing contract result");
             };
             let import = Arc::new(Import {
-                service: service.clone(),
+                contract: short.clone(),
                 interface: interface.to_owned(),
                 name: name.to_owned(),
                 success: result.ok(),
@@ -211,7 +211,7 @@ impl Import {
             move |_| import.clone().deliver(signature.clone(), args.clone())
         };
         match host.publish_with(
-            &self.service,
+            &self.contract,
             &sender,
             load,
             caller,
@@ -248,7 +248,7 @@ impl Import {
             let Some((host, sender, load)) = sender(cx) else {
                 return reject(Refusal::Unavailable);
             };
-            let Some(service) = host.provider(&self.service) else {
+            let Some(service) = host.provider(&self.contract) else {
                 return reject(Refusal::Unavailable);
             };
             let contract = service.contract;

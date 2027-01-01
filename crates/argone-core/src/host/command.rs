@@ -1,7 +1,7 @@
 //! Run commands declared in a module's manifest.
 
 use super::end::one_line;
-use super::{Answer, Host, RequestError, Source};
+use super::{Answer, Call, Host, RequestError, Source};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use wasmtime::component::Resource;
@@ -15,28 +15,27 @@ impl Host {
             return Box::pin(async { Err(RequestError::Unavailable) });
         }
         let command = command.to_owned();
-        self.request(
-            module,
-            Source::User,
-            command.len(),
-            Box::new(move |cx, instance, caller| {
-                Box::pin(async move {
-                    let run = cx.with(|mut ctx| {
-                        let interface = instance
-                            .get_export_index(&mut ctx, None, "argone:core/commands@0.1.0")
-                            .ok_or_else(|| wasmtime::Error::msg("missing commands interface"))?;
-                        let run = instance
-                            .get_export_index(&mut ctx, Some(&interface), "run")
-                            .ok_or_else(|| wasmtime::Error::msg("missing command function run"))?;
-                        instance.get_typed_func::<(Resource<Chain>, String), (Result<(), String>,)>(
-                            ctx, &run,
-                        )
-                    })?;
-                    let (answer,) = run.call_concurrent(cx, (caller, command)).await?;
-                    let bytes = answer.as_ref().err().map_or(0, String::len);
-                    Ok((answer.map_err(|text| one_line(&text)), bytes))
-                })
-            }),
-        )
+        self.request(module, Source::User, command.len(), run(command))
     }
+}
+
+/// Call the module's command export with the caller supplied by the host.
+pub(super) fn run(command: String) -> Call<Result<(), String>> {
+    Box::new(move |cx, instance, caller| {
+        Box::pin(async move {
+            let run = cx.with(|mut ctx| {
+                let interface = instance
+                    .get_export_index(&mut ctx, None, "argone:core/commands@0.1.0")
+                    .ok_or_else(|| wasmtime::Error::msg("missing commands interface"))?;
+                let run = instance
+                    .get_export_index(&mut ctx, Some(&interface), "run")
+                    .ok_or_else(|| wasmtime::Error::msg("missing command function run"))?;
+                instance
+                    .get_typed_func::<(Resource<Chain>, String), (Result<(), String>,)>(ctx, &run)
+            })?;
+            let (answer,) = run.call_concurrent(cx, (caller, command)).await?;
+            let bytes = answer.as_ref().err().map_or(0, String::len);
+            Ok((answer.map_err(|text| one_line(&text)), bytes))
+        })
+    })
 }

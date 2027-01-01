@@ -3,7 +3,7 @@
 use super::loop_wait::LOOP_WAIT;
 use super::support::routes::{NETWORK, with_network};
 use super::support::{
-    Caller, Files, PING, WAIT, command, contract, open, ping_call, wait, without_caller,
+    Caller, Files, PING, WAIT, command, contract, grant, open, ping_call, wait, without_caller,
 };
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
@@ -176,17 +176,6 @@ fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
     ];
     let (host, _) = open(&files);
     (files, host, ids)
-}
-
-pub(super) fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
-    let access = files.grants(host);
-    for (identity, manifest) in host.manifests() {
-        if ids.contains(&identity.id()) {
-            access.grant(&identity, &manifest.capabilities).unwrap();
-        } else {
-            access.remove_grants(identity.id()).unwrap();
-        }
-    }
 }
 
 #[test]

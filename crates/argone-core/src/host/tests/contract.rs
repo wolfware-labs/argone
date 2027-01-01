@@ -2,28 +2,11 @@
 
 use super::support::{
     ALL_TYPES, ALL_VALUES, BARE_PING, COMMANDS, CONTRACT_TYPES, FINISH, Files, NESTED_PING, PING,
-    PING_NAME, PING_WITH_TYPES, PREPARE, Reports, WAIT, command, command_interface, contract_ping,
-    has_saved_code, imported_resources, lifecycle_interface, open, ping_with_exports, provider,
-    service, wait,
+    PING_NAME, PING_WITH_TYPES, PREPARE, command_interface, contract_ping, has_saved_code,
+    imported_resources, lifecycle_interface, open, ping_with_exports, provider, refused, service,
+    starts,
 };
-use crate::host::{Ended, Host, Limits, RequestError, engine};
-use argone_policy::module::ModuleId;
-
-pub(super) fn starts(host: &Host, reports: &Reports, id: &ModuleId) {
-    assert_eq!(wait(command(host, id)), Ok(42));
-    host.stop(id);
-    assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
-}
-
-pub(super) fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
-    assert_eq!(wait(command(host, id)), Err(RequestError::Unavailable));
-    let (module, end) = reports.recv_timeout(WAIT).unwrap();
-    assert_eq!(&module, id);
-    let Ended::Failed(message) = end else {
-        panic!("expected a load failure, got {end:?}");
-    };
-    message
-}
+use crate::host::{Limits, engine};
 
 #[test]
 fn a_module_can_import_64_distinct_resources_and_reuse_them() {

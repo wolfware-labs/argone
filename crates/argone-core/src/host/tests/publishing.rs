@@ -1,11 +1,10 @@
 //! Publish and receive events through a module's contract.
 
-use super::contract::{refused, starts};
-use super::events::grant;
 use super::support::routes::{Observed, link_observed, renamed};
 use super::support::{
     CHANGED, CONTRACT_TYPES, EVENT, Files, PING, Reports, STREAM_EVENT, WAIT, assert_no_callers,
-    command, event_export, event_import, open, ping_with_exports, publisher, subscriber, wait,
+    command, event_export, event_import, grant, open, ping_with_exports, publisher, refused, run,
+    starts, subscriber, wait,
 };
 use crate::host::{Ended, Host, Limits, engine};
 use argone_policy::module::ModuleId;
@@ -89,10 +88,6 @@ fn pair(files: &mut Files) -> (ModuleId, ModuleId) {
     let sender = files.add_plugin("publisher", &publisher(false));
     let listener = files.add_plugin("subscriber", &subscriber("listener", false));
     (sender, listener)
-}
-
-fn run(host: &Host, id: &ModuleId, name: &str) -> Result<(), String> {
-    wait(host.run_command(id, name)).unwrap()
 }
 
 fn received(host: &Host, listener: &ModuleId) -> String {
