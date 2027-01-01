@@ -165,7 +165,7 @@ fn a_hung_build_is_stopped() {
 
 #[test]
 fn a_failed_build_is_reported() {
-    let rustc = Command::new("rustc")
+    let rustc = stoppable("rustc")
         .arg("--unknown")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
