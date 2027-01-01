@@ -116,6 +116,7 @@ argone-policy            rules and file formats: module registry, settings layer
                          signatures, archives, and the files that windows share
 argone-os                safe wrappers for system calls that have no safe interface in Rust's standard library
 argone-abi               the Rust interface between the core and native modules
+argone-message-size      the size rule for messages, shared by the core and the SDK
 native/editor            the editor: text buffer, editing view, multiple cursors, syntax colors, the embedded
                          editor and diff views
 features/<name>          WASM modules: project, search, lang-rust, run, terminal, git, debug, files, themes
