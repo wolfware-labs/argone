@@ -7,7 +7,7 @@ mod stream;
 #[doc(hidden)]
 pub mod bindings {
     // Only for size! expansion. This path is unsupported.
-    pub use argone_abi::VALUE_BYTES;
+    pub use argone_message_size::VALUE_BYTES;
 
     wit_bindgen::generate!({
         path: "wit/core",

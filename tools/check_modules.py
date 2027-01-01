@@ -20,8 +20,9 @@ ALLOWED = {
     "crates/argone-core/guests": {"sdk/argone-plugin"},
     "crates/argone-policy": {"crates/argone-os"},
     "crates/argone-os": set(),
-    "crates/argone-abi": set(),
-    "sdk/argone-plugin": {"crates/argone-abi"},
+    "crates/argone-abi": {"crates/argone-message-size"},
+    "crates/argone-message-size": set(),
+    "sdk/argone-plugin": {"crates/argone-message-size"},
     "sdk/sample": {"sdk/argone-plugin"},
 }
 MODULE_ROOTS = ("native", "features")

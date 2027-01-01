@@ -112,7 +112,7 @@ jobs:
           cp Cargo.lock "$RUNNER_TEMP/sdk/"
           # Outside the repository, a path that leaves the package fails.
           cargo check --offline --target wasm32-wasip3 --manifest-path "$RUNNER_TEMP/sdk/Cargo.toml" \
-            --config "patch.crates-io.argone-abi.path='$PWD/crates/argone-abi'"
+            --config "patch.crates-io.argone-message-size.path='$PWD/crates/argone-message-size'"
       - name: Package and sign the WebAssembly modules with a test key
         if: matrix.platform == 'Linux'
         run: python3 -I -B tools/test_package_modules.py

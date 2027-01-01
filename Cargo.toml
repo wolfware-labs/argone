@@ -5,6 +5,7 @@ members = [
     "crates/argone-abi",
     "crates/argone-core",
     "crates/argone-core/guests",
+    "crates/argone-message-size",
     "crates/argone-os",
     "crates/argone-policy",
     "native/editor",
@@ -28,8 +29,9 @@ unsafe_code = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
-argone-abi = { path = "crates/argone-abi", version = "0.1.0" }
+argone-abi = { path = "crates/argone-abi" }
 argone-core = { path = "crates/argone-core" }
+argone-message-size = { path = "crates/argone-message-size", version = "0.1.0" }
 argone-os = { path = "crates/argone-os" }
 argone-plugin = { path = "sdk/argone-plugin" }
 argone-policy = { path = "crates/argone-policy" }
