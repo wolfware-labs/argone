@@ -215,11 +215,13 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
     let (host, _) = open();
     assert_eq!(host.manifests().len(), 8);
     assert_eq!(host.providers(&ping).len(), 8);
+    assert_eq!(host.conflicts(), std::slice::from_ref(&ping));
     bench::measure("host.open.8", 100, open)?;
     bench::measure("host.manifests.8", 1000, || black_box(&host).manifests())?;
     bench::measure("host.providers.8", 1000, || {
         black_box(&host).providers(&ping)
     })?;
+    bench::measure("host.conflicts.8", 1000, || black_box(&host).conflicts())?;
     let id = files.paths.keys().next().unwrap();
     let first = |host: Host| block_on(host.request(id, Source::Core, 0, ping_call())).unwrap();
     assert_eq!(first(host), 42);
