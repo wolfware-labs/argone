@@ -23,6 +23,14 @@ use wasmtime::component::{Accessor, Instance, Linker, Resource};
 /// A busy machine can need more than 5 s for a healthy module. Only a stuck test waits this long.
 pub const WAIT: Duration = Duration::from_secs(60);
 
+/// On a busy machine, one long poll can reach the default computing limit.
+pub fn no_tick_limit() -> Limits {
+    Limits {
+        ticks: u64::MAX,
+        ..Limits::default()
+    }
+}
+
 pub fn wait<T: Send + 'static>(answer: impl Future<Output = T> + Send + 'static) -> T {
     within(move || block_on(answer))
 }

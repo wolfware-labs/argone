@@ -23,8 +23,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use support::{
     ASYNC, BARE_PING, CALLERS, Files, LOOP, NESTED_PING, PING, PING_NAME, PING_WITH_TYPES, Reports,
-    WAIT, command, contract, in_background, ping_call, ping_with_exports, provider, swap_call,
-    wait, while_changing, without_caller,
+    WAIT, command, contract, in_background, no_tick_limit, ping_call, ping_with_exports, provider,
+    swap_call, wait, while_changing, without_caller,
 };
 
 #[path = "../../../tools/bench/mod.rs"]
@@ -599,7 +599,7 @@ fn sdk_contracts(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn route_calls() -> io::Result<()> {
-    use routes::{NO_NEEDS, Pair, no_tick_limit};
+    use routes::{NO_NEEDS, Pair};
     let run = |pair: &Pair, name| {
         block_on(black_box(&pair.host).run_command(&pair.sender, name)).unwrap()
     };

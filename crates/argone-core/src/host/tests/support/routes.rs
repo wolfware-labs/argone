@@ -17,14 +17,6 @@ pub const NOTES: &str = "argone:test/notes@0.1";
 pub const NETWORK: &str = "network:api.example.org";
 pub const NO_NEEDS: (bool, bool) = (false, false);
 
-/// On a busy machine, one long poll can reach the default computing limit.
-pub fn no_tick_limit() -> Limits {
-    Limits {
-        ticks: u64::MAX,
-        ..Limits::default()
-    }
-}
-
 pub struct Pair {
     pub host: Host,
     pub sender: ModuleId,

@@ -2,11 +2,11 @@
 
 use super::contracts::{LARGE_WAIT, keep, run_with_limit};
 use super::support::routes::{
-    NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, no_tick_limit, provider, sender, with_network,
+    NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender, with_network,
 };
 use super::support::{
-    Caller, Files, PING, WAIT, command, in_background, number_call, open, ping_with_exports,
-    resource_imports, wait, while_changing, within_limit, without_caller,
+    Caller, Files, PING, WAIT, command, in_background, no_tick_limit, number_call, open,
+    ping_with_exports, resource_imports, wait, while_changing, within_limit, without_caller,
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
