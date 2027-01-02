@@ -154,6 +154,10 @@ services with several enabled providers and no choice, in name order.
 
 ### Route a contract call
 
+If the sender lists the import's short name in `events`, the host
+[publishes an event](#events) instead of calling a provider.
+For a service call, the host follows these steps.
+
 1. The host takes the sender's caller handle, even if it refuses the
    call. It finds the provider and adds its verified identity to the chain.
 2. After releasing the module table lock, it [checks grants](access.md)
@@ -483,6 +487,12 @@ the answer.
 
 ## Events
 
+When linking a module, the host compares each contract import's short
+name with the module's `events`. A match makes each function on that
+interface [publish to subscribers](sdk.md#publish-and-receive-events).
+At startup the host rejects an event import or subscription export if
+any function takes a byte stream or returns a success value.
+
 `Host::subscriptions` looks up available subscribers by the event's
 [short contract name](manifest.md#contract-names), such as
 `argone:text/saved@0.1`. The name must match the manifest exactly.
@@ -514,22 +524,41 @@ the event budget has no room or the receiver has no free places.
 The others can still receive it. Publication succeeds, so sending it
 again could deliver duplicates.
 
-The flag on a delivery tells the subscriber it missed events before
-that delivery ran. A queued event can report a later publication that
-the host skipped. This works because the subscriber reads the current
-state. If the caller table is full when an event arrives, the host sets
-the flag. The next delivery that runs carries it. If the host skips
-the last event and nothing else is queued, the subscriber learns about
-it only when another event arrives. A module that has ended gets no
-flag for the time it was down.
+The closure `call` passed to `Host::publish` runs once per delivery on
+the subscriber's thread. A panic in `call` ends that subscriber. A
+`call` that always panics ends every subscriber it reaches.
+
+### Deliver to a WebAssembly subscriber
+
+1. The host copies the arguments only if it reserved at least one
+   delivery. Each subscriber gets its own copy on its module thread.
+2. The host looks up the exported function and compares parameter
+   names, types and the result. If the function is missing or the
+   signature differs, the host silently skips that delivery. The
+   subscriber keeps running.
+3. The host calls the matching function and discards its answer,
+   including a refusal. A trap stops only that subscriber.
+
+A subscriber starts events from one publisher in order. A later event
+can finish while an earlier one waits. Events from different publishers
+have no guaranteed order.
+
+### Missed events
+
+The flag passed to `call` tells it whether the subscriber missed events
+before this delivery ran. A queued event can report a later publication
+that the host skipped. WebAssembly subscribers cannot read the flag or
+the publisher's ID yet. Read the current state on delivery.
+
+If the caller table is full when an event arrives, the host sets the
+flag. The next delivery that runs carries it. If the host skips the
+last event and nothing else is queued, `call` gets the flag only
+when another event arrives. A module that has ended gets no flag for
+the time it was down.
 
 A failed grant check sets no flag, even when the host could not read
 the grants file. A subscriber can miss an event this way without
 learning that it happened.
-
-`call` runs once per delivery on the subscriber's thread. A panic in
-`call` ends that subscriber. A `call` that always panics ends every
-subscriber it reaches.
 
 One publisher can exhaust the shared half of the event budget. For
 example, send a 4 MiB event to 20 subscribers in a workbench with

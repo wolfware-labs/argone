@@ -1,5 +1,6 @@
 //! Build Rust guests once and compile them before timing a request.
 
+use super::routes::NETWORK;
 use super::{Files, in_background, while_changing, without_caller};
 use crate::host::{Answer, Host, Limits, Source, engine};
 use argone_policy::module::ModuleId;
@@ -57,6 +58,43 @@ commands = [
     { id = "wake", label = "Wake", requires = [], reveals = [] },
 ]
 "#;
+
+pub fn publisher(guarded: bool) -> String {
+    let needs = if guarded { &[NETWORK][..] } else { &[] };
+    let mut manifest = format!(
+        r#"
+id = "test.publisher"
+name = "Publisher"
+version = "1.0.0"
+interface = "0.1.0"
+capabilities = {needs:?}
+events = [{{ name = "argone:test/changed@0.1", requires = {needs:?}, reveals = [] }}]
+"#
+    );
+    for command in [
+        "edit", "hold", "close", "refuse", "trap", "exact", "over", "list",
+    ] {
+        manifest.push_str(&format!(
+            "[[commands]]\nid='{command}'\nlabel='{command}'\nrequires=[]\nreveals=[]\n"
+        ));
+    }
+    manifest
+}
+
+pub fn subscriber(name: &str, guarded: bool) -> String {
+    let needs = if guarded { &[NETWORK][..] } else { &[] };
+    format!(
+        r#"
+id = "test.{name}"
+name = "Subscriber"
+version = "1.0.0"
+interface = "0.1.0"
+capabilities = {needs:?}
+subscriptions = ["argone:test/changed@0.1"]
+commands = [{{ id = "received", label = "Received", requires = [], reveals = [] }}]
+"#
+    )
+}
 
 pub fn guest(name: &str) -> Vec<u8> {
     static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();

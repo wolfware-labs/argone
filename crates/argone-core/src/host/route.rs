@@ -1,4 +1,4 @@
-//! Deliver contract imports to the provider chosen for this workbench.
+//! Route contract imports to a service provider or to event subscribers.
 
 use super::native::{self, Expected, Linked};
 use super::pipe::{CAPACITY, Check, Download, Pipe};
@@ -12,6 +12,7 @@ use argone_policy::chain::Chain;
 use argone_policy::contract::ContractName;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::LoadId;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use wasmtime::component::types::{ComponentFunc, ComponentItem};
 use wasmtime::component::{
@@ -21,7 +22,7 @@ use wasmtime::component::{
 enum UnusedResource {}
 
 struct Import {
-    service: ContractName,
+    contract: ContractName,
     interface: String,
     name: String,
     success: Option<Type>,
@@ -41,28 +42,37 @@ struct Arguments {
 }
 
 impl Arguments {
+    fn plain(args: &[Val]) -> Self {
+        let mut params = Vec::with_capacity(args.len() + 1);
+        params.push(Val::Bool(false));
+        params.extend_from_slice(args);
+        Self {
+            params,
+            streams: Vec::new(),
+        }
+    }
+
     fn take(
         cx: &Accessor<State>,
         args: &[Val],
         request: &Arc<Request>,
         check: impl FnOnce() -> Check,
     ) -> wasmtime::Result<Self> {
+        if !args.iter().any(|value| stream_pair(value).is_some()) {
+            return Ok(Self::plain(args));
+        }
         let mut params = Vec::with_capacity(args.len() + 1);
         let mut streams = Vec::new();
         params.push(Val::Bool(false));
-        if args.iter().any(|value| stream_pair(value).is_some()) {
-            let check = Arc::new(check());
-            for value in args {
-                if let Some((bytes, done)) = stream_pair(value) {
-                    let pipe = Pipe::take(cx, bytes, done, request, check.clone())?;
-                    streams.push((params.len(), pipe));
-                    params.push(Val::Bool(false));
-                } else {
-                    params.push(value.clone());
-                }
+        let check = Arc::new(check());
+        for value in args {
+            if let Some((bytes, done)) = stream_pair(value) {
+                let pipe = Pipe::take(cx, bytes, done, request, check.clone())?;
+                streams.push((params.len(), pipe));
+                params.push(Val::Bool(false));
+            } else {
+                params.push(value.clone());
             }
-        } else {
-            params.extend_from_slice(args);
         }
         Ok(Self { params, streams })
     }
@@ -89,7 +99,11 @@ impl Arguments {
     }
 }
 
-pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtime::Result<()> {
+pub(super) fn link(
+    linker: &mut Linker<State>,
+    component: &Component,
+    events: &BTreeSet<ContractName>,
+) -> wasmtime::Result<()> {
     let engine = component.engine();
     let mut resources = Vec::new();
     for (interface, import) in component.component_type().imports(engine) {
@@ -97,9 +111,12 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
             continue;
         };
         let mut contract = match ContractName::from_interface(interface) {
-            Ok(service) => Some((service, linker.instance(interface)?)),
+            Ok(short) => Some((short, linker.instance(interface)?)),
             Err(_) => None,
         };
+        let publishes = contract
+            .as_ref()
+            .is_some_and(|(short, _)| events.contains(short));
         for (name, item) in instance.exports(engine) {
             if let ComponentItem::Resource(resource) = item.ty
                 && !resources.contains(&resource)
@@ -110,7 +127,7 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
                     target.resource(name, ResourceType::host::<UnusedResource>(), |_, _| Ok(()))?;
                 }
             }
-            let (Some((service, target)), ComponentItem::ComponentFunc(function)) =
+            let (Some((short, target)), ComponentItem::ComponentFunc(function)) =
                 (&mut contract, item.ty)
             else {
                 continue;
@@ -119,7 +136,7 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
                 wasmtime::bail!("missing contract result");
             };
             let import = Arc::new(Import {
-                service: service.clone(),
+                contract: short.clone(),
                 interface: interface.to_owned(),
                 name: name.to_owned(),
                 success: result.ok(),
@@ -134,7 +151,11 @@ pub(super) fn link(linker: &mut Linker<State>, component: &Component) -> wasmtim
                 let import = import.clone();
                 Box::pin(async move {
                     let (caller, args) = take_caller(cx, args)?;
-                    results[0] = import.send(cx, signature, caller, args).await?;
+                    results[0] = if publishes {
+                        import.publish(cx, signature, &caller, args)
+                    } else {
+                        import.send(cx, signature, caller, args).await?
+                    };
                     Ok(())
                 })
             })?;
@@ -165,7 +186,53 @@ fn close(cx: &Accessor<State>, args: &[Val]) -> wasmtime::Result<()> {
     })
 }
 
+fn sender(cx: &Accessor<State>) -> Option<(Host, ModuleId, LoadId)> {
+    cx.with(|mut store| {
+        let state = store.data_mut();
+        Some((state.host()?, state.identity().id().clone(), state.load()))
+    })
+}
+
 impl Import {
+    fn publish(
+        self: &Arc<Self>,
+        cx: &Accessor<State>,
+        signature: ComponentFunc,
+        caller: &Chain,
+        args: &[Val],
+    ) -> Val {
+        let Some((host, sender, load)) = sender(cx) else {
+            return refusal(&self.error, Refusal::Unavailable);
+        };
+        let deliver = || {
+            let import = self.clone();
+            let args: Arc<[Val]> = args.into();
+            // The guest interface does not carry the missed flag yet.
+            move |_| import.clone().deliver(signature.clone(), args.clone())
+        };
+        match host.publish_with(
+            &self.contract,
+            &sender,
+            load,
+            caller,
+            total_size(args),
+            deliver,
+        ) {
+            Ok(()) => Val::Result(Ok(None)),
+            Err(error) => refusal(&self.error, error.into()),
+        }
+    }
+
+    fn deliver(self: Arc<Self>, signature: ComponentFunc, args: Arc<[Val]>) -> Call<()> {
+        Box::new(move |cx, instance, who| {
+            let arguments = Arguments::plain(&args);
+            Box::pin(async move {
+                drop(self.run(cx, instance, who, &signature, arguments).await?);
+                Ok(((), 0))
+            })
+        })
+    }
+
     async fn send(
         self: &Arc<Self>,
         cx: &Accessor<State>,
@@ -178,14 +245,10 @@ impl Import {
             wasmtime::error::Ok(refusal(&self.error, reason))
         };
         let (answer, reveals) = {
-            let (host, sender, load) = cx.with(|mut store| {
-                let state = store.data_mut();
-                (state.host(), state.identity().id().clone(), state.load())
-            });
-            let Some(host) = host else {
+            let Some((host, sender, load)) = sender(cx) else {
                 return reject(Refusal::Unavailable);
             };
-            let Some(service) = host.provider(&self.service) else {
+            let Some(service) = host.provider(&self.contract) else {
                 return reject(Refusal::Unavailable);
             };
             let contract = service.contract;
@@ -288,6 +351,28 @@ impl Import {
         ))
     }
 
+    async fn run(
+        &self,
+        cx: &Accessor<State>,
+        instance: Instance,
+        who: Resource<Chain>,
+        signature: &ComponentFunc,
+        arguments: Arguments,
+    ) -> wasmtime::Result<Result<Val, Refusal>> {
+        let function = match self.lookup(cx, instance, signature) {
+            Ok(function) => function,
+            Err(reason) => {
+                cx.with(|mut store| store.data_mut().take_caller(who))?;
+                return Ok(Err(reason));
+            }
+        };
+        let params = arguments.open(cx, who)?;
+        let mut results = [Val::Bool(false)];
+        function.call_concurrent(cx, &params, &mut results).await?;
+        let [answer] = results;
+        Ok(Ok(answer))
+    }
+
     fn call(
         self: Arc<Self>,
         signature: ComponentFunc,
@@ -297,18 +382,10 @@ impl Import {
     ) -> Call<Reply> {
         Box::new(move |cx, instance, who: Resource<Chain>| {
             Box::pin(async move {
-                let function = match self.lookup(cx, instance, &signature) {
-                    Ok(function) => function,
-                    Err(reason) => {
-                        cx.with(|mut store| store.data_mut().take_caller(who))?;
-                        return Ok((Reply::Value(refusal(&self.error, reason)), 0));
-                    }
+                let mut answer = match self.run(cx, instance, who, &signature, arguments).await? {
+                    Ok(answer) => answer,
+                    Err(reason) => return Ok((Reply::Value(refusal(&self.error, reason)), 0)),
                 };
-                let params = arguments.open(cx, who)?;
-                let mut results = [Val::Bool(false)];
-                function.call_concurrent(cx, &params, &mut results).await?;
-                drop(params);
-                let [mut answer] = results;
                 replace_refusal(&self.error, &mut answer);
                 let bytes = size(&answer);
                 let reply = if let Val::Result(Ok(Some(value))) = &answer

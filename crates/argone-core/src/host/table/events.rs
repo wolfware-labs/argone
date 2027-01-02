@@ -86,6 +86,21 @@ impl Host {
         bytes: usize,
         call: impl Fn(bool) -> Call<()> + Send + Sync + 'static,
     ) -> Result<(), RequestError> {
+        self.publish_with(event, publisher, load, chain, bytes, || call)
+    }
+
+    pub(in crate::host) fn publish_with<C>(
+        &self,
+        event: &ContractName,
+        publisher: &ModuleId,
+        load: LoadId,
+        chain: &Chain,
+        bytes: usize,
+        make_call: impl FnOnce() -> C,
+    ) -> Result<(), RequestError>
+    where
+        C: Fn(bool) -> Call<()> + Send + Sync + 'static,
+    {
         let (chain, needed) = self.prepare_event(event, publisher, load, chain, bytes)?;
         let allows = |chain: &Chain| self.access().check(chain, &needed).is_ok();
         if !allows(&chain) {
@@ -124,7 +139,10 @@ impl Host {
         for (id, error) in failed {
             self.launch_failed(&id, error);
         }
-        let call = Arc::new(call);
+        if deliveries.is_empty() {
+            return Ok(());
+        }
+        let call = Arc::new(make_call());
         for (delivery, mark) in deliveries {
             let call = call.clone();
             let missed = mark.clone();

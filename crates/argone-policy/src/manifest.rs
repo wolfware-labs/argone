@@ -46,7 +46,7 @@ pub struct Manifest {
     pub services: Vec<Contract>,
     /// Events this module publishes.
     pub events: Vec<Contract>,
-    /// Events this module listens for.
+    /// Events this module listens for. None is also one of its services.
     pub subscriptions: Vec<ContractName>,
     /// Commands this module provides.
     pub commands: Vec<Command>,

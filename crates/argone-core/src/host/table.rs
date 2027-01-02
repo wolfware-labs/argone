@@ -28,7 +28,7 @@ use argone_policy::module_file::{FileError, ModuleFile};
 use argone_policy::registry::{Cause, LoadId, Registry, Selection, Start};
 use argone_policy::signer::TrustedKeys;
 use futures_util::task::AtomicWaker;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
@@ -209,6 +209,7 @@ impl<T> Drop for Awaited<T> {
 pub(crate) struct Origin {
     pub identity: Identity,
     pub load: LoadId,
+    pub(super) events: BTreeSet<ContractName>,
     pub(super) log: Arc<Log>,
     host: Weak<Workbench>,
 }
@@ -220,8 +221,6 @@ impl Origin {
 
     #[cfg(test)]
     pub fn isolated() -> Self {
-        use std::collections::BTreeSet;
-
         let id: ModuleId = "test.module".parse().unwrap();
         let mut registry = Registry::new(
             BTreeMap::from([(id.clone(), BTreeSet::new())]),
@@ -236,6 +235,7 @@ impl Origin {
         Self {
             identity: Identity::new(id, argone_policy::module::Owner::Argone).unwrap(),
             load,
+            events: BTreeSet::new(),
             log: Arc::new(Log::new(Limits::default().log)),
             host: Weak::new(),
         }
@@ -695,6 +695,12 @@ impl Host {
         let origin = Origin {
             identity: file.identity().clone(),
             load,
+            events: file
+                .manifest()
+                .events
+                .iter()
+                .map(|item| item.name.clone())
+                .collect(),
             log: entry.log.clone(),
             host: host.clone(),
         };

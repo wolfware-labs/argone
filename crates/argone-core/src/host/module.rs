@@ -191,7 +191,7 @@ pub(crate) fn start(
             link_wasi(linker)?;
             link_callers(linker)?;
             super::table::link_tabs(linker)?;
-            super::route::link(linker, &component)?;
+            super::route::link(linker, &component, &origin.events)?;
             link.take().unwrap()(linker)?;
             let store = store.insert(limits.store(engine, origin));
             let timers = store.data().timers.clone();

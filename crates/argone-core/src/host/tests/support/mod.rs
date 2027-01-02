@@ -24,6 +24,51 @@ pub fn open(files: &Files) -> (Host, Reports) {
     files.open(engine().unwrap(), Limits::default(), |_| Ok(()))
 }
 
+pub fn run(host: &Host, id: &ModuleId, name: &str) -> Result<(), String> {
+    wait(host.run_command(id, name)).unwrap()
+}
+
+pub fn starts(host: &Host, reports: &Reports, id: &ModuleId) {
+    assert_eq!(wait(command(host, id)), Ok(42));
+    host.stop(id);
+    assert_eq!(reports.recv_timeout(WAIT), Ok((id.clone(), Ended::Stopped)));
+}
+
+pub fn refused(host: &Host, reports: &Reports, id: &ModuleId) -> String {
+    assert_eq!(wait(command(host, id)), Err(RequestError::Unavailable));
+    let (module, end) = reports.recv_timeout(WAIT).unwrap();
+    assert_eq!(&module, id);
+    let Ended::Failed(message) = end else {
+        panic!("expected a load failure, got {end:?}");
+    };
+    message
+}
+
+pub fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
+    let access = files.grants(host);
+    for (identity, manifest) in host.manifests() {
+        if ids.contains(&identity.id()) {
+            access.grant(&identity, &manifest.capabilities).unwrap();
+        } else {
+            access.remove_grants(identity.id()).unwrap();
+        }
+    }
+}
+
+pub fn assert_no_callers(host: &Host, id: &ModuleId) {
+    let count = without_caller(Box::new(|cx, _| {
+        Box::pin(async move {
+            let count = cx.with(|mut store| store.data_mut().callers.len());
+            Ok((count, 0))
+        })
+    }));
+    assert_eq!(
+        wait(host.request(id, Source::Core, 0, count)),
+        Ok(0),
+        "{id}"
+    );
+}
+
 pub const PREPARE: &str =
     r#"async (param "who" (own $caller)) (param "change" $change) (result (list string))"#;
 pub const FINISH: &str =

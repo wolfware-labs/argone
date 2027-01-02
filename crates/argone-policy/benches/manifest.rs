@@ -235,6 +235,21 @@ fn main() -> io::Result<()> {
     assert!(reason.ends_with("..."));
     bench::measure("manifest.parse.refused", 100, refuse)?;
 
+    let mut overlap = format!("{SMALL}subscriptions=[");
+    let mut services = String::from("services=[");
+    for i in 0..MAX_ITEMS / 2 - 1 {
+        overlap.push_str(&format!("'argone:test/e{i}@1',"));
+        services.push_str(&format!(
+            "{{name='argone:test/s{i}@1',requires=[],reveals=[]}},"
+        ));
+    }
+    overlap.push_str("'argone:test/shared@1']\n");
+    overlap.push_str(&services);
+    overlap.push_str("{name='argone:test/shared@1',requires=[],reveals=[]}]");
+    let refuse = || manifest::parse(black_box(overlap.as_bytes())).unwrap_err();
+    assert_eq!(refuse(), manifest::ManifestError::Invalid("subscriptions"));
+    bench::measure("manifest.parse.overlap", 100, refuse)?;
+
     let unsigned = || manifest::identify(black_box(&small), black_box(Signer::Unsigned)).unwrap();
     let (identity, manifest) = unsigned();
     assert_eq!(identity.id(), &id);

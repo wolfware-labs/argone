@@ -455,11 +455,27 @@ pub fn service(signature: &str, flat: &str) -> String {
     )
 }
 
+pub const CHANGED: &str = "argone:test/changed@0.1.0";
+pub const EVENT: &str = r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#;
+pub const STREAM_EVENT: &str = r#"async (param "who" (own $caller))
+    (param "data" (tuple (stream u8) (future (result (error $refusal)))))
+    (result (result (error $refusal)))"#;
+
+pub fn event_import(signature: &str) -> String {
+    format!(r#"(import "{CHANGED}" (instance (export "edited" (func {signature}))))"#)
+}
+
+pub fn event_export(signature: &str, flat: &str) -> String {
+    let function = service(signature, flat);
+    format!(
+        r#"{function}
+        (instance $changed (export "edited" (func $service)))
+        (export "{CHANGED}" (instance $changed))"#
+    )
+}
+
 pub fn contract_ping(exports: &str) -> String {
-    let ping = service(
-        r#"async (param "who" (own $caller)) (result (result (error $refusal)))"#,
-        "i32",
-    );
+    let ping = service(EVENT, "i32");
     ping_with_exports(&format!("{CONTRACT_TYPES}{ping}{exports}"))
 }
 

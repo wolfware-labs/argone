@@ -3,9 +3,9 @@
 use super::loop_wait::LOOP_WAIT;
 use super::support::routes::{NETWORK, with_network};
 use super::support::{
-    Caller, Files, PING, WAIT, command, contract, open, ping_call, wait, without_caller,
+    Caller, Files, PING, WAIT, command, contract, grant, open, ping_call, wait, without_caller,
 };
-use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source, engine};
+use crate::host::{Allowance, Call, Ended, Host, Limits, RequestError, Source, engine};
 use argone_policy::chain::Chain;
 use argone_policy::module::ModuleId;
 use argone_policy::registry::Selection;
@@ -134,6 +134,25 @@ fn only_listed_events_are_delivered() {
 }
 
 #[test]
+fn an_event_nobody_can_receive_is_never_built() {
+    let (_files, host, caller, subscriber) = start(per_publisher(1));
+    let publish = |name| {
+        host.publish_with(
+            &contract(name),
+            &caller.id,
+            caller.load,
+            &caller.chain,
+            1,
+            || -> fn(bool) -> Call<()> { panic!("built an event for nobody") },
+        )
+    };
+    assert_eq!(publish("change"), Ok(()));
+    let held = receive(&send(&host, &caller, "changed", 1));
+    assert_eq!(held.receiver, subscriber);
+    assert_eq!(publish("changed"), Ok(()));
+}
+
+#[test]
 fn an_event_missing_from_the_publishers_manifest_is_refused() {
     let mut files = Files::new();
     let a = files.add("a", PING);
@@ -176,17 +195,6 @@ fn guarded(requires: bool, reveals: bool) -> (Files, Host, [ModuleId; 3]) {
     ];
     let (host, _) = open(&files);
     (files, host, ids)
-}
-
-fn grant(files: &Files, host: &Host, ids: &[&ModuleId]) {
-    let access = files.grants(host);
-    for (identity, manifest) in host.manifests() {
-        if ids.contains(&identity.id()) {
-            access.grant(&identity, &manifest.capabilities).unwrap();
-        } else {
-            access.remove_grants(identity.id()).unwrap();
-        }
-    }
 }
 
 #[test]

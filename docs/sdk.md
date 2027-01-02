@@ -242,6 +242,50 @@ Pass the `Caller` you received to the next function. You can also move
 it into a stream writer or keep it in `State`. Use `argone_plugin::begin()`
 only for work the module starts on its own. It starts a new caller chain.
 
+### Publish and receive events
+
+Use one contract to tell several modules about a change. Run the
+publishing tests to see two subscribers receive the same edits.
+
+```sh
+cargo test --locked -p argone-core --lib -- host::tests::publishing
+```
+
+1. Define the interface as in [changes.wit](../crates/argone-core/guests/wit/changes.wit).
+   Each function takes a caller first and returns a result with no
+   success value, such as `result<_, refusal>`. Leave out byte streams.
+2. In the [publisher](../crates/argone-core/guests/examples/publisher.rs),
+   import the interface. List its [short name](manifest.md#contract-names)
+   in `events` with `requires` and `reveals`. Call the imported function,
+   for example `changed::edited(who, edit).await`.
+3. In each [subscriber](../crates/argone-core/guests/examples/subscriber.rs),
+   export the interface and list the same short name in `subscriptions`.
+   The subscriber cannot also list that name in `services`.
+
+The publisher gets `ok` as soon as the host accepts the event, even
+if nobody receives it. The host discards each subscriber's answer.
+
+- `not-allowed` means the grant check failed for the publisher or
+  a module in its caller chain.
+- `too-large` means the arguments together, excluding the caller,
+  exceeded the event limit.
+- For `unavailable`, check the import's short name in `events` first.
+  If you omitted the name or listed another 0.x minor version, the host
+  treats the import as a service. It calls the provider if it finds one
+  and returns `unavailable` if it finds none. A publication can also
+  fail this way if the publisher's run ends or the workbench closes.
+
+> The default event limit is **4 MiB**. [`check_size`](#check-the-size-before-sending)
+> checks against 32 MiB, so an event can pass that check and still get
+> `too-large`.
+
+A subscriber starts events from one publisher in order. A later event
+can finish before an earlier one. Events from different publishers
+have no guaranteed order.
+
+Read the current state when you receive an event. The host can
+[skip a delivery](wasm-host.md#events) without telling you.
+
 ### Choose types for the contract
 
 | Use | Leave out |

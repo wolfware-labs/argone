@@ -3,7 +3,7 @@
 use super::loop_wait::LOOP_WAIT;
 use super::support::{
     COMMANDS, Caller, FINISH, Files, LOOP, PING, PREPARE, Reports, TABS, WAIT, command,
-    lifecycle_interface, open, report_while_ticking, routes::renamed, service, wait,
+    lifecycle_interface, open, report_while_ticking, routes::renamed, run, service, wait,
     without_caller,
 };
 use super::table::{hold, hold_first_load, one_per_peer};
@@ -15,10 +15,6 @@ use argone_abi::VALUE_BYTES;
 use argone_policy::module::ModuleId;
 use futures_util::FutureExt;
 use std::sync::mpsc;
-
-fn run(host: &Host, id: &ModuleId, name: &str) -> Result<(), String> {
-    wait(host.run_command(id, name)).unwrap()
-}
 
 fn last(host: &Host, id: &ModuleId) -> String {
     run(host, id, "last").unwrap_err()

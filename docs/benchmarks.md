@@ -103,6 +103,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.start.cached` | Start the same component from saved code, renew the entry and read the answer |
 | `host.start.contract` | Start a provider whose service exports a type, a resource and a function that uses every allowed contract type, then read its first answer |
 | `host.start.import` | Start a module whose contract imports define and reuse resources, then read its first ping answer |
+| `host.start.event` | Start a module that publishes and subscribes to the same event, then read its first ping answer |
 | `host.start.plugin` | Start a Rust plugin from saved code and run its first command |
 | `host.start.lifecycle` | Start a plugin from saved code, check its lifecycle exports and run its first command |
 | `host.start.rust` | Start a Rust program from saved code, read the clocks, fill a hash map, print and return |
@@ -117,7 +118,7 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.conflicts.8` | List the one service that all eight enabled modules provide without a chosen provider |
 | `host.subscriptions.8` | Match a short event name and build the initial caller chains for eight subscribers |
 | `host.load.changed` | Try to load a changed file and wait for the failure report |
-| `host.load.contract` | Refuse seven modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>`, import 65 distinct resources or give `prepare` the wrong type |
+| `host.load.contract` | Refuse eight modules and wait for their reports. They repeat a short name, export a bare function, nest an interface, provide a synchronous command, import a function that takes `list<u8>`, import 65 distinct resources, give `prepare` the wrong type or publish an event that takes a byte stream |
 | `host.request.first` | Send a background request to an unloaded module in an open workbench and read the answer |
 | `host.request.running` | Send a user request to a running module and read the answer |
 | `host.request.shared` | Charge a request and its answer above the core's guaranteed part |
@@ -158,6 +159,10 @@ cargo bench --locked -p argone-core --bench host --profile release
 | `host.native.values` | Send 10,000 records with text to a linked provider and verify the returned records |
 | `host.native.stream` | Send and verify 1 MiB in each direction between a WebAssembly module and a linked provider |
 | `host.publish.8` | Publish one event and wait for eight subscribers to receive it |
+| `host.publish.guest.8` | Publish one edit from a module and read it back from eight subscribers |
+| `host.publish.guest.values` | Publish a list of 10,000 edits and read the count and last edit from each of eight subscribers |
+| `host.publish.guest.skipped` | Publish with no subscribers, then publish to a subscriber with a different type and read its ping answer |
+| `host.publish.guest.refused` | Publish without a grant and read the refusal in the module |
 | `host.publish.inbox` | Skip a subscriber with a full inbox |
 | `host.publish.receiver` | Skip a subscriber with no free places for work |
 | `host.publish.caller` | Queue an event and wait for the full caller table to refuse it |
@@ -345,6 +350,7 @@ The small [manifest](manifest.md) contains just the four required keys.
 | `manifest.identify.signed` | Read the small manifest and use the publisher's key as the owner. The timing excludes signature verification. |
 | `manifest.read.largest` | Read 64 KiB of TOML with 256 entries across all ten lists, including 121 commands with 60-character labels and 121 menu entries. |
 | `manifest.parse.refused` | Reject an unknown 60,000-byte key and truncate the escaped parser message. |
+| `manifest.parse.overlap` | Reject a manifest with 128 services and 128 subscriptions where only the last name in each list matches. |
 | `manifest.read.sections` | Read the small manifest after 1,048,576 empty custom sections. |
 | `module_file.unsigned.3mib` | Read and check an unsigned 3 MiB file and keep its identity and digest. |
 | `module_file.read.3mib` | Read and check a signed file, including its signature, manifest, ID, interface and digest. |

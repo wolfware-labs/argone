@@ -48,6 +48,11 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
         }
         let interface = require_interface(export.ty, "exports", name)?;
         if check_members(engine, &interface, "exports", name, &callers)? {
+            if let Ok(short) = ContractName::from_interface(name)
+                && manifest.subscriptions.contains(&short)
+            {
+                check_event(engine, &interface, name)?;
+            }
             contracts.push(name);
         }
         if is_commands(name) {
@@ -76,10 +81,13 @@ pub(super) fn check(component: &Component, manifest: &Manifest) -> wasmtime::Res
             continue;
         }
         let interface = require_interface(import.ty, "imports", name)?;
-        if ContractName::from_interface(name).is_err() {
+        let Ok(short) = ContractName::from_interface(name) else {
             wasmtime::bail!("the module imports {name}, which is not a contract name");
-        }
+        };
         check_members(engine, &interface, "imports", name, &callers)?;
+        if manifest.events.iter().any(|event| event.name == short) {
+            check_event(engine, &interface, name)?;
+        }
     }
     manifest.check_exports(contracts)?;
     Ok(())
@@ -164,6 +172,23 @@ fn check_members(
         }
     }
     Ok(has_function)
+}
+
+fn check_event(engine: &Engine, interface: &ComponentInstance, name: &str) -> wasmtime::Result<()> {
+    for (item, member) in interface.exports(engine) {
+        let ComponentItem::ComponentFunc(function) = member.ty else {
+            continue;
+        };
+        if let Some(Type::Result(result)) = function.results().next()
+            && result.ok().is_some()
+        {
+            wasmtime::bail!("{name} {item} is an event but returns a value");
+        }
+        if function.params().any(|(_, ty)| is_stream(&ty)) {
+            wasmtime::bail!("{name} {item} is an event but takes a byte stream");
+        }
+    }
+    Ok(())
 }
 
 fn check_function(function: &ComponentFunc, callers: &[ResourceType]) -> Result<(), String> {

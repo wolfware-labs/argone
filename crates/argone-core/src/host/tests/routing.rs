@@ -5,8 +5,9 @@ use super::support::routes::{
     NETWORK, NO_NEEDS, NOTES, Observed, Pair, VALUES, provider, sender, with_network,
 };
 use super::support::{
-    Caller, Files, PING, WAIT, command, in_background, no_tick_limit, number_call, open,
-    ping_with_exports, resource_imports, wait, while_changing, within_limit, without_caller,
+    Caller, Files, PING, WAIT, assert_no_callers, command, in_background, no_tick_limit,
+    number_call, open, ping_with_exports, resource_imports, wait, while_changing, within_limit,
+    without_caller,
 };
 use crate::host::shape::size;
 use crate::host::{Allowance, Ended, Host, Limits, RequestError, Source};
@@ -41,17 +42,7 @@ impl Pair {
 
     fn check_alive(&self, expected: u32) {
         for id in [&self.sender, &self.provider] {
-            let count = without_caller(Box::new(|cx, _| {
-                Box::pin(async move {
-                    let count = cx.with(|mut store| store.data_mut().callers.len());
-                    Ok((count, 0))
-                })
-            }));
-            assert_eq!(
-                wait(self.host.request(id, Source::Core, 0, count)),
-                Ok(0),
-                "{id}"
-            );
+            assert_no_callers(&self.host, id);
         }
         assert_eq!(self.run("alive"), Ok(()));
         assert_eq!(self.calls(), expected);

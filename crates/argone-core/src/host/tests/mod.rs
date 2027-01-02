@@ -15,6 +15,7 @@ mod limits;
 pub(super) mod loop_wait;
 mod module;
 mod native;
+mod publishing;
 mod routing;
 pub(super) mod support;
 mod table;

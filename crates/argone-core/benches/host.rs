@@ -103,6 +103,7 @@ fn main() -> io::Result<()> {
     native_activity(&engine)?;
     between(&engine)?;
     publish(&engine)?;
+    guest_events(&engine)?;
     guarded_events(&engine)?;
     activity(&engine)?;
     text()?;
@@ -235,7 +236,10 @@ fn open(engine: &TimedEngine) -> io::Result<()> {
 }
 
 fn contracts(engine: &TimedEngine) -> io::Result<()> {
-    use support::{ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, service};
+    use support::{
+        ALL_TYPES, ALL_VALUES, CONTRACT_TYPES, EVENT, STREAM_EVENT, event_export, event_import,
+        service,
+    };
 
     let measure_start = |row: &str, files: &Files, id: &ModuleId| {
         let launch = || start_small(files, engine, id);
@@ -257,6 +261,13 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
     measure_start("host.start.import", &files, &id)?;
 
     let mut files = Files::new();
+    let publish = event_import(EVENT);
+    let receive = event_export(EVENT, "i32");
+    let event = ping_with_exports(&format!("{CONTRACT_TYPES}{publish}{receive}"));
+    let id = files.add_with_subscriptions("event", &event, &["changed"]);
+    measure_start("host.start.event", &files, &id)?;
+
+    let mut files = Files::new();
     let sync = support::command_interface(r#"(export "run" (func $ping))"#);
     let lifecycle = support::command_interface(r#"(export "prepare" (func $run))"#)
         .replace("argone:core/commands", "argone:core/lifecycle");
@@ -266,6 +277,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
             (param "who" (own $caller)) (param "bytes" (list u8))
             (result (result (error $refusal)))))))"#
     ));
+    let stream = ping_with_exports(&format!("{CONTRACT_TYPES}{}", event_import(STREAM_EVENT)));
     let ids = [
         files.add_provider("both", &provider(&[PING_NAME, "argone:test/ping@0.1.3"])),
         files.add("bare", &ping_with_exports(BARE_PING)),
@@ -274,6 +286,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         files.add("invalid", &invalid),
         files.add("resources", &support::imported_resources(64)),
         files.add("lifecycle", &lifecycle),
+        files.add("stream", &stream),
     ];
     let (host, reports) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
     let load = || {
@@ -291,6 +304,7 @@ fn contracts(engine: &TimedEngine) -> io::Result<()> {
         "argone:test/ping@0.1.0 ping uses a type that cannot cross between modules: list<u8>",
         "the module imports more than 64 resources",
         "the module exports argone:core/lifecycle@0.1.0, where prepare is missing or has another type",
+        "argone:test/changed@0.1.0 edited is an event but takes a byte stream",
     ];
     for ((id, message), (result, report)) in ids.iter().zip(messages).zip(load()) {
         assert_eq!(result, Err(RequestError::Unavailable));
@@ -1042,6 +1056,57 @@ fn publish(engine: &TimedEngine) -> io::Result<()> {
     let deliver = deliver_to_eight(&host, &publisher, &changed);
     assert_eq!(BTreeSet::from(deliver()), subscribers);
     bench::measure("host.publish.8", 1000, deliver)
+}
+
+fn guest_events(engine: &TimedEngine) -> io::Result<()> {
+    use guest::{publisher, subscriber};
+    use support::{CONTRACT_TYPES, EVENT, event_export};
+
+    let run = |host: &Host, id, name| block_on(black_box(host).run_command(id, name)).unwrap();
+    let mut files = Files::new();
+    let sender = files.add_plugin("publisher", &publisher(false));
+    let (alone, _) = files.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let listeners: Vec<_> = (0..8)
+        .map(|i| files.add_plugin("subscriber", &subscriber(&format!("listener{i}"), false)))
+        .collect();
+    let (host, _) = files.open(
+        engine.clone(),
+        Limits::default(),
+        routes::link_observed(mpsc::channel().0),
+    );
+    let deliver = |name, expected: &str| {
+        run(&host, &sender, name).unwrap();
+        for id in &listeners {
+            assert_eq!(run(&host, id, "received").unwrap_err(), expected);
+        }
+    };
+    let edit = || deliver("edit", "edit 7 Notebook");
+    edit();
+    bench::measure("host.publish.guest.8", 100, edit)?;
+    let list = || deliver("list", "list 10000 9999 Note 9999");
+    list();
+    bench::measure("host.publish.guest.values", 5, list)?;
+
+    let mut other = Files::new();
+    let second = other.add_plugin("publisher", &publisher(false));
+    let edited = event_export(EVENT, "i32");
+    let component = ping_with_exports(&format!("{CONTRACT_TYPES}{edited}"));
+    let different = other.add_with_subscriptions("different", &component, &["changed"]);
+    let (mismatch, _) = other.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let skipped = || {
+        run(&alone, &sender, "edit").unwrap();
+        run(&mismatch, &second, "edit").unwrap();
+        block_on(command(&mismatch, &different)).unwrap()
+    };
+    assert_eq!(skipped(), 42);
+    bench::measure("host.publish.guest.skipped", 100, skipped)?;
+
+    let mut guarded = Files::new();
+    let denied = guarded.add_plugin("publisher", &publisher(true));
+    let (host, _) = guarded.open(engine.clone(), Limits::default(), |_| Ok(()));
+    let refused = || run(&host, &denied, "edit").unwrap_err();
+    assert_eq!(refused(), "Refusal::NotAllowed");
+    bench::measure("host.publish.guest.refused", 100, refused)
 }
 
 fn guarded_events(engine: &TimedEngine) -> io::Result<()> {
