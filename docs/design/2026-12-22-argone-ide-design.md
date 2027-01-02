@@ -490,11 +490,12 @@ choice: the core cannot tell when a module repeats what it has read.
 
 **Events.** A module publishes only the events its own manifest declares.
 The publisher imports and each subscriber exports the same contract interface, whose functions take
-no byte stream and return no success value. The core marks each event with the id of
-the module that published it, so a subscriber always sees whose event it received. The core checks an event's
-declaration against the chain that publishes it and against the chain that subscribed. When a subscriber acts
-on an event, the core adds that subscriber to the publisher's chain for the action, so the subscriber never
-gains access it lacks.
+no byte stream and return no success value. The core marks each event with the id of the module
+that published it. A WebAssembly subscriber cannot read the publisher's id yet.
+
+The core checks an event's declaration against the chain that publishes it and against the chain
+that subscribed. When a subscriber acts on an event, the core adds that subscriber to the publisher's
+chain for the action, so the subscriber never gains access it lacks.
 
 The [files module](#files-and-views) announces that a document was opened,
 changed, saved or closed as its own work, because the request behind it was checked when it was made.
