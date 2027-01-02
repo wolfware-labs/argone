@@ -113,7 +113,7 @@ pub fn guest(name: &str) -> Vec<u8> {
 
 fn build() -> Result<PathBuf, String> {
     let target = std::env::current_exe().unwrap().with_file_name("guests");
-    let cargo = Command::new(env!("CARGO"))
+    let cargo = stoppable(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", "--release", "--locked", "-p", "argone-guests"])
         .args(["-p", "argone-sample", "--lib", "--bins", "--examples"])
@@ -129,6 +129,32 @@ fn build() -> Result<PathBuf, String> {
         .unwrap();
     finish(cargo, STEP_LIMIT)?;
     Ok(target.join(TARGET).join("release"))
+}
+
+/// Closing the pipe ends the group when `finish` gives up or the test process exits.
+/// Ctrl+C does not reach the group itself.
+#[cfg(unix)]
+fn stoppable(program: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+
+    // The shell becomes `program`. Its background job waits for the pipe to close.
+    const SCRIPT: &str = r#"
+        exec 3<&0 </dev/null
+        { read -r _ <&3; kill -s KILL 0; } >/dev/null 2>&1 &
+        exec "$@" 3<&-
+    "#;
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", SCRIPT, "sh", program])
+        .stdin(Stdio::piped())
+        .process_group(0);
+    command
+}
+
+/// Cargo's job object ends its children with it, and Ctrl+C reaches every process of the console.
+#[cfg(not(unix))]
+fn stoppable(program: &str) -> Command {
+    Command::new(program)
 }
 
 /// Cargo prints a line for each finished step, so a slow build goes on and a hung one ends.
@@ -150,6 +176,7 @@ fn finish(mut cargo: Child, limit: Duration) -> Result<(), String> {
         Some(status) => Err(format!("guest build failed: {status}")),
         None => {
             let _ = cargo.kill();
+            // Waiting closes stdin, which ends the rest of the group.
             let _ = cargo.wait();
             Err(format!("guest build made no progress for {limit:?}"))
         }
@@ -176,7 +203,7 @@ fn a_hung_build_is_stopped() {
 
 #[test]
 fn a_failed_build_is_reported() {
-    let rustc = Command::new("rustc")
+    let rustc = stoppable("rustc")
         .arg("--unknown")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -184,6 +211,30 @@ fn a_failed_build_is_reported() {
         .unwrap();
     let error = finish(rustc, STEP_LIMIT).unwrap_err();
     assert!(error.starts_with("guest build failed: "), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hung_compiler_ends_with_its_build() {
+    use std::io::Read;
+
+    let stop: fn(Child) = |build| drop(finish(build, Duration::ZERO).unwrap_err());
+    // An interrupted test run closes the same pipe, and kills nothing itself.
+    let interrupt: fn(Child) = drop;
+    for end in [stop, interrupt] {
+        let mut build = stoppable("sh")
+            .args(["-c", "sleep 120 & echo started >&2; wait"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut errors = build.stderr.take().unwrap();
+        errors.read_exact(&mut [0; 8]).unwrap();
+        end(build);
+        // The pipe ends when the last process that holds it does.
+        let ended = in_background(move || errors.read_to_end(&mut Vec::new()).unwrap());
+        ended.recv_timeout(super::WAIT).unwrap();
+    }
 }
 
 pub fn has_saved_code(folder: &Path) -> bool {
